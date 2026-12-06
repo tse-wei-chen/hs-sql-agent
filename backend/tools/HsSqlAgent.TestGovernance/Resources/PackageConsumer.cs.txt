@@ -359,6 +359,9 @@ uiHs.AddHsSqlAgentMcp(options =>
 await using var uiApp = uiBuilder.Build();
 uiApp.UsePathBase("/gateway");
 uiApp.UseRouting();
+// Explicit ordering prevents WebApplication from inserting authentication before UsePathBase.
+uiApp.UseAuthentication();
+uiApp.UseAuthorization();
 uiApp.UseHsSqlAgentAdminApi();
 uiApp.UseHsSqlAgentMcp();
 uiApp.MapControllers();
@@ -403,12 +406,14 @@ try
         location.GetLeftPart(UriPartial.Path) != "https://identity.example.test/authorize")
         throw new InvalidOperationException("Mounted OIDC did not challenge the configured provider.");
     var query = QueryHelpers.ParseQuery(location.Query);
-    if (query["redirect_uri"].ToString() != address + prefix + "/api/auth/oidc/signin" ||
-        query["client_id"].ToString() != "mounted-client" ||
-        query["response_type"].ToString() != "code" ||
-        query["code_challenge_method"].ToString() != "S256" ||
-        string.IsNullOrEmpty(query["state"].ToString()))
-        throw new InvalidOperationException("Mounted OIDC challenge did not preserve callback/PKCE/state.");
+    if (query["redirect_uri"].ToString() != address + prefix + "/api/auth/oidc/signin")
+        throw new InvalidOperationException("Mounted OIDC redirect_uri did not preserve the public PathBase and mount.");
+    if (query["client_id"].ToString() != "mounted-client" || query["response_type"].ToString() != "code")
+        throw new InvalidOperationException("Mounted OIDC challenge did not preserve client_id/response_type.");
+    if (query["code_challenge_method"].ToString() != "S256" || string.IsNullOrEmpty(query["code_challenge"].ToString()))
+        throw new InvalidOperationException("Mounted OIDC challenge did not generate S256 PKCE.");
+    if (string.IsNullOrEmpty(query["state"].ToString()))
+        throw new InvalidOperationException("Mounted OIDC challenge did not generate state.");
     if (!challenge.Headers.TryGetValues("Set-Cookie", out var cookies) ||
         !cookies.Any(cookie => cookie.Contains("path=" + prefix + "/api/auth/oidc/signin", StringComparison.OrdinalIgnoreCase)))
         throw new InvalidOperationException("Mounted OIDC correlation/nonce cookie path is incorrect.");

@@ -980,11 +980,16 @@ var app = builder.Build();
 // For a proxy which preserves /gateway in the incoming path:
 app.UsePathBase("/gateway");
 app.UseRouting();
-// Then host authentication/authorization (if selected), and modular surfaces.
+app.UseAuthentication(); // Explicit ordering is required, including built-in OIDC.
+app.UseAuthorization();
+// Then initialize/map the selected modular surfaces.
 ```
 
 For a proxy which strips the prefix, the host must instead restore the
-trusted `Request.PathBase` before routing/authentication. This package never
+trusted `Request.PathBase` before routing/authentication. Explicitly call
+`UseAuthentication()` and `UseAuthorization()` after path restoration and routing;
+do not rely on WebApplication's implicit middleware insertion, which can capture
+the original path before PathBase is restored. This package never
 reads arbitrary forwarded-prefix headers or trusts proxy addresses on the
 host's behalf. Configure trusted proxies/networks and the public scheme and
 authority in the host; reject untrusted forwarded headers. A prefixed
