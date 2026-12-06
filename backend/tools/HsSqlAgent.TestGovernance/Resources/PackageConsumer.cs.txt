@@ -453,10 +453,21 @@ try
             ["code"] = oidcProvider.AuthorizationCode,
             ["state"] = query["state"].ToString()
         }));
-    if (callback.StatusCode != HttpStatusCode.Redirect || callback.Headers.Location is not { } localCallback ||
-        new Uri(client.BaseAddress!, localCallback) != new Uri(address + prefix + "/api/auth/oidc/callback") ||
-        oidcProvider.Redemptions != 1)
-        throw new InvalidOperationException("Mounted OIDC code redemption did not reach the prefixed local callback.");
+    if (callback.StatusCode != HttpStatusCode.Redirect || callback.Headers.Location is not { } localCallback)
+        throw new InvalidOperationException($"Mounted OIDC remote callback expected a redirect; received HTTP {(int)callback.StatusCode}, token redemptions: {oidcProvider.Redemptions}.");
+    if (oidcProvider.Redemptions != 1)
+        throw new InvalidOperationException($"Mounted OIDC expected exactly one token redemption; received {oidcProvider.Redemptions}.");
+
+    // MVC's named attribute route may retain the controller token's "Auth"
+    // casing. ASP.NET Core route matching is case-insensitive, but the public
+    // mount and authority must still be preserved exactly.
+    var localCallbackUri = new Uri(client.BaseAddress!, localCallback);
+    if (localCallbackUri.GetLeftPart(UriPartial.Authority) != address ||
+        localCallbackUri.Query.Length != 0 || localCallbackUri.Fragment.Length != 0 ||
+        !localCallbackUri.AbsolutePath.StartsWith(prefix + "/", StringComparison.Ordinal) ||
+        !string.Equals(localCallbackUri.AbsolutePath[prefix.Length..], "/api/auth/oidc/callback", StringComparison.OrdinalIgnoreCase))
+        throw new InvalidOperationException("Mounted OIDC local callback did not preserve its authority, exact public mount and named MVC route. Path: " +
+            localCallbackUri.AbsolutePath);
 
     using var local = await client.GetAsync(localCallback);
     if (local.StatusCode != HttpStatusCode.Redirect || local.Headers.Location is not { } frontendCallback)
