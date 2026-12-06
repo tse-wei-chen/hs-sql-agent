@@ -24,6 +24,26 @@ public static class HsSqlAgentStandardHostExtensions
     /// Host-owned concerns such as URL binding and logging remain under the caller's ASP.NET Core configuration.
     /// </summary>
     public static WebApplicationBuilder AddHsSqlAgentStandardHost(this WebApplicationBuilder builder)
+        => AddHost(builder, null, null, null);
+
+    /// <summary>
+    /// Registers the packaged Admin UI, Admin API and MCP under a non-root mount.
+    /// A null hostAuthorizationPolicy selects built-in identity; otherwise the
+    /// named host policy authorizes canonical permissions using the host session.
+    /// The host owns middleware ordering, routing, telemetry and exception handling.
+    /// </summary>
+    public static WebApplicationBuilder AddHsSqlAgentEmbeddedHost(
+        this WebApplicationBuilder builder, string mountPath,
+        string? hostAuthorizationPolicy = null, string? externalPathBase = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mountPath);
+        if (hostAuthorizationPolicy is not null)
+            ArgumentException.ThrowIfNullOrWhiteSpace(hostAuthorizationPolicy);
+        return AddHost(builder, mountPath, hostAuthorizationPolicy, externalPathBase);
+    }
+
+    private static WebApplicationBuilder AddHost(WebApplicationBuilder builder,
+        string? mountPath, string? hostAuthorizationPolicy, string? externalPathBase)
     {
         ArgumentNullException.ThrowIfNull(builder);
 
@@ -46,6 +66,21 @@ public static class HsSqlAgentStandardHostExtensions
         }
 
         var hs = builder.Services.AddHsSqlAgentCore();
+        if (mountPath is not null)
+        {
+            hs.WithMountPath(mountPath);
+            if (externalPathBase is not null)
+                hs.WithExternalPathBase(externalPathBase);
+
+            if (!Uri.TryCreate(configuration["Mcp:PublicEndpoint"], UriKind.Absolute, out var endpoint) ||
+                endpoint.Scheme is not ("http" or "https") ||
+                endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
+                !string.Equals(endpoint.AbsolutePath, externalPathBase + mountPath + "/mcp", StringComparison.Ordinal))
+                throw new InvalidOperationException("Embedded hosting requires Mcp:PublicEndpoint to match its public mount path.");
+
+            if (string.Equals(configuration[DmlApprovalProviderKey]?.Trim(), WebhookProvider, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Embedded hosting does not yet support Webhook approval callbacks. Use modular registration for a custom callback composition.");
+        }
 
         hs.AddHsSqlAgentRuntime(options => ConfigureRuntime(options, configuration));
 
@@ -57,35 +92,42 @@ public static class HsSqlAgentStandardHostExtensions
                 ?? throw new InvalidOperationException("Missing AdminDatabase:ConnectionString or AppConnectionString in configuration.");
         });
 
-        hs.AddHsSqlAgentBuiltInAuth(options =>
+        if (hostAuthorizationPolicy is not null)
         {
-            options.Jwt.SecretKey = configuration["JwtSettings:SecretKey"] ?? string.Empty;
-            options.Jwt.Issuer = configuration["JwtSettings:Issuer"] ?? options.Jwt.Issuer;
-            options.Jwt.Audience = configuration["JwtSettings:Audience"] ?? options.Jwt.Audience;
+            hs.AddHsSqlAgentHostAuthorization(hostAuthorizationPolicy).AddHsSqlAgentHostAdminUi();
+        }
+        else
+        {
+            hs.AddHsSqlAgentBuiltInAuth(options =>
+            {
+                options.Jwt.SecretKey = configuration["JwtSettings:SecretKey"] ?? string.Empty;
+                options.Jwt.Issuer = configuration["JwtSettings:Issuer"] ?? options.Jwt.Issuer;
+                options.Jwt.Audience = configuration["JwtSettings:Audience"] ?? options.Jwt.Audience;
 
-            if (int.TryParse(configuration["JwtSettings:AccessTokenExpirationMinutes"], out var accessTokenExpiration))
-                options.Jwt.AccessTokenExpirationMinutes = accessTokenExpiration;
-            if (int.TryParse(configuration["JwtSettings:RefreshTokenExpirationDays"], out var refreshTokenExpiration))
-                options.Jwt.RefreshTokenExpirationDays = refreshTokenExpiration;
-            if (int.TryParse(configuration["Authentication:LockoutThreshold"], out var lockoutThreshold))
-                options.Jwt.SignInLockoutThreshold = lockoutThreshold;
-            if (int.TryParse(configuration["Authentication:LockoutMinutes"], out var lockoutMinutes))
-                options.Jwt.SignInLockoutMinutes = lockoutMinutes;
+                if (int.TryParse(configuration["JwtSettings:AccessTokenExpirationMinutes"], out var accessTokenExpiration))
+                    options.Jwt.AccessTokenExpirationMinutes = accessTokenExpiration;
+                if (int.TryParse(configuration["JwtSettings:RefreshTokenExpirationDays"], out var refreshTokenExpiration))
+                    options.Jwt.RefreshTokenExpirationDays = refreshTokenExpiration;
+                if (int.TryParse(configuration["Authentication:LockoutThreshold"], out var lockoutThreshold))
+                    options.Jwt.SignInLockoutThreshold = lockoutThreshold;
+                if (int.TryParse(configuration["Authentication:LockoutMinutes"], out var lockoutMinutes))
+                    options.Jwt.SignInLockoutMinutes = lockoutMinutes;
 
-            options.PasswordReset.BaseUrl = configuration["PasswordReset:BaseUrl"] ?? options.PasswordReset.BaseUrl;
-            if (int.TryParse(configuration["PasswordReset:ExpirationMinutes"], out var resetExpiration))
-                options.PasswordReset.ExpirationMinutes = resetExpiration;
-            options.PasswordReset.SmtpHost = configuration["PasswordReset:SmtpHost"] ?? string.Empty;
-            if (int.TryParse(configuration["PasswordReset:SmtpPort"], out var smtpPort))
-                options.PasswordReset.SmtpPort = smtpPort;
-            if (bool.TryParse(configuration["PasswordReset:SmtpEnableSsl"], out var smtpSsl))
-                options.PasswordReset.SmtpEnableSsl = smtpSsl;
-            options.PasswordReset.SmtpUsername = configuration["PasswordReset:SmtpUsername"] ?? string.Empty;
-            options.PasswordReset.SmtpPassword = configuration["PasswordReset:SmtpPassword"] ?? string.Empty;
-            options.PasswordReset.SmtpFrom = configuration["PasswordReset:SmtpFrom"] ?? string.Empty;
+                options.PasswordReset.BaseUrl = configuration["PasswordReset:BaseUrl"] ?? options.PasswordReset.BaseUrl;
+                if (int.TryParse(configuration["PasswordReset:ExpirationMinutes"], out var resetExpiration))
+                    options.PasswordReset.ExpirationMinutes = resetExpiration;
+                options.PasswordReset.SmtpHost = configuration["PasswordReset:SmtpHost"] ?? string.Empty;
+                if (int.TryParse(configuration["PasswordReset:SmtpPort"], out var smtpPort))
+                    options.PasswordReset.SmtpPort = smtpPort;
+                if (bool.TryParse(configuration["PasswordReset:SmtpEnableSsl"], out var smtpSsl))
+                    options.PasswordReset.SmtpEnableSsl = smtpSsl;
+                options.PasswordReset.SmtpUsername = configuration["PasswordReset:SmtpUsername"] ?? string.Empty;
+                options.PasswordReset.SmtpPassword = configuration["PasswordReset:SmtpPassword"] ?? string.Empty;
+                options.PasswordReset.SmtpFrom = configuration["PasswordReset:SmtpFrom"] ?? string.Empty;
 
-            configuration.GetSection("EnterpriseIdentity").Bind(options.EnterpriseIdentity);
-        });
+                configuration.GetSection("EnterpriseIdentity").Bind(options.EnterpriseIdentity);
+            });
+        }
 
         hs.AddHsSqlAgentMcp(options =>
         {
@@ -97,14 +139,18 @@ public static class HsSqlAgentStandardHostExtensions
 
         hs.AddHsSqlAgentAdminApi();
 
-        hs.AddHsSqlAgentTelemetry(options =>
+        if (mountPath is null)
         {
-            configuration.GetSection("Telemetry").Bind(options);
-        });
+            hs.AddHsSqlAgentTelemetry(options =>
+            {
+                configuration.GetSection("Telemetry").Bind(options);
+            });
 
-        builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
-        builder.Services.AddProblemDetails();
-        builder.Services.AddSingleton(new HsSqlAgentStandardHostState(approvalProvider));
+            builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
+            builder.Services.AddProblemDetails();
+        }
+
+        builder.Services.AddSingleton(new HsSqlAgentStandardHostState(approvalProvider, mountPath is not null));
 
         return builder;
     }
@@ -121,6 +167,9 @@ public static class HsSqlAgentStandardHostExtensions
             ?? throw new InvalidOperationException(
                 "HsSqlAgent standard hosting was not registered. Call AddHsSqlAgentStandardHost() before builder.Build().");
 
+        if (state.Embedded)
+            throw new InvalidOperationException("Use UseHsSqlAgentEmbeddedHost() for an embedded registration.");
+
         ValidateApprovalComposition(app.Services, state);
 
         app.UseExceptionHandler();
@@ -131,6 +180,25 @@ public static class HsSqlAgentStandardHostExtensions
         if (state.ApprovalProvider == StandardDmlApprovalProvider.Webhook)
             app.MapHsSqlAgentWebhookApprovalCallback();
 
+        app.UseHsSqlAgentAdminUi();
+        return app;
+    }
+
+    /// <summary>
+    /// Initializes and mounts the embedded surfaces. Call after host-owned
+    /// PathBase restoration, routing, authentication and authorization.
+    /// The host must explicitly call MapControllers().
+    /// </summary>
+    public static WebApplication UseHsSqlAgentEmbeddedHost(this WebApplication app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        var state = app.Services.GetService<HsSqlAgentStandardHostState>();
+        if (state is not { Embedded: true })
+            throw new InvalidOperationException("Call AddHsSqlAgentEmbeddedHost() before builder.Build().");
+
+        ValidateApprovalComposition(app.Services, state);
+        app.UseHsSqlAgentAdminApi();
+        app.UseHsSqlAgentMcp();
         app.UseHsSqlAgentAdminUi();
         return app;
     }
@@ -238,7 +306,7 @@ public static class HsSqlAgentStandardHostExtensions
         }
     }
 
-    private sealed record HsSqlAgentStandardHostState(StandardDmlApprovalProvider ApprovalProvider);
+    private sealed record HsSqlAgentStandardHostState(StandardDmlApprovalProvider ApprovalProvider, bool Embedded);
 
     private enum StandardDmlApprovalProvider
     {

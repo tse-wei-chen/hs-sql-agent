@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Embedded Hosting preset
+
+- Add configuration-first embedded Hosting registration and mapping for the existing mounted API, MCP and packaged UI, with built-in identity or an explicit host canonical policy. Require an exact public MCP path, keep host routing/authentication middleware, telemetry and exception handling host-owned, and reject unsupported embedded Webhook composition rather than silently mapping a root callback. Reuse packed consumer tests for both identity modes. Existing standalone API and approval configuration remain unchanged.
+
 ### Mounted OIDC and external PathBase
 
 - Declare an explicit external ASP.NET Core PathBase separately from the modular mount, enforce the expected request path base, and relocate the generated UI shell to the public prefix. Built-in mounted OIDC uses the internal remote callback, exact local frontend callback, scoped temporary cookie and named callback route. Validate external MCP and SMTP reset paths; trusted forwarding remains host-owned. Add packed HTTP smoke for external prefix, assets, login, MCP boundary and OIDC challenge; full IdP/browser SSO remains unverified.
