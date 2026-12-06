@@ -112,7 +112,7 @@ public sealed class MountedHostContractTests
     }
 
     [Fact]
-    public void MountPath_RejectsLateConfigurationAndUnsupportedOidc()
+    public void MountPath_RejectsLateConfigurationAndIncompleteOidc()
     {
         var registered = new ServiceCollection().AddHsSqlAgentCore(Options(":memory:")).AddHsSqlAgentAdminApi();
         Assert.Throws<InvalidOperationException>(() => registered.WithMountPath("/sql-agent"));

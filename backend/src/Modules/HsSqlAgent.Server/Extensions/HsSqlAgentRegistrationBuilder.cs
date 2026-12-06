@@ -40,7 +40,26 @@ public sealed class HsSqlAgentRegistrationBuilder
         return this;
     }
 
+    /// <summary>
+    /// Declares the external ASP.NET Core PathBase expected before the internal
+    /// mount. Configure host-owned path-base/forwarding middleware before routing
+    /// and authentication; this method does not trust or process proxy headers.
+    /// </summary>
+    public HsSqlAgentRegistrationBuilder WithExternalPathBase(string prefix)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
+        if (!Regex.IsMatch(prefix, @"\A(?:/[a-zA-Z0-9][a-zA-Z0-9_-]*)+\z"))
+            throw new ArgumentException("External PathBase must contain slash-separated literal segments without a trailing slash.", nameof(prefix));
+        if (_state.MountPrefix.Length == 0 || _state.ExternalPathBase.Length != 0 ||
+            IsRegistered("admin-api") || IsRegistered("mcp") || IsRegistered("built-in-auth") || IsRegistered("host-admin-ui"))
+            throw new InvalidOperationException("Configure the external PathBase once, after WithMountPath and before registering HTTP surfaces or identity.");
+        _state.ExternalPathBase = prefix;
+        return this;
+    }
+
     internal string MountPrefix => _state.MountPrefix;
+    internal string ExternalPathBase => _state.ExternalPathBase;
+    internal string PublicMountPrefix => _state.ExternalPathBase + _state.MountPrefix;
 
     internal bool IsRegistered(string feature) => _state.RegisteredFeatures.Contains(feature);
 
@@ -88,6 +107,7 @@ internal sealed class HsSqlAgentRegistrationState(HsSqlAgentServiceOptions? lega
 {
     internal HsSqlAgentServiceOptions? LegacyOptions { get; } = legacyOptions;
     internal string MountPrefix { get; set; } = string.Empty;
+    internal string ExternalPathBase { get; set; } = string.Empty;
     internal HashSet<string> RegisteredFeatures { get; } = new(StringComparer.Ordinal);
     internal Dictionary<Type, object> CapabilityOptions { get; } = [];
 }

@@ -18,6 +18,7 @@ public static class HsSqlAgentApplicationExtensions
     private const string AdminApiPipelineConfiguredKey = "HsSqlAgent.Server.AdminApiPipelineConfigured";
     private const string AdminApiMappedKey = "HsSqlAgent.Server.AdminApiMapped";
     private const string AdminUiMappedKey = "HsSqlAgent.Server.AdminUiMapped";
+    private const string MountPathBaseConfiguredKey = "HsSqlAgent.Server.MountPathBaseConfigured";
     private const string LegacySqliteIdentityTransferMigration = "20260627034600_MigrateSuperUsersToAuth";
 
     /// <summary>
@@ -204,6 +205,7 @@ public static class HsSqlAgentApplicationExtensions
     {
         if (app.Properties.ContainsKey(McpMappedKey)) return app;
 
+        RequireConfiguredPathBase(app);
         var mcpPath = MountPrefix(app) + HsSqlAgentHttpPaths.Mcp;
         app.UseWhen(
             context => context.Request.Path.StartsWithSegments(mcpPath),
@@ -229,6 +231,7 @@ public static class HsSqlAgentApplicationExtensions
     {
         if (!app.Properties.ContainsKey(AdminApiPipelineConfiguredKey))
         {
+            RequireConfiguredPathBase(app);
             var useBuiltInAuth = app.ApplicationServices
                 .GetServices<HsSqlAgentRegisteredFeature>()
                 .Any(x => string.Equals(x.Name, "built-in-auth", StringComparison.Ordinal));
@@ -255,7 +258,7 @@ public static class HsSqlAgentApplicationExtensions
             if (useBuiltInAuth)
             {
                 app.UseWhen(
-                    context => context.Request.Path == HsSqlAgentHttpPaths.OidcSignInCallback,
+                    context => context.Request.Path == MountPrefix(app) + HsSqlAgentHttpPaths.OidcSignInCallback,
                     branch => branch.UseMiddleware<HsSqlAgentOidcCallbackMiddleware>());
             }
 
@@ -295,12 +298,13 @@ public static class HsSqlAgentApplicationExtensions
         if (!index.Exists)
             throw new InvalidOperationException("Packaged Admin UI index.html is missing.");
         using var reader = new StreamReader(index.CreateReadStream());
-        var shell = MountedAdminShell.Relocate(reader.ReadToEnd(), prefix, hostUi);
+        RequireConfiguredPathBase(app);
+        var shell = MountedAdminShell.Relocate(reader.ReadToEnd(), ExternalPathBase(app) + prefix, hostUi);
 
         // Never serve raw generated HTML for a prefixed mount. All SPA routes
         // use the relocated shell, while only known asset surfaces serve files.
         app.UseWhen(context =>
-            !context.Request.PathBase.HasValue &&
+            PathBaseMatches(context, ExternalPathBase(app)) &&
             (context.Request.Path.StartsWithSegments(prefix + "/_nuxt") ||
              context.Request.Path == prefix + "/favicon.svg" ||
              context.Request.Path == prefix + "/hs-background.webp"),
@@ -313,7 +317,7 @@ public static class HsSqlAgentApplicationExtensions
         endpoints.MapFallback(prefix + "/{*path:nonfile}", async context =>
         {
             if ((!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method)) ||
-                context.Request.PathBase.HasValue ||
+                !PathBaseMatches(context, ExternalPathBase(app)) ||
                 context.Request.Path.StartsWithSegments(prefix + HsSqlAgentHttpPaths.AdminApi) ||
                 context.Request.Path.StartsWithSegments(prefix + HsSqlAgentHttpPaths.Mcp) ||
                 context.Request.Path.StartsWithSegments(prefix + "/_nuxt"))
@@ -432,6 +436,32 @@ public static class HsSqlAgentApplicationExtensions
 
     private static string MountPrefix(IApplicationBuilder app) =>
         app.ApplicationServices.GetService<HsSqlAgentRegistrationState>()?.MountPrefix ?? string.Empty;
+
+    private static string ExternalPathBase(IApplicationBuilder app) =>
+        app.ApplicationServices.GetService<HsSqlAgentRegistrationState>()?.ExternalPathBase ?? string.Empty;
+
+    private static bool PathBaseMatches(HttpContext context, string expected) =>
+        string.Equals(context.Request.PathBase.Value ?? string.Empty, expected, StringComparison.Ordinal);
+
+    private static void RequireConfiguredPathBase(IApplicationBuilder app)
+    {
+        var prefix = MountPrefix(app);
+        if (prefix.Length == 0 || app.Properties.ContainsKey(MountPathBaseConfiguredKey)) return;
+        var expected = ExternalPathBase(app);
+        // The host owns PathBase restoration. Reserve only the configured mount;
+        // unrelated host endpoints are never rewritten or rejected here.
+        app.UseWhen(context => context.Request.Path.StartsWithSegments(prefix),
+            branch => branch.Use(async (context, next) =>
+            {
+                if (!PathBaseMatches(context, expected))
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+                await next(context);
+            }));
+        app.Properties[MountPathBaseConfiguredKey] = true;
+    }
 
     private static void RequireRootMount(IApplicationBuilder app)
     {

@@ -40,6 +40,10 @@ public static class HsSqlAgentMcpServiceExtensions
         if (!Uri.TryCreate(options.PublicEndpoint, UriKind.Absolute, out var mcpPublicEndpoint)
             || mcpPublicEndpoint.Scheme is not ("http" or "https"))
             throw new InvalidOperationException("Mcp:PublicEndpoint must be an absolute HTTP or HTTPS URL.");
+        if (builder.ExternalPathBase.Length != 0 &&
+            (!string.Equals(mcpPublicEndpoint.AbsolutePath, builder.PublicMountPrefix + HsSqlAgentHttpPaths.Mcp, StringComparison.Ordinal) ||
+             mcpPublicEndpoint.UserInfo.Length != 0 || mcpPublicEndpoint.Query.Length != 0 || mcpPublicEndpoint.Fragment.Length != 0))
+            throw new InvalidOperationException("Mcp:PublicEndpoint must match the configured public PathBase and mount.");
 
         services.Configure<McpKeySettings>(mcp => mcp.HmacSecretKey = options.HmacSecretKey);
         services.Configure<McpOptions>(mcp =>

@@ -222,12 +222,12 @@ public class AuthController(
         if (!enterpriseIdentitySettings.Value.OidcEnabled) return NotFound("OIDC is not enabled.");
         return Challenge(new AuthenticationProperties
         {
-            RedirectUri = Url.Action(nameof(OidcCallbackAsync))
+            RedirectUri = Url.RouteUrl("HsSqlAgent.OidcCallback") ?? throw new InvalidOperationException("OIDC callback route is not mapped.")
         }, HsSqlAgentAuthenticationSchemes.Oidc);
     }
 
     [ExternalLoginAuthorize]
-    [HttpGet("oidc/callback")]
+    [HttpGet("oidc/callback", Name = "HsSqlAgent.OidcCallback")]
     public async Task<IActionResult> OidcCallbackAsync(CancellationToken cancellationToken)
     {
         var settings = enterpriseIdentitySettings.Value;
