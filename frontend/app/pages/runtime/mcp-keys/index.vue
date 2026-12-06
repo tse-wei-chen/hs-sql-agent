@@ -1047,7 +1047,10 @@ onMounted(async () => {
 
     <Card>
       <CardHeader class="border-b">
-        <CardTitle>Issued Keys</CardTitle>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle>Issued Keys</CardTitle>
+          <Button variant="outline" size="sm" as-child><NuxtLink to="/runtime/mcp-playground">Open MCP Playground</NuxtLink></Button>
+        </div>
         <CardDescription>
           Review effective access posture before rotating, duplicating, or broadening a key.
         </CardDescription>

@@ -23,6 +23,7 @@ describe("task-oriented administration navigation", () => {
       ["/runtime/db-management", "/runtime/db-management.view"],
       ["/runtime/custom-tools", "/runtime/custom-tools.view"],
       ["/runtime/mcp-keys", "/runtime/mcp-keys.view"],
+      ["/runtime/mcp-playground", "/runtime/mcp-keys.view"],
       ["/runtime/dml-reconciliation", "/runtime/security.edit"],
       ["/runtime/audit", "/runtime/audit.view"],
       ["/runtime/security", "/runtime/security.view"],
