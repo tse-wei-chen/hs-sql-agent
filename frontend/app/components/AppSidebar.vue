@@ -4,6 +4,7 @@ import NavUser from "@/components/NavUser.vue";
 import { Permissions } from "@/lib/permissions";
 import { buildAdminNavigation, isAdminNavigationActive } from "@/lib/adminNavigation";
 import { useAuthStore } from "@/stores/auth";
+import { hostEntryRoute, hostSessionMode } from "@/lib/hostAdminSession";
 import {
   Sidebar,
   SidebarContent,
@@ -22,13 +23,13 @@ const route = useRoute();
 const auth = useAuthStore();
 const user = computed(() => ({
   name: auth.userName || "User",
-  email: auth.userEmail || "user@example.com",
+  email: hostSessionMode ? "Host session" : auth.userEmail || "user@example.com",
   avatar: "",
 }));
 const { $can } = useNuxtApp();
 
 const navMain = computed(() => buildAdminNavigation($can));
-const brandTarget = computed(() => $can(Permissions.Home.View) ? "/home" : "/account");
+const brandTarget = computed(() => hostSessionMode ? hostEntryRoute(auth.permissions) : $can(Permissions.Home.View) ? "/home" : "/account");
 const { setOpenMobile } = useSidebar();
 watch(() => route.path, () => setOpenMobile(false));
 
