@@ -32,7 +32,7 @@ WHERE customer_id = {{ customerId }}
   AND status = {{ status }}
 ```
 
-Declare `customerId` and `status` in **Runtime → Custom Tools**, test the draft, then publish it. hs-sql-agent exposes the published definition to MCP clients as a named tool with a generated JSON input schema.
+Declare `customerId` and `status` in **Workspace → Custom Tools**, test the draft, then publish it. hs-sql-agent exposes the published definition to MCP clients as a named tool with a generated JSON input schema.
 
 The agent sees a contract conceptually like:
 
@@ -151,7 +151,7 @@ Do not re-run initialization to rotate keys; it refuses an existing demo directo
 
 Set `MCP_PUBLIC_ENDPOINT` to the externally reachable MCP URL, including `/mcp`, before issuing production keys.
 
-Then open **Runtime → MCP Keys** in the Admin UI and issue a key. The one-time **Save and connect** dialog generates ready-to-paste configuration for **Claude Desktop, Cursor, Visual Studio Code, and generic Streamable HTTP clients**.
+Then open **Workspace → MCP Keys** in the Admin UI and issue a key. The one-time **Save and connect** dialog generates ready-to-paste configuration for **Claude Desktop, Cursor, Visual Studio Code, and generic Streamable HTTP clients**.
 
 New API-issued MCP keys default to the four read/query tools (`get_schemas`, `get_tables`, `get_columns`, `execute_query_sql`); DML, DDL and published Custom Tools must be explicitly selected. Existing legacy keys with empty tool grants can still have unrestricted Custom Tool access until an administrator edits them. Audit and restrict such keys during upgrades.
 

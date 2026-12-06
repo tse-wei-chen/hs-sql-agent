@@ -2,6 +2,7 @@
 import { Command } from "@lucide/vue";
 import NavUser from "@/components/NavUser.vue";
 import { Permissions } from "@/lib/permissions";
+import { buildAdminNavigation, isAdminNavigationActive } from "@/lib/adminNavigation";
 import { useAuthStore } from "@/stores/auth";
 import {
   Sidebar,
@@ -14,6 +15,7 @@ import {
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
+  useSidebar,
 } from "@/components/ui/sidebar";
 
 const route = useRoute();
@@ -25,14 +27,10 @@ const user = computed(() => ({
 }));
 const { $can } = useNuxtApp();
 
-const navMain = computed(() =>
-  data.value.navGroups
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((item) => $can(item.permission)),
-    }))
-    .filter((group) => group.items.length > 0),
-);
+const navMain = computed(() => buildAdminNavigation($can));
+const brandTarget = computed(() => $can(Permissions.Home.View) ? "/home" : "/account");
+const { setOpenMobile } = useSidebar();
+watch(() => route.path, () => setOpenMobile(false));
 
 const props = defineProps<{
   side?: "left" | "right";
@@ -41,33 +39,6 @@ const props = defineProps<{
   class?: any;
 }>();
 
-const data = ref({
-  navGroups: [
-    {
-      title: "Runtime Management",
-      url: "#",
-      items: [
-        { title: "Overview", url: "/home", permission: Permissions.Home.View },
-        { title: "MCP Keys", url: "/runtime/mcp-keys", permission: Permissions.Runtime.McpKeys.View },
-        { title: "Custom Tools", url: "/runtime/custom-tools", permission: Permissions.Runtime.CustomTools.View },
-        { title: "DB Management", url: "/runtime/db-management", permission: Permissions.Runtime.DbManagement.View },
-        { title: "Audit", url: "/runtime/audit", permission: Permissions.Runtime.Audit.View },
-        { title: "Security", url: "/runtime/security", permission: Permissions.Runtime.Security.View },
-        { title: "Management API Keys", url: "/runtime/management-api-keys", permission: Permissions.Runtime.Security.Edit },
-        { title: "DML Reconciliation", url: "/runtime/dml-reconciliation", permission: Permissions.Runtime.Security.Edit },
-        { title: "Operability", url: "/runtime/operability", permission: Permissions.Runtime.Operability.View },
-      ],
-    },
-    {
-      title: "Auth Management",
-      url: "#",
-      items: [
-        { title: "Role Management", url: "/auth/role", permission: Permissions.Auth.Role.View, isActive: true },
-        { title: "User Management", url: "/auth/user", permission: Permissions.Auth.User.View, isActive: true },
-      ],
-    },
-  ],
-});
 </script>
 
 <template>
@@ -76,7 +47,7 @@ const data = ref({
       <SidebarMenu>
         <SidebarMenuItem>
           <SidebarMenuButton size="lg" as-child>
-            <NuxtLink to="/home">
+            <NuxtLink :to="brandTarget" @click="setOpenMobile(false)">
               <div
                 class="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground"
               >
@@ -92,26 +63,28 @@ const data = ref({
       </SidebarMenu>
     </SidebarHeader>
     <SidebarContent>
+      <nav aria-label="Administration">
       <SidebarGroup v-for="item in navMain" :key="item.title">
         <SidebarGroupLabel>{{ item.title }}</SidebarGroupLabel>
         <SidebarGroupContent>
           <SidebarMenu>
             <SidebarMenuItem
               v-for="childItem in item.items"
-              :key="childItem.title"
+              :key="childItem.url"
             >
               <SidebarMenuButton
                 as-child
-                :is-active="route.path === childItem.url"
+                :is-active="isAdminNavigationActive(route.path, childItem.url)"
               >
-                <a @click="navigateTo(childItem.url)">
-                  {{ childItem.title }}
-                </a>
+                <NuxtLink :to="childItem.url" @click="setOpenMobile(false)">
+                  <span>{{ childItem.title }}</span>
+                </NuxtLink>
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>
         </SidebarGroupContent>
       </SidebarGroup>
+      </nav>
     </SidebarContent>
     <SidebarFooter>
       <NavUser :user="user" />

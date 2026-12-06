@@ -78,6 +78,7 @@ const { $can } = useNuxtApp();
 const canViewKeys = computed(() => $can("/runtime/mcp-keys.view"));
 const canViewAudit = computed(() => $can("/runtime/audit.view"));
 const canViewDatabases = computed(() => $can("/runtime/db-management.view"));
+const canViewCustomTools = computed(() => $can("/runtime/custom-tools.view"));
 const canViewOperability = computed(() => $can("/runtime/operability.view"));
 const canCreateDatabase = computed(() => $can("/runtime/db-management.create"));
 const canCreateKey = computed(() => $can("/runtime/mcp-keys.create"));
@@ -507,19 +508,29 @@ onMounted(loadDashboard);
       </Card>
     </div>
 
-    <div v-if="canViewKeys || canViewAudit" class="grid gap-4 xl:grid-cols-3">
+    <div v-if="canViewKeys || canViewAudit || canViewDatabases || canViewCustomTools" class="grid gap-4 xl:grid-cols-3">
       <Card class="xl:col-span-1 xl:col-start-3">
         <CardHeader>
           <CardTitle>Quick Actions</CardTitle>
-          <CardDescription>Jump to runtime management pages</CardDescription>
+          <CardDescription>Continue with a database, tool, connection or audit task.</CardDescription>
         </CardHeader>
         <CardContent class="space-y-3">
+          <NuxtLink v-if="canViewDatabases" to="/runtime/db-management"
+            class="block rounded-lg border p-3 text-sm transition hover:bg-muted">
+            <div class="font-medium">Databases</div>
+            <div class="text-xs text-muted-foreground">Register and manage database connections</div>
+          </NuxtLink>
+          <NuxtLink v-if="canViewCustomTools" to="/runtime/custom-tools"
+            class="block rounded-lg border p-3 text-sm transition hover:bg-muted">
+            <div class="font-medium">Custom Tools</div>
+            <div class="text-xs text-muted-foreground">Create, test and publish reusable SQL tools</div>
+          </NuxtLink>
           <NuxtLink
             v-if="canViewKeys"
             class="block rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm transition hover:bg-sky-100"
             to="/runtime/mcp-keys"
           >
-            <div class="font-medium text-sky-900">MCP Key Management</div>
+            <div class="font-medium text-sky-900">MCP Keys</div>
             <div class="text-xs text-sky-700">
               Issue, revoke, and configure tool restrictions
             </div>

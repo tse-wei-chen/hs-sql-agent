@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Task-oriented Admin navigation
+
+- Group existing pages under Workspace, Governance and Administration. Share sidebar and breadcrumb labels, retain every existing route and canonical permission, highlight Databases on its nested Semantic Layer page, use real keyboard-accessible navigation links, close the mobile drawer after navigation, and show permission-aware database/tool shortcuts on the dashboard. No new pages, authorization grants or dependencies.
+
 ### Product positioning
 
 - Present hs-sql-agent as an AI database gateway with Connect, Build and Govern workflows and direct entry points for MCP client setup, SQL-backed tools, Safe DML and ASP.NET Core integration. Preserve deployment and security boundaries; no runtime behavior or public API changes.
