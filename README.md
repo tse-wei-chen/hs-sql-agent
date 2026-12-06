@@ -113,6 +113,35 @@ Open the Admin UI at <http://localhost:8080>. For network-exposed or multi-node 
 
 For production settings and deployment options, use the [Configuration Reference](https://sql-agent.net/en/docs/operations/configuration) and [Deployment Guide](https://sql-agent.net/en/docs/operations/deployment).
 
+### Try with sample data (local demo)
+
+No database server or existing connection required. With Bash, OpenSSL, SQLite CLI (`sqlite3`) and Docker Compose installed, run from the repository root:
+
+```bash
+bash scripts/init-demo.sh && docker compose -f docker-compose.demo.yml up -d --build
+```
+
+Open <http://localhost:8081>, create your local administrator account, and select the pre-registered **Demo Sales** database when issuing an MCP key. Keep the four default read-only tools selected. Copy the generated client configuration and ask your AI client to list the tables or summarize paid orders. The fictional dataset has customers, products, orders and order items.
+
+For a first Custom Tool, create a Query tool named `get_customer_orders`, bound to Demo Sales, with an integer `customerId` parameter and the following SQL template:
+
+```sql
+SELECT id, total_cents, status
+FROM orders
+WHERE customer_id = {{ customerId }}
+```
+
+Test with customerId = 1, then publish and explicitly grant the new tool to your MCP key. The sample data is read-only; it is not a DML approval demo.
+
+Demo Compose builds the repository's current source. It listens on loopback port 8081 and keeps its own Admin Store, sample database and independent keys in gitignored `.demo/`. The normal Docker deployment is not modified. Stop or restart using:
+
+```bash
+docker compose -f docker-compose.demo.yml down
+docker compose -f docker-compose.demo.yml up -d
+```
+
+Do not re-run initialization to rotate keys; it refuses an existing demo directory. Do not expose this local trial publicly or connect production data to it.
+
 ## Use with an MCP client
 
 Set `MCP_PUBLIC_ENDPOINT` to the externally reachable MCP URL, including `/mcp`, before issuing production keys.

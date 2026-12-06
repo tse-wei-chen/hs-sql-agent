@@ -89,6 +89,14 @@ jobs:
           node-version: "22"
       - name: Activate pinned frontend package manager
         run: corepack enable pnpm
+      - name: Verify isolated demo initialization and Compose contract
+        shell: bash
+        run: |
+          if ! command -v sqlite3 >/dev/null; then sudo apt-get update && sudo apt-get install -y sqlite3; fi
+          bash scripts/test-demo.sh
+      - name: Smoke test the demo deployment on the exact Head
+        shell: bash
+        run: bash scripts/test-demo.sh --smoke
       - name: Record production Host and F# compiler warning baseline on exact HEAD
         shell: bash
         run: |
