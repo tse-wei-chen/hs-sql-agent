@@ -101,6 +101,48 @@ For upgrading a published 3.1.0 consumer, refer to the
 [SqlCore release ABI and migration guide](../HsSqlAgent.SqlCore/RELEASE-COMPATIBILITY.md)
 before using any develop-only analysis fields.
 
+## Embed in an existing ASP.NET Core application (develop)
+
+Reuse the same protected configuration as the standard host, with a dedicated Admin Store and an explicit public MCP endpoint, for example `Mcp:PublicEndpoint=https://example.com/sql-agent/mcp`:
+
+```csharp
+using HsSqlAgent.Hosting;
+
+var builder = WebApplication.CreateBuilder(args);
+// Configure the host and its protected settings.
+builder.AddHsSqlAgentEmbeddedHost("/sql-agent");
+
+var app = builder.Build();
+app.UseRouting();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseHsSqlAgentEmbeddedHost();
+app.MapControllers(); // Host retains ownership of MVC endpoint mapping.
+app.Run();
+```
+
+The built-in identity mode uses the configured JWT secret and optional OIDC.
+Alternatively, register your own browser authentication and a named canonical
+permission policy, then use
+`builder.AddHsSqlAgentEmbeddedHost("/sql-agent", hostAuthorizationPolicy: "SqlAgentAdmin")`.
+The policy must evaluate `HsSqlAgentPermissionResource` (see the Server README);
+a host login alone must not grant every database operation. This mode does not
+register built-in identity or require its JWT secret. MCP still requires its
+own scoped machine key.
+
+For a trusted external PathBase, pass `externalPathBase: "/gateway"` and use the
+public MCP URL `https://example.com/gateway/sql-agent/mcp`. Restore PathBase before
+routing and authentication; the host must configure trusted proxies and public
+scheme/authority. See the Server README for OIDC and SMTP callback configuration.
+The public endpoint must match the mount even in Development.
+
+The embedded preset does not register global exception handling, telemetry or
+map unrelated host controllers. Keep the host's web-compatible MVC JSON contract
+for the packaged UI. MCP Elicitation is the supported approval provider for this
+preset; Webhook is explicitly rejected until its mounted callback/CSRF contract
+is supported. Standalone Webhook support remains unchanged; use modular Server
+composition for other approval integrations.
+
 ## Modular alternative
 
 For an existing ASP.NET Core application that wants to keep its own authentication, authorization, frontend, exception handling, telemetry, or approval composition:
@@ -113,4 +155,4 @@ Then opt into only the capabilities you need with the `AddHsSqlAgent*` modular A
 
 This split keeps the library surface composable while giving Docker and batteries-included NuGet users one shared first-party composition.
 
-For develop-only headless subpath embedding with host authorization, see the modular Server README's mount-path example. The standard Hosting preset remains rooted at its existing paths; the modular Server also supports a prefixed packaged UI using built-in local identity (develop-only).
+For headless subpath embedding or custom capability selection, see the modular Server README's mount-path example. The existing standalone Hosting preset remains rooted at its existing paths.

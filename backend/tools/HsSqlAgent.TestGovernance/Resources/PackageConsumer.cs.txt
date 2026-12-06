@@ -325,20 +325,12 @@ var uiBuilder = WebApplication.CreateBuilder(new WebApplicationOptions
     EnvironmentName = Environments.Development
 });
 uiBuilder.WebHost.UseUrls("http://127.0.0.1:0");
-var uiHs = uiBuilder.Services.AddHsSqlAgentCore().WithMountPath("/apps/sql-agent").WithExternalPathBase("/gateway");
-uiHs.AddHsSqlAgentRuntime(options => ConfigureSmokeSecretProtection(options.SecretProtection));
-uiHs.AddHsSqlAgentAdminStore(options =>
-{
-    options.Provider = "Sqlite";
-    options.ConnectionString = "Data Source=mounted-ui-consumer-smoke.db";
-});
-uiHs.AddHsSqlAgentBuiltInAuth(options =>
-{
-    options.Jwt.SecretKey = new string('U', 64);
-    options.EnterpriseIdentity.OidcEnabled = true;
-    options.EnterpriseIdentity.Authority = "https://identity.example.test";
-    options.EnterpriseIdentity.ClientId = "mounted-client";
-});
+ConfigureEmbeddedSmoke(uiBuilder, "mounted-ui-consumer-smoke.db", "https://example.test/gateway/apps/sql-agent/mcp");
+uiBuilder.Configuration["JwtSettings:SecretKey"] = new string('U', 64);
+uiBuilder.Configuration["EnterpriseIdentity:OidcEnabled"] = "true";
+uiBuilder.Configuration["EnterpriseIdentity:Authority"] = "https://identity.example.test";
+uiBuilder.Configuration["EnterpriseIdentity:ClientId"] = "mounted-client";
+uiBuilder.AddHsSqlAgentEmbeddedHost("/apps/sql-agent", externalPathBase: "/gateway");
 // Use static test-provider metadata to exercise the real OIDC handler without
 // external network requests or weakening token/correlation validation.
 uiBuilder.Services.Configure<OpenIdConnectOptions>(HsSqlAgentAuthenticationSchemes.Oidc, options =>
@@ -350,23 +342,15 @@ uiBuilder.Services.Configure<OpenIdConnectOptions>(HsSqlAgentAuthenticationSchem
         TokenEndpoint = "https://identity.example.test/token"
     };
 });
-uiHs.AddHsSqlAgentAdminApi();
-uiHs.AddHsSqlAgentMcp(options =>
-{
-    options.PublicEndpoint = "https://example.test/gateway/apps/sql-agent/mcp";
-    options.HmacSecretKey = new string('Q', 64);
-});
 await using var uiApp = uiBuilder.Build();
 uiApp.UsePathBase("/gateway");
 uiApp.UseRouting();
 // Explicit ordering prevents WebApplication from inserting authentication before UsePathBase.
 uiApp.UseAuthentication();
 uiApp.UseAuthorization();
-uiApp.UseHsSqlAgentAdminApi();
-uiApp.UseHsSqlAgentMcp();
+uiApp.UseHsSqlAgentEmbeddedHost();
 uiApp.MapControllers();
 uiApp.MapGet("/api/host-ui-probe", () => "host-ui-api");
-uiApp.UseHsSqlAgentAdminUi();
 await uiApp.StartAsync();
 try
 {
@@ -454,24 +438,12 @@ cookieBuilder.Services.AddAuthorization(options => options.AddPolicy("Host.SqlAg
         context.Resource is HsSqlAgentPermissionResource resource &&
         resource.Permissions.Any(permission => permission == "/runtime/db-management.view" ||
             (permission == "/runtime/db-management.create" && context.User.HasClaim("writer", "yes"))))));
-var cookieHs = cookieBuilder.Services.AddHsSqlAgentCore().WithMountPath("/embedded");
-cookieHs.AddHsSqlAgentRuntime(options => ConfigureSmokeSecretProtection(options.SecretProtection));
-cookieHs.AddHsSqlAgentAdminStore(options =>
-{
-    options.Provider = "Sqlite";
-    options.ConnectionString = "Data Source=host-cookie-ui-smoke.db";
-});
-cookieHs.AddHsSqlAgentHostAuthorization("Host.SqlAgentUi").AddHsSqlAgentHostAdminUi().AddHsSqlAgentAdminApi();
-cookieHs.AddHsSqlAgentMcp(options =>
-{
-    options.PublicEndpoint = "https://example.test/embedded/mcp";
-    options.HmacSecretKey = new string('C', 64);
-});
+ConfigureEmbeddedSmoke(cookieBuilder, "host-cookie-ui-smoke.db", "https://example.test/embedded/mcp");
+cookieBuilder.AddHsSqlAgentEmbeddedHost("/embedded", hostAuthorizationPolicy: "Host.SqlAgentUi");
 await using var cookieApp = cookieBuilder.Build();
 cookieApp.UseAuthentication();
 cookieApp.UseAuthorization();
-cookieApp.UseHsSqlAgentAdminApi();
-cookieApp.UseHsSqlAgentMcp();
+cookieApp.UseHsSqlAgentEmbeddedHost();
 cookieApp.MapControllers();
 cookieApp.MapPost("/test-only/sign-in/{role}", async (HttpContext context, string role) =>
 {
@@ -480,7 +452,6 @@ cookieApp.MapPost("/test-only/sign-in/{role}", async (HttpContext context, strin
     await context.SignInAsync("Host.Cookie", new ClaimsPrincipal(new ClaimsIdentity(claims, "Host.Cookie")));
     return Results.NoContent();
 });
-cookieApp.UseHsSqlAgentAdminUi();
 await cookieApp.StartAsync();
 try
 {
@@ -555,6 +526,22 @@ _ = customStore.TryPromoteAsync(Array.Empty<DmlApprovalChallenge>(),
     new DmlApprovalChallenge("plan", null, 0, "policy", "context",
         DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), "aggregate"));
 Console.WriteLine("Packed modular HsSqlAgent.Server host and v3 custom approval store smoke passed.");
+
+static void ConfigureEmbeddedSmoke(WebApplicationBuilder builder, string databaseFile, string publicEndpoint)
+{
+    var secrets = new SecretProtectionSettings();
+    ConfigureSmokeSecretProtection(secrets);
+    builder.Configuration["SecretProtection:DatabasePasswords:ActiveKeyId"] = secrets.DatabasePasswords.ActiveKeyId;
+    builder.Configuration["SecretProtection:DatabasePasswords:Keys:smoke-db-1"] = secrets.DatabasePasswords.Keys["smoke-db-1"];
+    builder.Configuration["SecretProtection:DmlPayloads:ActiveKeyId"] = secrets.DmlPayloads.ActiveKeyId;
+    builder.Configuration["SecretProtection:DmlPayloads:Keys:smoke-dml-1"] = secrets.DmlPayloads.Keys["smoke-dml-1"];
+    builder.Configuration["SecretProtection:DmlFingerprintKey"] = secrets.DmlFingerprintKey;
+    builder.Configuration["AdminDatabase:Provider"] = "Sqlite";
+    builder.Configuration["AdminDatabase:ConnectionString"] = "Data Source=" + databaseFile;
+    builder.Configuration["McpKeySettings:HmacSecretKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    builder.Configuration["Mcp:PublicEndpoint"] = publicEndpoint;
+    builder.Configuration["DmlApproval:Provider"] = "McpElicitation";
+}
 
 // Test-only ephemeral keys, independent across purposes and smoke registrations.
 static void ConfigureSmokeSecretProtection(SecretProtectionSettings settings)
