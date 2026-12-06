@@ -24,6 +24,7 @@ if [[ "${1:-}" == --smoke ]]; then
   [[ "$(sqlite3 -readonly .demo/data/hsqlagent.db 'SELECT count(*) FROM McpAccessKeys;')" == 0 ]] || fail "Demo must not automatically provision a key"
   "${compose[@]}" exec -T hs-sql-agent sh -c 'test -r /app/demo/demo.db && ! touch /app/demo/write-probe' || fail "Sample mount is not read-only"
   echo "Demo Host startup, registration and read-only sample mount passed."
+  node --experimental-strip-types scripts/test-mcp-playground.mjs
   exit 0
 fi
 
