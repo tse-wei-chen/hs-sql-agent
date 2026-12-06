@@ -66,7 +66,7 @@ export function buildAdminBreadcrumbs(
     if (nested) {
       const segment = normalized.split("/").at(-1) ?? "";
       crumbs.push({
-        title: segment === "semantic" ? "Semantic Layer" : humanize(segment),
+        title: segment === "semantic" ? "Semantic Layer" : item.url === "/runtime/db-management" && /^\d+$/.test(segment) ? "Database workspace" : humanize(segment),
         url: normalized,
         isClickable: false,
       });

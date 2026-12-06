@@ -88,6 +88,7 @@ const { meta, values, setValues, setFieldValue, resetForm: resetVeeForm, handleS
 })
 
 const { $can } = useNuxtApp();
+const canViewSemantic = computed(() => $can("/runtime/db-management/semantic.view"));
 const canIssueKey = computed(() => $can("/runtime/mcp-keys.view") && $can("/runtime/mcp-keys.create"));
 const newlyCreated = ref<DbManagement | null>(null);
 const dbs = ref<DbManagement[]>([]);
@@ -526,6 +527,7 @@ onMounted(load);
                   size="icon"
                   class="h-8 w-8 text-blue-600"
                   title="Semantic Layer"
+                  v-if="canViewSemantic"
                   as-child
                 >
                   <NuxtLink :to="`/runtime/db-management/${db.id}/semantic`"
@@ -555,8 +557,11 @@ onMounted(load);
               </div>
             </div>
 
-            <div v-if="canIssueKey" class="mb-3">
-              <Button size="sm" variant="outline" as-child>
+            <div class="mb-3 flex flex-wrap gap-2">
+              <Button size="sm" as-child>
+                <NuxtLink :to="`/runtime/db-management/${db.id}`">Open database</NuxtLink>
+              </Button>
+              <Button v-if="canIssueKey" size="sm" variant="outline" as-child>
                 <NuxtLink :to="`/runtime/mcp-keys?databaseId=${db.id}`">Issue MCP key</NuxtLink>
               </Button>
             </div>
