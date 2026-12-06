@@ -438,9 +438,16 @@ cookieBuilder.Services.AddAuthorization(options => options.AddPolicy("Host.SqlAg
         context.Resource is HsSqlAgentPermissionResource resource &&
         resource.Permissions.Any(permission => permission == "/runtime/db-management.view" ||
             (permission == "/runtime/db-management.create" && context.User.HasClaim("writer", "yes"))))));
-ConfigureEmbeddedSmoke(cookieBuilder, "host-cookie-ui-smoke.db", "https://example.test/embedded/mcp");
-cookieBuilder.AddHsSqlAgentEmbeddedHost("/embedded", hostAuthorizationPolicy: "Host.SqlAgentUi");
+ConfigureEmbeddedSmoke(cookieBuilder, "host-cookie-ui-smoke.db", "https://example.test/gateway/embedded/mcp");
+const string mountedWebhookSecret = "smoke-mounted-webhook-secret-at-least-32-bytes";
+cookieBuilder.Configuration["DmlApproval:Provider"] = "Webhook";
+cookieBuilder.Configuration["DmlApproval:Webhook:Endpoint"] = "https://approval.example.test/requests";
+cookieBuilder.Configuration["DmlApproval:Webhook:CallbackUrl"] = "https://example.test/gateway/embedded/webhooks/approvals";
+cookieBuilder.Configuration["DmlApproval:Webhook:SigningSecret"] = mountedWebhookSecret;
+cookieBuilder.AddHsSqlAgentEmbeddedHost("/embedded", hostAuthorizationPolicy: "Host.SqlAgentUi", externalPathBase: "/gateway");
 await using var cookieApp = cookieBuilder.Build();
+cookieApp.UsePathBase("/gateway");
+cookieApp.UseRouting();
 cookieApp.UseAuthentication();
 cookieApp.UseAuthorization();
 cookieApp.UseHsSqlAgentEmbeddedHost();
@@ -458,10 +465,10 @@ try
     var address = cookieApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
         .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal) && !value.EndsWith(":0", StringComparison.Ordinal));
     using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = new Uri(address) };
-    const string sessionPath = "/embedded/api/host-ui/session";
-    const string databasePath = "/embedded/api/DbManagement";
+    const string sessionPath = "/gateway/embedded/api/host-ui/session";
+    const string databasePath = "/gateway/embedded/api/DbManagement";
     const string uiHeader = "X-HsSqlAgent-Ui";
-    var shell = await client.GetStringAsync("/embedded/");
+    var shell = await client.GetStringAsync("/gateway/embedded/");
     if (!shell.Contains("""<meta name="hs-sql-agent-auth" content="host">""", StringComparison.Ordinal))
         throw new InvalidOperationException("Host UI shell lacks its authentication mode.");
     client.DefaultRequestHeaders.Add(uiHeader, "1");
@@ -508,13 +515,46 @@ try
     if (records.RootElement.GetArrayLength() != 1)
         throw new InvalidOperationException("Host UI mutation controls did not preserve the exact expected state.");
     client.DefaultRequestHeaders.Remove("Origin");
-    using var noIdentity = await client.GetAsync("/embedded/api/auth/first-run");
+    using var noIdentity = await client.GetAsync("/gateway/embedded/api/auth/first-run");
     if (noIdentity.StatusCode != HttpStatusCode.NotFound)
         throw new InvalidOperationException("Host UI unexpectedly published built-in identity.");
-    using var noMcpKey = await client.PostAsync("/embedded/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+    using var noMcpKey = await client.PostAsync("/gateway/embedded/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
     if (noMcpKey.StatusCode != HttpStatusCode.Unauthorized)
         throw new InvalidOperationException("Host cookie bypassed MCP machine-key authentication.");
-    Console.WriteLine("Packed host-cookie UI: exact grants, real mutation, CSRF rejection and MCP separation passed.");
+    // A separate client has no host cookie, UI header or Origin. Only the
+    // callback's own HMAC/timestamp contract can admit this machine request.
+    using var machine = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = new Uri(address) };
+    var callbackBody = JsonSerializer.SerializeToUtf8Bytes(
+        new WebhookApprovalCompletionPayload("unknown-mounted-smoke", new string('A', 64), WebhookApprovalDecision.Rejected),
+        new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    var callbackTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    var signature = WebhookApprovalSignature.Compute(mountedWebhookSecret, WebhookApprovalEvents.ApprovalCompleted,
+        callbackTimestamp, callbackBody);
+    async Task<HttpResponseMessage> SendCallback(string path, string suppliedSignature)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new ByteArrayContent(callbackBody) };
+        request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        request.Headers.Add(WebhookApprovalHeaders.Event, WebhookApprovalEvents.ApprovalCompleted);
+        request.Headers.Add(WebhookApprovalHeaders.Timestamp, callbackTimestamp.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        request.Headers.Add(WebhookApprovalHeaders.Signature, suppliedSignature);
+        return await machine.SendAsync(request);
+    }
+    const string callback = "/gateway/embedded/webhooks/approvals";
+    using var invalidSignature = await SendCallback(callback, "v1=invalid");
+    if (invalidSignature.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Mounted machine callback did not reject an invalid signature.");
+    using var validSignature = await SendCallback(callback, signature);
+    if (validSignature.StatusCode != HttpStatusCode.NotFound ||
+        !(await validSignature.Content.ReadAsStringAsync()).Contains("DML approval request was not found", StringComparison.Ordinal))
+        throw new InvalidOperationException("Signed mounted callback did not reach the real durable approval lifecycle.");
+    foreach (var alias in new[] { "/embedded/webhooks/approvals", "/api/hs-sql-agent/approvals/webhook" })
+    {
+        using var aliasResponse = await SendCallback(alias, signature);
+        if (aliasResponse.StatusCode != HttpStatusCode.NotFound ||
+            (await aliasResponse.Content.ReadAsStringAsync()).Contains("DML approval request was not found", StringComparison.Ordinal))
+            throw new InvalidOperationException("Mounted callback exposed a root or missing-PathBase alias.");
+    }
+    Console.WriteLine("Packed host-cookie UI and signed mounted webhook: canonical grants, CSRF, MCP and callback isolation passed.");
 }
 finally
 {
