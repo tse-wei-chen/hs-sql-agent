@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Host-authenticated Admin UI
+
+- Opt in to prefixed packaged Admin UI using an existing host browser session and canonical host policy. Project individual runtime permissions in memory without HsSqlAgent tokens, hide built-in identity features, and require same-origin Origin plus an explicit UI header on unsafe mounted API requests. Keep existing API authorization and MCP key checks authoritative. Extend packed consumer verification with real cookie authentication, restricted grants, mutation and CSRF rejection.
+
 ### Prefixed packaged Admin UI
 
 - Relocate the generated Nuxt entry shell, runtime router and asset base, API/MCP clients and mount-scoped frontend credentials for modular built-in local identity. Serve only prefixed asset and SPA surfaces; unknown API routes do not fall back to HTML. Preserve root storage and routes. Host-authorized UI, OIDC, external PathBase and browser acceptance remain separate work.

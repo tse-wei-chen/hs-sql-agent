@@ -16,6 +16,8 @@ using HsSqlAgent.Approvals;
 using HsSqlAgent.Approvals.Webhook;
 using HsSqlAgent.Hosting;
 using HsSqlAgent.Server.Extensions;
+using HsSqlAgent.Server.Authorization;
+using Microsoft.AspNetCore.Http;
 using HsSqlAgent.SqlCore;
 using HsSqlAgent.SqlCore.Core.Pipeline;
 using HsSqlAgent.SqlCore.Enums;
@@ -389,6 +391,115 @@ try
 finally
 {
     await uiApp.StopAsync();
+}
+
+// A real host-owned cookie session, separate from the custom MVC JSON
+// compatibility smoke above. This test-only login is not packaged into Server.
+var cookieBuilder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    EnvironmentName = Environments.Development
+});
+cookieBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+cookieBuilder.Services.AddAuthentication("Host.Cookie").AddCookie("Host.Cookie");
+cookieBuilder.Services.AddAuthorization(options => options.AddPolicy("Host.SqlAgentUi", policy =>
+    policy.RequireAuthenticatedUser().RequireAssertion(context =>
+        context.Resource is HsSqlAgentPermissionResource resource &&
+        resource.Permissions.Any(permission => permission == "/runtime/db-management.view" ||
+            (permission == "/runtime/db-management.create" && context.User.HasClaim("writer", "yes"))))));
+var cookieHs = cookieBuilder.Services.AddHsSqlAgentCore().WithMountPath("/embedded");
+cookieHs.AddHsSqlAgentRuntime(options => ConfigureSmokeSecretProtection(options.SecretProtection));
+cookieHs.AddHsSqlAgentAdminStore(options =>
+{
+    options.Provider = "Sqlite";
+    options.ConnectionString = "Data Source=host-cookie-ui-smoke.db";
+});
+cookieHs.AddHsSqlAgentHostAuthorization("Host.SqlAgentUi").AddHsSqlAgentHostAdminUi().AddHsSqlAgentAdminApi();
+cookieHs.AddHsSqlAgentMcp(options =>
+{
+    options.PublicEndpoint = "https://example.test/embedded/mcp";
+    options.HmacSecretKey = new string('C', 64);
+});
+await using var cookieApp = cookieBuilder.Build();
+cookieApp.UseAuthentication();
+cookieApp.UseAuthorization();
+cookieApp.UseHsSqlAgentAdminApi();
+cookieApp.UseHsSqlAgentMcp();
+cookieApp.MapControllers();
+cookieApp.MapPost("/test-only/sign-in/{role}", async (HttpContext context, string role) =>
+{
+    var claims = new[] { new Claim(ClaimTypes.NameIdentifier, "host-" + role),
+        new Claim(ClaimTypes.Name, role), new Claim("writer", role == "writer" ? "yes" : "no") };
+    await context.SignInAsync("Host.Cookie", new ClaimsPrincipal(new ClaimsIdentity(claims, "Host.Cookie")));
+    return Results.NoContent();
+});
+cookieApp.UseHsSqlAgentAdminUi();
+await cookieApp.StartAsync();
+try
+{
+    var address = cookieApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
+        .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal) && !value.EndsWith(":0", StringComparison.Ordinal));
+    using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = new Uri(address) };
+    const string sessionPath = "/embedded/api/host-ui/session";
+    const string databasePath = "/embedded/api/DbManagement";
+    const string uiHeader = "X-HsSqlAgent-Ui";
+    var shell = await client.GetStringAsync("/embedded/");
+    if (!shell.Contains("""<meta name="hs-sql-agent-auth" content="host">""", StringComparison.Ordinal))
+        throw new InvalidOperationException("Host UI shell lacks its authentication mode.");
+    client.DefaultRequestHeaders.Add(uiHeader, "1");
+    using var anonymous = await client.GetAsync(sessionPath);
+    if (anonymous.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Anonymous host UI session was not rejected.");
+    using var readerLogin = await client.PostAsync("/test-only/sign-in/reader", null);
+    readerLogin.EnsureSuccessStatusCode();
+    using var session = await client.GetAsync(sessionPath);
+    session.EnsureSuccessStatusCode();
+    using var reader = JsonDocument.Parse(await session.Content.ReadAsStringAsync());
+    if (reader.RootElement.TryGetProperty("accessToken", out _) ||
+        !reader.RootElement.GetProperty("permissions").EnumerateArray().Select(item => item.GetString())
+            .SequenceEqual(new[] { "/runtime/db-management.view" }))
+        throw new InvalidOperationException("Host UI session did not project exact read-only canonical grants.");
+    using var read = await client.GetAsync(databasePath);
+    read.EnsureSuccessStatusCode();
+    var database = new { name = "Cookie smoke", sqlProvider = "Sqlite", database = "cookie-target.db",
+        host = "", port = "", username = "", password = "" };
+    client.DefaultRequestHeaders.Add("Origin", address);
+    using var denied = await client.PostAsJsonAsync(databasePath, database);
+    if (denied.StatusCode != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Read-only host identity could mutate a database registration.");
+    client.DefaultRequestHeaders.Remove("Origin");
+    using var writerLogin = await client.PostAsync("/test-only/sign-in/writer", null);
+    writerLogin.EnsureSuccessStatusCode();
+    using var missingOrigin = await client.PostAsJsonAsync(databasePath, database);
+    if (missingOrigin.StatusCode != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Host UI accepted a mutation without Origin.");
+    client.DefaultRequestHeaders.Add("Origin", "https://other.example.test");
+    using var crossOrigin = await client.PostAsJsonAsync(databasePath, database);
+    if (crossOrigin.StatusCode != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Host UI accepted a cross-origin mutation.");
+    client.DefaultRequestHeaders.Remove("Origin");
+    client.DefaultRequestHeaders.Add("Origin", address);
+    client.DefaultRequestHeaders.Remove(uiHeader);
+    using var missingHeader = await client.PostAsJsonAsync(databasePath, database);
+    if (missingHeader.StatusCode != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Host UI accepted a mutation without the explicit UI header.");
+    client.DefaultRequestHeaders.Add(uiHeader, "1");
+    using var created = await client.PostAsJsonAsync(databasePath, database);
+    created.EnsureSuccessStatusCode();
+    using var records = JsonDocument.Parse(await client.GetStringAsync(databasePath));
+    if (records.RootElement.GetArrayLength() != 1)
+        throw new InvalidOperationException("Host UI mutation controls did not preserve the exact expected state.");
+    client.DefaultRequestHeaders.Remove("Origin");
+    using var noIdentity = await client.GetAsync("/embedded/api/auth/first-run");
+    if (noIdentity.StatusCode != HttpStatusCode.NotFound)
+        throw new InvalidOperationException("Host UI unexpectedly published built-in identity.");
+    using var noMcpKey = await client.PostAsync("/embedded/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+    if (noMcpKey.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Host cookie bypassed MCP machine-key authentication.");
+    Console.WriteLine("Packed host-cookie UI: exact grants, real mutation, CSRF rejection and MCP separation passed.");
+}
+finally
+{
+    await cookieApp.StopAsync();
 }
 
 var customStore = new SmokeCustomChallengeStore();

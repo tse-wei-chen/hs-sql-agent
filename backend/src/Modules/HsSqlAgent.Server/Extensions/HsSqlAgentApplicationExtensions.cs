@@ -143,7 +143,7 @@ public static class HsSqlAgentApplicationExtensions
     }
 
     /// <summary>
-    /// Serves the packaged administration SPA at the root or configured mount prefix with built-in identity.
+    /// Serves the packaged administration SPA at the root or configured mount prefix with built-in identity or explicit host UI opt-in.
     /// A prefixed mount requires the matching relocatable frontend shell.
     /// </summary>
     public static IApplicationBuilder UseHsSqlAgentAdminUi(this IApplicationBuilder app, string rootPath = "wwwroot")
@@ -283,6 +283,8 @@ public static class HsSqlAgentApplicationExtensions
             throw new InvalidOperationException("Mounted Admin UI requires built-in identity or explicit host UI opt-in and Admin API registration.");
         if (hostUi)
         {
+            if (!app.Properties.ContainsKey(AdminApiPipelineConfiguredKey))
+                throw new InvalidOperationException("Call UseHsSqlAgentAdminApi before mounting the host Admin UI.");
             // Host middleware establishes the principal; session projection explicitly
             // checks it and invokes the canonical policy for each UI permission.
             endpoints.MapGet(prefix + "/api/host-ui/session", HostAdminUi.SessionAsync).AllowAnonymous();

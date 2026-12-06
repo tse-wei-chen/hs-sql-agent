@@ -320,7 +320,7 @@ The packaged Admin UI is optional and currently mounts only at `/`:
 app.UseHsSqlAgentAdminUi();
 ```
 
-Legacy per-surface relocation remains rejected. Modular API/MCP can share one explicit mount prefix via `WithMountPath` (see below). A prefixed packaged SPA requires built-in local identity; host authorization remains headless.
+Legacy per-surface relocation remains rejected. Modular API/MCP can share one explicit mount prefix via `WithMountPath` (see below). A prefixed packaged SPA requires built-in local identity; host authorization remains headless unless explicitly opting into the packaged host UI.
 
 ## Package contents
 
@@ -904,7 +904,7 @@ authorization policy, route collisions, and any external proxy prefix.
 Set the externally reachable MCP URL explicitly. If using the separate
 Webhook approval adapter, map its callback explicitly under the intended
 prefix and configure the matching external callback URL. No root aliases
-are automatically added. For a prefixed packaged UI using built-in local identity, use the alternative below. Host-authenticated packaged UI is not yet available.
+are automatically added. For a prefixed packaged UI using built-in local identity, use the alternative below. For host-authenticated packaged UI, see the opt-in below.
 
 
 ### Prefixed packaged Admin UI (develop)
@@ -928,5 +928,42 @@ API/MCP and frontend session storage scoped to the same mount. The existing
 root deployment keeps its storage keys. Use one prefix per service collection.
 OIDC and a nonempty external ASP.NET Core PathBase are not yet supported for this
 prefixed UI; the startup/HTTP contract rejects these configurations rather than
-silently sending requests to the root. Host authorization with the packaged UI
-is a separate integration task, not supported by this slice.
+silently sending requests to the root. Host authorization with the packaged UI requires the separate opt-in below.
+
+### Host-authenticated packaged Admin UI (develop)
+
+For a prefixed modular installation with an existing same-origin browser
+authentication session (for example an ASP.NET Core authentication cookie):
+
+```csharp
+hs.AddHsSqlAgentHostAuthorization("Host.SqlAgentAdmin")
+  .AddHsSqlAgentHostAdminUi()
+  .AddHsSqlAgentAdminApi();
+// Configure the host authentication schemes and policy before Build.
+// After Build:
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseHsSqlAgentAdminApi();
+app.UseHsSqlAgentMcp(); // if registered
+app.MapControllers();
+app.UseHsSqlAgentAdminUi();
+```
+
+The host policy receives `HsSqlAgentPermissionResource` with individual canonical
+permission keys for the UI session projection. It must be safe to evaluate
+on a session GET request; operation-specific authorization still runs on the
+real API request. No token is issued, no built-in identity schema is installed,
+and host login/logout remain host-owned. The UI uses in-memory grants only,
+refreshing them on navigation; grants are hints, never API authorization.
+
+Opt-in reserves the mounted Admin API path and requires
+`X-HsSqlAgent-Ui: 1` and a matching `Origin` on unsafe API methods (including
+programmatic callers). The host must correctly authenticate the principal and
+restrict credentialed CORS; the request header is a CSRF boundary, not a
+credential. Keep the browser-facing scheme/authority accurate. MCP stays
+machine-key authenticated, and separately mapped callbacks remain host-owned.
+Do not mark protected controllers AllowAnonymous or configure a host fallback
+policy that challenges MCP or the public shell. Use the default web-compatible
+camelCase MVC JSON contract for the packaged UI; custom MVC serialization
+remains supported for headless consumers but is not adapted by this UI.
+No external PathBase or OIDC relocation is provided by this change.
