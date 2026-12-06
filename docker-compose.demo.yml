@@ -1,0 +1,34 @@
+name: hs-sql-agent-demo
+
+services:
+  hs-sql-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - ./.demo/data:/app/data
+      - ./.demo/sample:/app/demo:ro
+    env_file:
+      - ./.demo/.env
+    environment:
+      ASPNETCORE_URLS: "http://+:8080"
+      AllowedHosts: "localhost;127.0.0.1"
+      AdminDatabase__Provider: Sqlite
+      AdminDatabase__ConnectionString: "Data Source=/app/data/hsqlagent.db"
+      CacheConfig__Provider: Memory
+      Mcp__PublicEndpoint: "http://localhost:8081/mcp"
+      JwtSettings__Issuer: HS-Agent-Demo
+      JwtSettings__Audience: HS-Agent-Demo-Users
+      SecretProtection__DatabasePasswords__ActiveKeyId: db-1
+      SecretProtection__DmlPayloads__ActiveKeyId: dml-1
+      DmlApproval__Provider: McpElicitation
+      Bootstrap__Enabled: "true"
+      Bootstrap__Databases__0__BootstrapId: demo-sales
+      Bootstrap__Databases__0__Name: Demo Sales
+      Bootstrap__Databases__0__Provider: Sqlite
+      Bootstrap__Databases__0__Database: /app/demo/demo.db
+      EnterpriseIdentity__DataProtectionKeyPath: /app/data/data-protection-keys
+      Telemetry__PrometheusEnabled: "false"
+      Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command: Warning

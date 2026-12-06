@@ -504,3 +504,6 @@ data/*
 .nitro
 .cache
 dist
+
+# Isolated local demo state and credentials
+/.demo/

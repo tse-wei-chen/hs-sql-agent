@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Isolated local Demo Database
+
+- Add an opt-in Docker Compose trial with four fictional sales tables, private independent secrets, loopback-only port 8081, separate persisted Admin Store and read-only sample mount. Reuse secure initialization and existing Bootstrap database registration without pre-provisioning or reactivating MCP keys. Include a first Query Custom Tool example, shell/Compose contract checks and one real exact-Head Docker smoke test. No compiler, runtime or default MCP permission changes.
+
 ### Secure Quick Start initialization
 
 - Add `scripts/init-env.sh` for fresh standalone Docker deployments: generate five independent random 32-byte Base64 secrets, publish a private `.env` without overwriting existing configuration, and preserve the rest of the template. Refuse existing default Admin Store data and malformed templates; keep the runtime secret requirements, MCP defaults, and approval behavior unchanged. Document the one-command initialize-and-start path and run shell contract tests in the existing infrastructure-test CI job.

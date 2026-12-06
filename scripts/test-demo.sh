@@ -30,11 +30,11 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/data"
-printf 'existing configuration\n' > "$work/.env"
+printf 'EXISTING_SETTING=keep\n' > "$work/.env"
 printf 'existing admin store\n' > "$work/data/hsqlagent.db"
 # Initialize without a real database, preserving the normal deployment.
 (cd "$work" && bash "$root/scripts/init-demo.sh") > "$work/output" 2>&1 || fail "Fresh demo initialization failed"
-[[ "$(cat "$work/.env")" == 'existing configuration' && "$(cat "$work/data/hsqlagent.db")" == 'existing admin store' ]] || fail "Normal deployment changed"
+[[ "$(cat "$work/.env")" == 'EXISTING_SETTING=keep' && "$(cat "$work/data/hsqlagent.db")" == 'existing admin store' ]] || fail "Normal deployment changed"
 [[ -f "$work/.demo/sample/demo.db" && ! -e "$work/.demo/data/hsqlagent.db" ]] || fail "Sample and control plane not separated"
 [[ "$(sqlite3 -readonly "$work/.demo/sample/demo.db" 'PRAGMA integrity_check;')" == ok ]] || fail "Sample database corrupt"
 [[ "$(sqlite3 -readonly "$work/.demo/sample/demo.db" 'SELECT count(*) FROM orders JOIN customers ON orders.customer_id=customers.id;')" == 4 ]] || fail "Expected four joined sample orders"
