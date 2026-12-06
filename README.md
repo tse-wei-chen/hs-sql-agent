@@ -101,15 +101,15 @@ not just the immediately preceding commit; passing develop CI never publishes a 
 
 ## Quick Start
 
+For a **fresh standalone Docker installation**, run from the repository root (Bash and OpenSSL required):
+
 ```bash
-cp .env.example .env
-# Set HMAC_KEY and JWT_KEY to unique secrets of at least 32 bytes.
-# Also set DB_ENCRYPTION_KEY, DML_ENCRYPTION_KEY, and DML_FINGERPRINT_KEY
-# to three independent Base64-encoded random 32-byte values.
-docker compose up -d
+bash scripts/init-env.sh && docker compose up -d
 ```
 
-Open the Admin UI at <http://localhost:8080>.
+The initializer creates a private `.env` with five independently generated random keys. It preserves the rest of `.env.example`, never prints the keys, and refuses to replace an existing `.env` or initialize over the default persisted Admin Store. Back up the keys securely and reuse them across restarts. Do not run initialization to recover an existing deployment; restore the original secrets instead. For an already configured installation, use `docker compose up -d` directly. Avoid exported shell variables overriding the generated Compose settings.
+
+Open the Admin UI at <http://localhost:8080>. For network-exposed or multi-node deployments, configure appropriate access controls, TLS, and protected shared secrets before exposing the service.
 
 For production settings and deployment options, use the [Configuration Reference](https://sql-agent.net/en/docs/operations/configuration) and [Deployment Guide](https://sql-agent.net/en/docs/operations/deployment).
 
