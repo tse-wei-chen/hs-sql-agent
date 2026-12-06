@@ -101,6 +101,45 @@ public sealed class HsSqlAgentStandardHostTests
         Assert.Contains("HsSqlAgent.Approvals.Webhook", references);
     }
 
+    [Fact]
+    public void EmbeddedHost_RegistersBuiltInIdentityAndRejectsRootPresetMapping()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["Mcp:PublicEndpoint"] = "https://example.test/gateway/sql-agent/mcp";
+        builder.AddHsSqlAgentEmbeddedHost("/sql-agent", externalPathBase: "/gateway");
+        using var app = builder.Build();
+        Assert.NotNull(app.Services.GetRequiredService<IOptions<Auth.Service.Models.EnterpriseIdentitySettings>>());
+        Assert.Throws<InvalidOperationException>(() => app.UseHsSqlAgentStandardHost());
+    }
+
+    [Fact]
+    public void EmbeddedHost_RejectsMismatchedPublicEndpoint()
+    {
+        var builder = CreateBuilder();
+        Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentEmbeddedHost("/sql-agent"));
+    }
+
+    [Fact]
+    public void EmbeddedHost_RejectsWebhookRatherThanSilentlyMappingRootCallback()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["Mcp:PublicEndpoint"] = "https://example.test/sql-agent/mcp";
+        builder.Configuration["DmlApproval:Provider"] = "Webhook";
+        Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentEmbeddedHost("/sql-agent"));
+    }
+
+    [Fact]
+    public void EmbeddedHost_HostPolicyDoesNotRequireBuiltInJwtSecret()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["Mcp:PublicEndpoint"] = "https://example.test/sql-agent/mcp";
+        builder.Configuration["JwtSettings:SecretKey"] = null;
+        builder.Services.AddAuthorization(options => options.AddPolicy("Host.SqlAgent", policy => policy.RequireAuthenticatedUser()));
+        builder.AddHsSqlAgentEmbeddedHost("/sql-agent", hostAuthorizationPolicy: "Host.SqlAgent");
+        using var app = builder.Build();
+        Assert.Null(app.Services.GetService<Auth.Service.Interfaces.IAuthService>());
+    }
+
     private static WebApplicationBuilder CreateBuilder()
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
