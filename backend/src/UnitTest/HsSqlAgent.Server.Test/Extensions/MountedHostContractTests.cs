@@ -9,6 +9,8 @@ using HsSqlAgent.Server.Models;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -64,7 +66,10 @@ public sealed class MountedHostContractTests
             Assert.Throws<InvalidOperationException>(() => app.UseHsSqlAgentAdminUi());
 
             await app.StartAsync(ct);
-            using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+            var server = app.Services.GetRequiredService<IServer>();
+            var address = server.Features.Get<IServerAddressesFeature>()!.Addresses.Single(value =>
+                value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal) && !value.EndsWith(":0", StringComparison.Ordinal));
+            using var http = new HttpClient { BaseAddress = new Uri(address) };
             Assert.Equal("host-api", await http.GetStringAsync("/api/runtime/client-config", ct));
             Assert.Equal("host-mcp", await http.GetStringAsync("/mcp", ct));
             Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/sql-agent-extra/api/runtime/client-config", ct)).StatusCode);

@@ -176,7 +176,7 @@ modularBuilder.Services.AddControllers().AddJsonOptions(options =>
     options.JsonSerializerOptions.PropertyNameCaseInsensitive = false;
 });
 
-var hs = modularBuilder.Services.AddHsSqlAgentCore();
+var hs = modularBuilder.Services.AddHsSqlAgentCore().WithMountPath("/sql-agent");
 hs.AddHsSqlAgentRuntime(options =>
     ConfigureSmokeSecretProtection(options.SecretProtection));
 hs.AddHsSqlAgentAdminStore(options =>
@@ -186,6 +186,11 @@ hs.AddHsSqlAgentAdminStore(options =>
 });
 hs.AddHsSqlAgentHostAuthorization("Host.SqlAgentAdmin");
 hs.AddHsSqlAgentAdminApi();
+hs.AddHsSqlAgentMcp(options =>
+{
+    options.PublicEndpoint = "https://example.test/sql-agent/mcp";
+    options.HmacSecretKey = new string('M', 64);
+});
 
 // A separately installed integration package may begin its own builder;
 // capabilities remain one registration per IServiceCollection.
@@ -200,7 +205,10 @@ await using var modularApp = modularBuilder.Build();
 modularApp.UseAuthentication();
 modularApp.UseAuthorization();
 modularApp.UseHsSqlAgentAdminApi();
+modularApp.UseHsSqlAgentMcp();
 modularApp.MapControllers();
+modularApp.MapGet("/mcp", () => "host-mcp");
+modularApp.MapGet("/api/host-probe", () => "host-api");
 modularApp.MapGet("/host/probe", () => "host-ok").RequireAuthorization();
 
 // The packed consumer must use authenticated ciphertext with trusted record binding.
@@ -269,7 +277,16 @@ try
         throw new InvalidOperationException(
             $"Host policy was bypassed: unauthenticated host endpoint returned {(int)unauthenticatedHost.StatusCode}.");
 
-    using var unauthenticatedAdmin = await client.GetAsync("/api/runtime/dml-approvals/reconciliation");
+    using var rootAdmin = await client.GetAsync("/api/runtime/dml-approvals/reconciliation");
+    if (rootAdmin.StatusCode != HttpStatusCode.NotFound)
+        throw new InvalidOperationException("Prefixed Admin API unexpectedly exposed a root alias.");
+    if (await client.GetStringAsync("/api/host-probe") != "host-api" || await client.GetStringAsync("/mcp") != "host-mcp")
+        throw new InvalidOperationException("Prefixed modular mount intercepted host-owned API or MCP routes.");
+    using var unauthenticatedMcp = await client.PostAsync("/sql-agent/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+    if (unauthenticatedMcp.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Prefixed MCP endpoint did not enforce machine-key authentication.");
+
+    using var unauthenticatedAdmin = await client.GetAsync("/sql-agent/api/runtime/dml-approvals/reconciliation");
     if (unauthenticatedAdmin.StatusCode is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden))
         throw new InvalidOperationException(
             $"Modular Admin authorization was bypassed or misconfigured: status {(int)unauthenticatedAdmin.StatusCode}.");
@@ -280,7 +297,7 @@ try
         || await authorizedHost.Content.ReadAsStringAsync() != "host-ok")
         throw new InvalidOperationException("Host-authenticated endpoint is no longer accessible after modular mount.");
 
-    using var authorizedAdmin = await client.GetAsync("/api/runtime/dml-approvals/reconciliation?limit=2");
+    using var authorizedAdmin = await client.GetAsync("/sql-agent/api/runtime/dml-approvals/reconciliation?limit=2");
     if (authorizedAdmin.StatusCode != HttpStatusCode.OK)
         throw new InvalidOperationException(
             $"Host-authorized modular Admin API returned {(int)authorizedAdmin.StatusCode}.");

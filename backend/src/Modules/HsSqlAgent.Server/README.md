@@ -67,7 +67,7 @@ dotnet add package HsSqlAgent.Server
 
 ## HTTP surfaces
 
-The current public HTTP contracts are intentionally fixed:
+The default root HTTP contracts remain stable:
 
 - MCP: `/mcp`
 - administration API: `/api`
@@ -320,7 +320,7 @@ The packaged Admin UI is optional and currently mounts only at `/`:
 app.UseHsSqlAgentAdminUi();
 ```
 
-Arbitrary relocation of `/mcp`, `/api`, or the SPA is intentionally rejected until routing, frontend base paths, assets, and security boundaries can move together.
+Legacy per-surface relocation remains rejected. Modular host-authenticated API/MCP can share one explicit mount prefix via `WithMountPath` (see below); built-in identity and the SPA remain root-only.
 
 ## Package contents
 
