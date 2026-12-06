@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
 import { toast } from "vue-sonner";
+import { filterReconciliationRequests } from "@/lib/safeDmlPresentation";
 import {
   listDmlReconciliation,
   resolveDmlReconciliation,
@@ -28,7 +29,9 @@ definePageMeta({
   permission: "/runtime/security.edit",
 });
 
+const route = useRoute();
 const requests = ref<DmlReconciliationItem[]>([]);
+const visibleRequests = computed(() => filterReconciliationRequests(requests.value, route.query.requestId));
 const selected = ref<DmlReconciliationItem | null>(null);
 const loading = ref(false);
 const busy = ref(false);
@@ -40,15 +43,18 @@ const witnessErrors = ref<Record<string, string>>({});
 const inspectWitness = async (item: DmlReconciliationItem) => {
   if (witnessBusy.value || loading.value || busy.value) return;
   witnessBusy.value = item.requestId;
-  witnessResults.value = Object.fromEntries(
-    Object.entries(witnessResults.value).filter(([id]) => id !== item.requestId),
-  );
+  if (selected.value?.requestId === item.requestId) resetForm();
   witnessErrors.value = Object.fromEntries(
     Object.entries(witnessErrors.value).filter(([id]) => id !== item.requestId),
   );
   try {
     // Independent target read; this NEVER settles an Executing approval.
-    witnessResults.value[item.requestId] = await inspectDmlTargetWitness(item.requestId);
+    const inspection = await inspectDmlTargetWitness(item.requestId);
+    if (inspection.requestId !== item.requestId || inspection.approvalStatus !== item.status) {
+      witnessErrors.value[item.requestId] = "Approval identity or state changed. Refresh the inventory before recording an attestation.";
+      return;
+    }
+    witnessResults.value[item.requestId] = inspection;
   } catch {
     witnessErrors.value[item.requestId] = "Witness inspection failed. No transaction outcome can be inferred.";
   } finally {
@@ -71,6 +77,8 @@ const choices = computed(() => permittedDmlResolutions(
   selected.value, hasMatchingWitness.value,
 ));
 const ready = computed(() =>
+  !loading.value && !witnessBusy.value && !!selected.value && !witnessErrors.value[selected.value.requestId] &&
+  visibleRequests.value.some(item => item.requestId === selected.value?.requestId) &&
   canSubmitDmlReconciliation(selected.value, form, hasMatchingWitness.value),
 );
 
@@ -94,6 +102,7 @@ const resetForm = () => {
 };
 
 const load = async () => {
+  if (loading.value || witnessBusy.value) return;
   loading.value = true;
   loadError.value = "";
   witnessResults.value = {};
@@ -111,6 +120,7 @@ const load = async () => {
 };
 
 const select = (item: DmlReconciliationItem) => {
+  if (loading.value || busy.value || witnessBusy.value || witnessErrors.value[item.requestId]) return;
   resetForm();
   const permitted = permittedDmlResolutions(item);
   if (!permitted.length) return;
@@ -154,7 +164,7 @@ onMounted(load);
           issues a new approval, or proves a target transaction result.
         </p>
       </div>
-      <Button variant="outline" :disabled="loading || busy" @click="load">
+      <Button variant="outline" :disabled="loading || busy || !!witnessBusy" @click="load">
         {{ loading ? "Refreshing..." : "Refresh inventory" }}
       </Button>
     </div>
@@ -168,12 +178,16 @@ onMounted(load);
         </CardDescription>
       </CardHeader>
       <CardContent class="space-y-3">
+        <div v-if="route.query.requestId !== undefined" class="rounded-md border p-3 text-sm space-y-2">
+          <p class="break-all">Exact request filter: <code>{{ typeof route.query.requestId === "string" ? route.query.requestId : "Invalid request ID" }}</code></p>
+          <Button variant="outline" size="sm" :disabled="busy || !!witnessBusy" as-child><NuxtLink to="/runtime/dml-reconciliation">Show full inventory</NuxtLink></Button>
+        </div>
         <p v-if="loadError" role="alert" class="text-sm text-destructive">{{ loadError }}</p>
         <p v-else-if="loading" class="text-sm text-muted-foreground">Loading uncertain approvals...</p>
-        <p v-else-if="!requests.length" class="text-sm text-muted-foreground">
-          No uncertain approvals were returned.
+        <p v-else-if="!visibleRequests.length" class="text-sm text-muted-foreground">
+          {{ route.query.requestId === undefined ? "No uncertain approvals were returned." : "No exact match in the most recent 50 uncertain approvals. This is not evidence of commit, rollback or approval availability." }}
         </p>
-        <div v-for="item in requests" :key="item.requestId" class="rounded-md border p-3">
+        <div v-for="item in visibleRequests" :key="item.requestId" class="rounded-md border p-3">
           <div class="flex flex-wrap items-start justify-between gap-3">
             <div class="min-w-0 space-y-1">
               <div class="flex flex-wrap items-center gap-2">
@@ -199,7 +213,7 @@ onMounted(load);
               <Button
                 variant="outline"
                 size="sm"
-                :disabled="loading || busy || permittedDmlResolutions(item).length === 0"
+                :disabled="loading || busy || !!witnessBusy || !!witnessErrors[item.requestId] || permittedDmlResolutions(item).length === 0"
                 @click="select(item)"
               >
                 {{ permittedDmlResolutions(item).length ? "Review evidence" : "Investigation only" }}
@@ -223,7 +237,7 @@ onMounted(load);
       </CardContent>
     </Card>
 
-    <Card v-if="selected">
+    <Card v-if="selected && visibleRequests.some(item => item.requestId === selected?.requestId)">
       <CardHeader>
         <CardTitle>Operator attestation</CardTitle>
         <CardDescription>
@@ -237,6 +251,7 @@ onMounted(load);
           <p class="mt-2">Inspected status: <strong>{{ selected.status }}</strong></p>
           <p>Commit evidence: {{ selected.commitEvidence }}</p>
           <p>Updated: {{ formatTime(selected.updatedAt) }}</p>
+          <p v-if="witnessErrors[selected.requestId]" role="alert" class="mt-2 text-destructive">{{ witnessErrors[selected.requestId] }} Refresh or inspect again before submitting.</p>
           <p v-if="hasMatchingWitness" class="mt-2 font-medium">
             A matching target witness was observed. Only a committed attestation
             can be selected; the server will independently reverify before saving.
@@ -289,7 +304,7 @@ onMounted(load);
         <div class="flex flex-wrap items-center gap-2">
           <Button
             variant="destructive"
-            :disabled="busy || !ready"
+            :disabled="busy || !!witnessBusy || !ready"
             @click="resolve"
           >
             {{ busy ? "Recording..." : "Record irreversible attestation" }}

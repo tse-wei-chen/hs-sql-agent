@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { describeDmlOutcome } from "@/lib/safeDmlPresentation";
 import { McpPlaygroundClient, parsePlaygroundArguments, type PlaygroundTool } from "@/lib/mcpPlayground";
 
 definePageMeta({
@@ -21,6 +22,8 @@ const busy = ref(false);
 const connected = ref(false);
 const elapsed = ref<number | null>(null);
 const toolError = ref(false);
+const dmlOutcome = ref<ReturnType<typeof describeDmlOutcome> | null>(null);
+const { $can } = useNuxtApp();
 const origin = window.location.origin;
 let client: McpPlaygroundClient | null = null;
 const selectedTool = computed(() => tools.value.find(tool => tool.name === selected.value));
@@ -38,6 +41,7 @@ const disconnect = () => {
   error.value = "";
   elapsed.value = null;
   toolError.value = false;
+  dmlOutcome.value = null;
 };
 
 const connect = async () => {
@@ -66,11 +70,14 @@ const selectTool = () => {
   error.value = "";
   elapsed.value = null;
   toolError.value = false;
+  dmlOutcome.value = null;
 };
 
 const callTool = async () => {
   const connection = client;
   if (!connection || !selectedTool.value || busy.value) return;
+  const toolName = selectedTool.value.name;
+  const isDml = toolName === "execute_dml_sql";
   let parameters: Record<string, unknown>;
   try {
     parameters = parsePlaygroundArguments(args.value);
@@ -83,20 +90,24 @@ const callTool = async () => {
   result.value = "";
   error.value = "";
   toolError.value = false;
+  dmlOutcome.value = null;
   elapsed.value = null;
   const started = performance.now();
   try {
-    const response = await connection.call(selected.value, parameters);
+    const response = await connection.call(toolName, parameters);
     if (client !== connection) return;
+    if (isDml) dmlOutcome.value = describeDmlOutcome(undefined);
     if (response !== null && typeof response === "object") {
       const envelope = response as Record<string, unknown>;
       const content = envelope.structuredContent;
+      if (isDml && envelope.isError !== true) dmlOutcome.value = describeDmlOutcome(content);
       toolError.value = envelope.isError === true || (content !== null && typeof content === "object" && "success" in content && content.success === false);
     }
     result.value = JSON.stringify(response, null, 2) ?? "null";
   } catch (cause) {
     if (client !== connection) return;
     error.value = cause instanceof Error ? cause.message : "MCP tool call failed.";
+    if (isDml) dmlOutcome.value = describeDmlOutcome(undefined);
   } finally {
     if (client === connection) {
       elapsed.value = Math.round(performance.now() - started);
@@ -164,10 +175,28 @@ onBeforeUnmount(disconnect);
       </Card>
       <Card v-if="result || elapsed !== null">
         <CardHeader>
-          <CardTitle>{{ error ? "Request failed" : toolError ? "MCP tool reported an error" : "MCP response" }}</CardTitle>
+          <CardTitle>{{ dmlOutcome?.label || (error ? "Request failed" : toolError ? "MCP tool reported an error" : "MCP response") }}</CardTitle>
           <CardDescription v-if="elapsed !== null">{{ elapsed }} ms · Includes request and response handling</CardDescription>
         </CardHeader>
-        <CardContent>
+        <CardContent class="space-y-4">
+          <div v-if="dmlOutcome" class="space-y-3 rounded-md border p-4 text-sm" :class="dmlOutcome.kind === 'committed' ? 'border-emerald-500/50' : 'border-amber-500/50'">
+            <p class="font-medium">{{ dmlOutcome.detail }}</p>
+            <dl class="grid gap-3 sm:grid-cols-2">
+              <div><dt class="text-muted-foreground">Approval decision</dt><dd>{{ dmlOutcome.approvalDecision ?? "Not reported" }}</dd></div>
+              <div><dt class="text-muted-foreground">Statements</dt><dd>{{ dmlOutcome.statementCount ?? "Not reported" }}</dd></div>
+              <div><dt class="text-muted-foreground">{{ dmlOutcome.countLabel }}</dt><dd>{{ dmlOutcome.affectedRows ?? "Not reported" }}</dd></div>
+              <div><dt class="text-muted-foreground">Approval wait</dt><dd>{{ dmlOutcome.approvalWaitDurationMs === null ? "Not reported" : dmlOutcome.approvalWaitDurationMs + " ms" }}</dd></div>
+              <div v-if="dmlOutcome.requestId" class="sm:col-span-2 break-all"><dt class="text-muted-foreground">Approval Request ID</dt><dd class="font-mono text-xs">{{ dmlOutcome.requestId }}</dd></div>
+              <div v-if="dmlOutcome.externalReference" class="sm:col-span-2 break-all"><dt class="text-muted-foreground">External approval reference</dt><dd>{{ dmlOutcome.externalReference }}</dd></div>
+            </dl>
+            <p v-if="dmlOutcome.errorCode" class="break-all text-xs">{{ dmlOutcome.errorStage }} · {{ dmlOutcome.errorCode }}</p>
+            <p v-if="dmlOutcome.message" class="break-words">{{ dmlOutcome.message }}</p>
+            <Button v-if="dmlOutcome.kind === 'unknown' && dmlOutcome.requestId && $can('/runtime/security.edit')" variant="outline" as-child>
+              <NuxtLink :to="{ path: '/runtime/dml-reconciliation', query: { requestId: dmlOutcome.requestId } }">Find approval in reconciliation</NuxtLink>
+            </Button>
+            <p v-if="dmlOutcome.kind === 'unknown'" class="text-xs text-muted-foreground">Reconciliation is an operator investigation, not a retry or approval action. Not finding a request does not prove rollback.</p>
+          </div>
+          <p v-else-if="error || toolError" class="text-xs text-muted-foreground">An error or missing response does not prove that a mutation had no effect. Inspect the actual tool outcome and target evidence before retrying.</p>
           <pre v-if="result" class="max-h-96 overflow-auto rounded-md border p-3 text-xs whitespace-pre-wrap">{{ result }}</pre>
           <p v-else class="text-sm text-muted-foreground">No successful response was received. Check the request error above.</p>
         </CardContent>
