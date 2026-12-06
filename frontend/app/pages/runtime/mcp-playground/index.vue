@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
+import { mountedPath } from "@/lib/mountPath";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -25,6 +26,7 @@ const toolError = ref(false);
 const dmlOutcome = ref<ReturnType<typeof describeDmlOutcome> | null>(null);
 const { $can } = useNuxtApp();
 const origin = window.location.origin;
+const endpoint = mountedPath("/mcp");
 let client: McpPlaygroundClient | null = null;
 const selectedTool = computed(() => tools.value.find(tool => tool.name === selected.value));
 
@@ -49,7 +51,7 @@ const connect = async () => {
   busy.value = true;
   error.value = "";
   try {
-    const connection = new McpPlaygroundClient(key.value);
+    const connection = new McpPlaygroundClient(key.value, fetch, endpoint);
     key.value = "";
     client = connection;
     const discovered = await connection.connect();
@@ -127,7 +129,7 @@ onBeforeUnmount(disconnect);
         <CardDescription>Connect with a real MCP key, discover its tools and send an explicit tool call through the same runtime as an external MCP client.</CardDescription>
       </CardHeader>
       <CardContent class="space-y-4">
-        <p class="text-sm">Endpoint: <code class="font-mono">/mcp</code> · Browser origin: <code class="font-mono">{{ origin }}</code></p>
+        <p class="text-sm">Endpoint: <code class="font-mono">{{ endpoint }}</code> · Browser origin: <code class="font-mono">{{ origin }}</code></p>
         <p class="text-sm text-muted-foreground">Use a saved plaintext MCP key. The key is kept in memory by this client, not persisted by the application. Disconnect clears local state; it does not revoke the key or terminate the server session. The browser origin must be permitted by the key's existing origin policy. No admin JWT is used for MCP requests.</p>
         <form v-if="!connected" class="flex flex-wrap items-end gap-2" @submit.prevent="connect">
           <label class="grid flex-1 gap-2 text-sm">MCP access key

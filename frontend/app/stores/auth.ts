@@ -14,6 +14,7 @@ import {
   readAuthSession,
   type AuthSessionPayload,
 } from "@/lib/auth-session"
+import { mountStorageKey } from "@/lib/mountPath"
 import type { PermissionGrant } from "@/lib/permissions"
 
 export type SignInOutcome = "authenticated" | "mfa" | "invalid"
@@ -80,7 +81,7 @@ export const useAuthStore = defineStore("auth", () => {
       if (event.storageArea === window.localStorage &&
           (event.key === null || [
             "accessToken", "refreshToken", "permissions", "userEmail", "userName",
-          ].includes(event.key))) {
+          ].map(key => mountStorageKey(key)).includes(event.key))) {
         hydrate()
       }
     }
@@ -95,7 +96,7 @@ export const useAuthStore = defineStore("auth", () => {
 
   function clear() {
     clearAuthSession()
-    if (typeof sessionStorage !== "undefined") sessionStorage.removeItem("mfaToken")
+    if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(mountStorageKey("mfaToken"))
   }
 
   function completeTokens(response: AuthSessionPayload) {
@@ -106,7 +107,7 @@ export const useAuthStore = defineStore("auth", () => {
     // refresh, in contrast, intentionally retains omitted optional fields.
     clearAuthSession()
     persist(response)
-    if (typeof sessionStorage !== "undefined") sessionStorage.removeItem("mfaToken")
+    if (typeof sessionStorage !== "undefined") sessionStorage.removeItem(mountStorageKey("mfaToken"))
     return true
   }
 
@@ -114,7 +115,7 @@ export const useAuthStore = defineStore("auth", () => {
     // An account switch entering MFA must not continue to expose the previous
     // identity or its UI permissions while the new identity is unverified.
     clearAuthSession()
-    if (typeof sessionStorage !== "undefined") sessionStorage.setItem("mfaToken", token)
+    if (typeof sessionStorage !== "undefined") sessionStorage.setItem(mountStorageKey("mfaToken"), token)
   }
 
   async function login(email: string, password: string): Promise<SignInOutcome> {
@@ -133,7 +134,7 @@ export const useAuthStore = defineStore("auth", () => {
 
   async function completeMfa(code: string): Promise<void> {
     const challenge = typeof sessionStorage === "undefined"
-      ? null : sessionStorage.getItem("mfaToken")
+      ? null : sessionStorage.getItem(mountStorageKey("mfaToken"))
     if (!challenge) throw new Error("MFA challenge expired.")
     if (!completeTokens(await requestVerifyMfa(challenge, code)))
       throw new Error("MFA verification returned no credentials.")

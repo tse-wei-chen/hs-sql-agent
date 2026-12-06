@@ -88,7 +88,11 @@ export class McpPlaygroundClient {
 
   private readonly transport: typeof fetch;
 
-  constructor(key: string, transport: typeof fetch = fetch) {
+  private readonly endpoint: string;
+
+  constructor(key: string, transport: typeof fetch = fetch, endpoint = "/mcp") {
+    if (!/^\/(?:[A-Za-z0-9][A-Za-z0-9_-]*\/)*mcp$/.test(endpoint)) throw new Error("Invalid MCP mount endpoint.");
+    this.endpoint = endpoint;
     this.transport = transport;
     this.key = key.trim();
     if (!this.key || this.key.length > 1024) throw new Error("Enter a valid MCP access key.");
@@ -109,7 +113,7 @@ export class McpPlaygroundClient {
     this.active = abort;
     const timer = setTimeout(() => abort.abort(), 60_000);
     try {
-      const response = await this.transport("/mcp", {
+      const response = await this.transport(this.endpoint, {
         method: "POST", headers, credentials: "omit", redirect: "error", cache: "no-store",
         signal: abort.signal,
         body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),

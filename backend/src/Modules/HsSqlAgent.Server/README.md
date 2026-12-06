@@ -320,7 +320,7 @@ The packaged Admin UI is optional and currently mounts only at `/`:
 app.UseHsSqlAgentAdminUi();
 ```
 
-Legacy per-surface relocation remains rejected. Modular host-authenticated API/MCP can share one explicit mount prefix via `WithMountPath` (see below); built-in identity and the SPA remain root-only.
+Legacy per-surface relocation remains rejected. Modular API/MCP can share one explicit mount prefix via `WithMountPath` (see below). A prefixed packaged SPA requires built-in local identity; host authorization remains headless.
 
 ## Package contents
 
@@ -861,8 +861,7 @@ and `Services/TypedDmlRuntimeTests.cs`.
 ## Mount under an existing ASP.NET Core application (develop)
 
 The modular Server supports a single explicit, application-relative mount prefix
-for **Admin API and MCP**, without moving host-owned endpoints. This is a headless
-integration: the packaged Admin SPA and built-in identity/OIDC remain root-only.
+for **Admin API and MCP**, without moving host-owned endpoints. This example is a headless host-authorized integration; the packaged SPA uses built-in local identity instead.
 Configure the prefix before registering Admin API or MCP.
 
 ```csharp
@@ -905,6 +904,29 @@ authorization policy, route collisions, and any external proxy prefix.
 Set the externally reachable MCP URL explicitly. If using the separate
 Webhook approval adapter, map its callback explicitly under the intended
 prefix and configure the matching external callback URL. No root aliases
-are automatically added. Keep using the root standalone preset for the
-packaged UI until its relocation and host-authentication contract is complete.
+are automatically added. For a prefixed packaged UI using built-in local identity, use the alternative below. Host-authenticated packaged UI is not yet available.
 
+
+### Prefixed packaged Admin UI (develop)
+
+Use the same mount prefix and runtime/Admin Store/MCP configuration, but select
+`AddHsSqlAgentBuiltInAuth(options => ...)` instead of
+`AddHsSqlAgentHostAuthorization(...)`. Set a unique JWT secret and configure the
+externally reachable password reset URL when SMTP is enabled.
+
+After building the host:
+
+```csharp
+app.UseHsSqlAgentAdminApi();
+app.UseHsSqlAgentMcp();
+app.MapControllers();
+app.UseHsSqlAgentAdminUi();
+```
+
+The packaged UI serves a relocated shell for deep links under the prefix, with
+API/MCP and frontend session storage scoped to the same mount. The existing
+root deployment keeps its storage keys. Use one prefix per service collection.
+OIDC and a nonempty external ASP.NET Core PathBase are not yet supported for this
+prefixed UI; the startup/HTTP contract rejects these configurations rather than
+silently sending requests to the root. Host authorization with the packaged UI
+is a separate integration task, not supported by this slice.

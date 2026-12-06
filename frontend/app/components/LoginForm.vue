@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { mountedPath } from "@/lib/mountPath";
 import type { HTMLAttributes } from "vue";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,7 @@ const props = defineProps<{
 
 const submitting = ref(false);
 const oidcEnabled = ref(false);
-const startSso = () => window.location.assign("/api/auth/oidc/login");
+const startSso = () => window.location.assign(mountedPath("/api/auth/oidc/login"));
 
 onMounted(async () => {
   try {

@@ -21,8 +21,6 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
         this HsSqlAgentRegistrationBuilder builder,
         Action<HsSqlAgentBuiltInAuthOptions>? configure = null)
     {
-        if (builder.MountPrefix.Length != 0)
-            throw new InvalidOperationException("Built-in identity is root-only. Use host authorization for a prefixed HsSqlAgent mount.");
         if (builder.IsRegistered("host-authorization"))
         {
             throw new InvalidOperationException(
@@ -37,6 +35,16 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             ? HsSqlAgentBuiltInAuthOptions.FromLegacy(legacy)
             : new HsSqlAgentBuiltInAuthOptions());
         configure?.Invoke(options);
+        if (builder.MountPrefix.Length != 0)
+        {
+            if (options.EnterpriseIdentity.OidcEnabled)
+                throw new InvalidOperationException("OIDC is not yet supported on a prefixed mount.");
+            if (!string.IsNullOrWhiteSpace(options.PasswordReset.SmtpHost) &&
+                (!Uri.TryCreate(options.PasswordReset.BaseUrl, UriKind.Absolute, out var resetUrl) ||
+                 resetUrl.Scheme is not ("http" or "https") ||
+                 !resetUrl.AbsolutePath.EndsWith(builder.MountPrefix + "/reset-password", StringComparison.Ordinal)))
+                throw new InvalidOperationException("Configure the externally reachable prefixed password reset URL before enabling SMTP.");
+        }
         if (!builder.TryRegister("built-in-auth")) return builder;
 
         var adminStore = builder.GetRequiredOptions<HsSqlAgentAdminStoreOptions>();
