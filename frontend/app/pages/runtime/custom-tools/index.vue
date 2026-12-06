@@ -53,6 +53,7 @@ import {
   type DbManagement,
 } from "@/api/db-management";
 
+import { filterDatabaseRecords, parseDatabaseContextId } from "@/lib/databaseContext";
 import { oneDark } from "@codemirror/theme-one-dark";
 import FormField from "@/components/FormField.vue";
 import { toast } from "vue-sonner"
@@ -93,6 +94,11 @@ const colorMode = useColorMode();
 const parameters = ref<{ name: string; type: string; description: string }[]>([]);
 
 const dbs = ref<DbManagement[]>([]);
+const route = useRoute();
+const { $can } = useNuxtApp();
+const contextId = computed(() => parseDatabaseContextId(route.query.databaseId));
+const contextDatabase = computed(() => dbs.value.find(db => db.id === contextId.value));
+const visibleTools = computed(() => filterDatabaseRecords(tools.value, route.query.databaseId));
 
 // Test Execute state
 const isTestDialogOpen = ref(false);
@@ -166,6 +172,7 @@ const load = async () => {
 
 const resetForm = () => {
   resetVeeForm()
+  setFieldValue("dbManagementId", contextDatabase.value?.id ?? null);
   parameters.value = []
   editingId.value = null;
 };
@@ -296,11 +303,26 @@ const rollback = async (revision: CustomSqlToolRevision) => {
 onMounted(async () => {
   await load();
   await loadDbs();
+  if (!editingId.value && values.dbManagementId === null && contextDatabase.value && $can("/runtime/custom-tools.create")) {
+    setFieldValue("dbManagementId", contextDatabase.value.id);
+  }
 });
 </script>
 
 <template>
   <div class="space-y-6">
+    <Card v-if="route.query.databaseId !== undefined">
+      <CardHeader>
+        <CardTitle>{{ contextDatabase?.name || (contextId === null ? "Invalid database context" : `Database #${contextId}`) }}</CardTitle>
+        <CardDescription>Tools filtered by current draft database binding, not published revision exposure. The filter does not grant permissions or restrict the editor.</CardDescription>
+      </CardHeader>
+      <CardContent class="flex flex-wrap gap-2">
+        <Button v-if="contextDatabase && $can('/runtime/db-management.view')" variant="outline" as-child>
+          <NuxtLink :to="`/runtime/db-management/${contextDatabase.id}`">Back to database</NuxtLink>
+        </Button>
+        <Button variant="outline" as-child><NuxtLink to="/runtime/custom-tools">Show all tools</NuxtLink></Button>
+      </CardContent>
+    </Card>
     <!-- Tool Editor -->
     <Card>
       <CardHeader class="border-b">
@@ -495,11 +517,11 @@ onMounted(async () => {
         <div v-if="loading" class="py-8 text-sm text-muted-foreground text-center">
           Loading tools...
         </div>
-        <div v-else-if="tools.length === 0" class="py-8 text-sm text-muted-foreground text-center">
-          No custom tools defined yet.
+        <div v-else-if="visibleTools.length === 0" class="py-8 text-sm text-muted-foreground text-center">
+          {{ route.query.databaseId === undefined ? "No custom tools defined yet." : "No tools with this draft database binding." }}
         </div>
         <div v-else class="grid gap-4 lg:grid-cols-2">
-          <div v-for="tool in tools" :key="tool.id"
+          <div v-for="tool in visibleTools" :key="tool.id"
             class="flex flex-col rounded-lg border bg-card p-4 shadow-sm group hover:border-primary/50 transition-colors">
             <div class="flex items-start justify-between mb-2">
               <div>

@@ -40,6 +40,7 @@ import {
   listAvailableMcpTools,
   type AvailableMcpTool,
 } from "@/api/runtime";
+import { filterDatabaseRecords, parseDatabaseContextId } from "@/lib/databaseContext";
 import { Switch } from "@/components/ui/switch";
 import {
   listDbManagements,
@@ -116,6 +117,9 @@ const availableTools = ref<AvailableMcpTool[]>([]);
 const lifecycleTools = ref<AvailableMcpTool[]>([]);
 const keyToolCatalogs = ref<Record<number, AvailableMcpTool[]>>({});
 const dbManagements = ref<DbManagement[]>([]);
+const contextId = computed(() => parseDatabaseContextId(route.query.databaseId));
+const contextDatabase = computed(() => dbManagements.value.find(db => db.id === contextId.value));
+const visibleKeys = computed(() => filterDatabaseRecords(keys.value, route.query.databaseId));
 const loading = ref(false);
 const toolCatalogReady = ref(false);
 const toolCatalogError = ref("");
@@ -151,7 +155,7 @@ const lifecycleWindowSeconds = ref(60);
 const gracePeriodMinutes = ref(0);
 
 const expiringSoonKeys = computed(() =>
-  keys.value.filter((key) => key.isExpiringSoon),
+  visibleKeys.value.filter((key) => key.isExpiringSoon),
 );
 
 const builtInToolNames = computed(
@@ -597,7 +601,7 @@ const resolveStoredKeyAccessPosture = (key: McpKeyItem) => {
 };
 
 const issuedKeyRows = computed(() =>
-  keys.value.map((key) => ({
+  visibleKeys.value.map((key) => ({
     key,
     posture: resolveStoredKeyAccessPosture(key),
   })),
@@ -718,6 +722,18 @@ onMounted(async () => {
 
 <template>
   <div class="space-y-4">
+    <Card v-if="route.query.databaseId !== undefined">
+      <CardHeader>
+        <CardTitle>{{ contextDatabase?.name || (contextId === null ? "Invalid database context" : `Database #${contextId}`) }}</CardTitle>
+        <CardDescription>Issued keys filtered by database binding. The filter does not grant permissions or restrict the issuance form.</CardDescription>
+      </CardHeader>
+      <CardContent class="flex flex-wrap gap-2">
+        <Button v-if="contextDatabase && canViewDatabases" variant="outline" as-child>
+          <NuxtLink :to="`/runtime/db-management/${contextDatabase.id}`">Back to database</NuxtLink>
+        </Button>
+        <Button variant="outline" as-child><NuxtLink to="/runtime/mcp-keys">Show all keys</NuxtLink></Button>
+      </CardContent>
+    </Card>
     <div
       v-if="expiringSoonKeys.length"
       class="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900"
@@ -1038,7 +1054,7 @@ onMounted(async () => {
       </CardHeader>
       <CardContent>
         <div v-if="loading" class="py-8 text-sm text-muted-foreground">Loading keys...</div>
-        <div v-else-if="keys.length === 0" class="py-8 text-sm text-muted-foreground">No issued keys yet.</div>
+        <div v-else-if="visibleKeys.length === 0" class="py-8 text-sm text-muted-foreground">{{ route.query.databaseId === undefined ? "No issued keys yet." : "No issued keys bound to this database." }}</div>
         <div v-else class="space-y-3 pt-4">
           <div
             v-for="{ key, posture } in issuedKeyRows"
