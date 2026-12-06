@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Safe DML experience
+
+- Present built-in MCP DML approval and transaction outcomes separately, requiring consistent explicit commit confirmation, distinguishing preview counts from committed counts and warning against retries of unknown outcomes. Link correlated unknown approvals into the existing reconciliation inventory using an exact request filter. Show Custom Tool Studio DML previews per statement with bounded row samples and raw JSON. Prevent operator attestation during witness inspection or after inspection errors; keep existing backend authorization, approval and transaction behavior unchanged.
+
 ### SQL Inspector
 
 - Promote the compile-only policy simulator to a dedicated SQL Inspector route with database context handoff, exact submitted-request/result identity, explicit scope selection, query diagnostic source excerpts (DML batch offsets remain raw), and complete success/failure compiler evidence. Search source/target capability matrices, inspect runtime profiles, policy and assurance details, and distinguish static compilation from execution authorization. Keep the existing security view permission and compile-only endpoint; no compiler or API changes.

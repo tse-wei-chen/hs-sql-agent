@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
+import { parseDmlPreview } from "@/lib/safeDmlPresentation";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -124,11 +125,14 @@ const publishing = ref(false);
 const publishReviewOpen = ref(false);
 const testExecuting = ref(false);
 const testResult = ref<TestExecuteResult | null>(null);
+const dmlPreview = computed(() => testingDraft.value?.type === "DML" && testResult.value?.success ? parseDmlPreview(testResult.value.data) : null);
+watch(testParamValues, () => { testResult.value = null; }, { deep: true });
 const isHistoryDialogOpen = ref(false);
 const historyTool = ref<CustomSqlTool | null>(null);
 const revisions = ref<CustomSqlToolRevision[]>([]);
 
 const openTestDialog = async () => {
+  if (testExecuting.value || openingTest.value) return;
   if (!editingId.value || !matchesSaved.value || !$can("/runtime/custom-tools.edit")) {
     toast.error("Save the current draft before testing it.");
     return;
@@ -446,7 +450,7 @@ onMounted(async () => {
                     <Button variant="default" size="sm"
                       class="h-7 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
                       @click="openTestDialog" type="button"
-                      :disabled="!matchesSaved || saving || openingTest || !$can('/runtime/custom-tools.edit')">
+                      :disabled="!matchesSaved || saving || openingTest || testExecuting || !$can('/runtime/custom-tools.edit')">
                       <Play class="size-3 mr-1" /> Test saved draft
                     </Button>
                   </div>
@@ -679,9 +683,22 @@ onMounted(async () => {
           </div>
 
           <div v-if="testResult" class="space-y-2">
-            <h4 class="text-sm font-medium" :class="testResult.success ? 'text-green-600' : 'text-red-600'">
-              {{ testResult.success ? testingDraft?.type === 'DML' ? 'Preview succeeded — no commit' : 'Query test succeeded' : 'Error' }}
+            <h4 class="text-sm font-medium" :class="testResult.success && (testingDraft?.type !== 'DML' || dmlPreview) ? 'text-green-600' : 'text-red-600'">
+              {{ testResult.success ? testingDraft?.type === 'DML' ? (dmlPreview ? 'Preview succeeded — no commit' : 'Unrecognized preview response') : 'Query test succeeded' : 'Error' }}
             </h4>
+            <div v-if="dmlPreview" class="space-y-3">
+              <div class="rounded-md border border-amber-500/50 p-3 text-sm space-y-1">
+                <p class="font-medium">{{ dmlPreview.statements.length }} statement(s) · {{ dmlPreview.totalAffectedRows }} preview affected rows</p>
+                <p>Compile, validate and preview only. This is not an approval, a commit, or a guarantee that the later production row set will match. Production execution must revalidate and pass its configured approval policy.</p>
+              </div>
+              <div v-for="statement in dmlPreview.statements" :key="statement.index" class="rounded-md border p-3 space-y-2 text-sm">
+                <p class="font-medium">Statement {{ statement.index }} · {{ statement.operation }} · {{ statement.table }}</p>
+                <p>Preview affected rows: {{ statement.affectedRows }}</p>
+                <p class="text-xs text-muted-foreground">Showing {{ Math.min(statement.preview.length, 20) }} of {{ statement.preview.length }} returned preview rows. These are not committed or RETURNING rows. Numeric display may be rounded; original JSON is below.</p>
+                <pre class="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">{{ JSON.stringify(statement.preview.slice(0, 20), null, 2) }}</pre>
+              </div>
+            </div>
+            <p v-else-if="testingDraft?.type === 'DML' && testResult.success" class="text-sm text-muted-foreground">No recognized non-committing preview was returned. Inspect the raw response; do not infer approval or commit.</p>
             <div v-if="queryPreview" class="space-y-2">
               <p class="text-xs text-muted-foreground">Showing {{ queryPreview.rows.length }} of {{ queryPreview.total }} returned rows. Numeric values in this table may be rounded by JavaScript; use raw JSON for the original response.</p>
               <div class="overflow-auto max-h-60 rounded-md border">
@@ -690,15 +707,15 @@ onMounted(async () => {
                 </table>
               </div>
             </div>
-            <details v-if="queryPreview"><summary class="cursor-pointer text-sm">Raw JSON</summary><pre class="border rounded-md p-3 text-xs overflow-auto max-h-60 whitespace-pre-wrap">{{ testResult.data }}</pre></details>
+            <details v-if="queryPreview || dmlPreview"><summary class="cursor-pointer text-sm">Raw JSON</summary><pre class="border rounded-md p-3 text-xs overflow-auto max-h-60 whitespace-pre-wrap">{{ testResult.data }}</pre></details>
             <pre v-else class="border rounded-md p-3 text-xs bg-muted/20 overflow-auto max-h-60 whitespace-pre-wrap font-mono">{{ testResult.success ? testResult.data : testResult.error }}</pre>
           </div>
         </div>
 
         <DialogFooter class="border-t pt-4">
-          <Button variant="outline" @click="isTestDialogOpen = false">Close</Button>
+          <Button variant="outline" :disabled="testExecuting" @click="isTestDialogOpen = false">Close</Button>
           <Button @click="runTestExecute" :disabled="testExecuting || !testDbId">
-            {{ testExecuting ? "Executing..." : "Execute" }}
+            {{ testExecuting ? "Running..." : testingDraft?.type === "DML" ? "Preview DML" : "Execute query" }}
           </Button>
         </DialogFooter>
       </DialogContent>
