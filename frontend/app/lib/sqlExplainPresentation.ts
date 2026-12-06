@@ -82,7 +82,9 @@ export function resolveExplainScope(context: SqlExplainContext, databaseId: numb
 }
 
 // Source spans are UTF-16 offsets; never clamp invalid spans into unrelated SQL.
-export function diagnosticLocation(sql: string, diagnostic: Pick<SqlExplainDiagnostic, "start" | "length" | "end">) {
+export function diagnosticLocation(sql: string, diagnostic: Pick<SqlExplainDiagnostic, "start" | "length" | "end">, statementType: string = "Query") {
+  // DML batches parse trimmed statement segments independently; no segment index is returned.
+  if (statementType !== "Query") return null;
   const { start, length } = diagnostic;
   if (typeof start !== "number" || typeof length !== "number" || !Number.isInteger(start) || !Number.isInteger(length) || start < 0 || length < 0) return null;
   const end = start + length;

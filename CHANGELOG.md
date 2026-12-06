@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### SQL Inspector
 
-- Promote the compile-only policy simulator to a dedicated SQL Inspector route with database context handoff, exact submitted-request/result identity, explicit scope selection, diagnostic source excerpts, and complete success/failure compiler evidence. Search source/target capability matrices, inspect runtime profiles, policy and assurance details, and distinguish static compilation from execution authorization. Keep the existing security view permission and compile-only endpoint; no compiler or API changes.
+- Promote the compile-only policy simulator to a dedicated SQL Inspector route with database context handoff, exact submitted-request/result identity, explicit scope selection, query diagnostic source excerpts (DML batch offsets remain raw), and complete success/failure compiler evidence. Search source/target capability matrices, inspect runtime profiles, policy and assurance details, and distinguish static compilation from execution authorization. Keep the existing security view permission and compile-only endpoint; no compiler or API changes.
 
 ### MCP Playground
 

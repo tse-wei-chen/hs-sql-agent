@@ -26,6 +26,7 @@ describe("SQL Inspector", () => {
     expect(diagnosticLocation("SELECT", { start: 8, length: 1 })).toBeNull();
     expect(diagnosticLocation("SELECT", { start: 2, length: 2, end: 3 })).toBeNull();
     expect(diagnosticLocation("SELECT", { start: -1, length: 1 })).toBeNull();
+    expect(diagnosticLocation("DELETE FROM a; DELETE FROM b", { start: 0, length: 6 }, "DML")).toBeNull();
   });
 
   it("filters matrix entries without confusing provider capabilities with per-statement checks", () => {

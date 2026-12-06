@@ -228,7 +228,7 @@ onMounted(loadContext);
         <p class="text-xs text-muted-foreground">
           <template v-if="selectedAccessKey">
             Simulating key <span class="font-medium">{{ selectedAccessKey.name }}</span> against its
-            current tool and table scope.
+            current tool and table scope. This does not authenticate the key or verify live execution permissions.
           </template>
           <template v-else>
             Global policy mode does not apply an MCP key table whitelist. This simulation does not authenticate the key or verify live execution permissions.
@@ -315,11 +315,11 @@ onMounted(loadContext);
                 {{ diagnostic.stage }} / {{ diagnostic.category }} · {{ diagnostic.code }}
               </div>
               <div class="mt-1">{{ diagnostic.message }}</div>
-              <div v-if="diagnosticLocation(submitted.sql, diagnostic)" class="mt-2 text-muted-foreground">
-                Line {{ diagnosticLocation(submitted.sql, diagnostic)?.line }}, column {{ diagnosticLocation(submitted.sql, diagnostic)?.column }} · UTF-16 span {{ diagnostic.start }}..{{ diagnosticLocation(submitted.sql, diagnostic)?.end }}
-                <pre class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-background p-2">{{ diagnosticLocation(submitted.sql, diagnostic)?.text || "(zero-length span)" }}</pre>
+              <div v-if="diagnosticLocation(submitted.sql, diagnostic, result.statementType)" class="mt-2 text-muted-foreground">
+                Line {{ diagnosticLocation(submitted.sql, diagnostic, result.statementType)?.line }}, column {{ diagnosticLocation(submitted.sql, diagnostic, result.statementType)?.column }} · UTF-16 span {{ diagnostic.start }}..{{ diagnosticLocation(submitted.sql, diagnostic, result.statementType)?.end }}
+                <pre class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-background p-2">{{ diagnosticLocation(submitted.sql, diagnostic, result.statementType)?.text || "(zero-length span)" }}</pre>
               </div>
-              <p v-else-if="diagnostic.start != null" class="mt-1 text-muted-foreground">Source location unavailable for this diagnostic.</p>
+              <p v-else-if="diagnostic.start != null" class="mt-1 text-muted-foreground">Reported UTF-16 offset {{ diagnostic.start }}..{{ diagnostic.end ?? "unknown" }}. {{ result.statementType === "DML" ? "DML batch spans may be statement-relative; an exact original SQL location is not available." : "Source location unavailable for this diagnostic." }}</p>
             </div>
           </div>
         </div>
