@@ -23,6 +23,9 @@ using HsSqlAgent.SqlCore.Core.Pipeline;
 using HsSqlAgent.SqlCore.Enums;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -322,21 +325,43 @@ var uiBuilder = WebApplication.CreateBuilder(new WebApplicationOptions
     EnvironmentName = Environments.Development
 });
 uiBuilder.WebHost.UseUrls("http://127.0.0.1:0");
-var uiHs = uiBuilder.Services.AddHsSqlAgentCore().WithMountPath("/apps/sql-agent");
+var uiHs = uiBuilder.Services.AddHsSqlAgentCore().WithMountPath("/apps/sql-agent").WithExternalPathBase("/gateway");
 uiHs.AddHsSqlAgentRuntime(options => ConfigureSmokeSecretProtection(options.SecretProtection));
 uiHs.AddHsSqlAgentAdminStore(options =>
 {
     options.Provider = "Sqlite";
     options.ConnectionString = "Data Source=mounted-ui-consumer-smoke.db";
 });
-uiHs.AddHsSqlAgentBuiltInAuth(options => options.Jwt.SecretKey = new string('U', 64));
+uiHs.AddHsSqlAgentBuiltInAuth(options =>
+{
+    options.Jwt.SecretKey = new string('U', 64);
+    options.EnterpriseIdentity.OidcEnabled = true;
+    options.EnterpriseIdentity.Authority = "https://identity.example.test";
+    options.EnterpriseIdentity.ClientId = "mounted-client";
+});
+// Use static test-provider metadata to exercise the real OIDC handler without
+// external network requests or weakening token/correlation validation.
+uiBuilder.Services.Configure<OpenIdConnectOptions>(HsSqlAgentAuthenticationSchemes.Oidc, options =>
+{
+    options.Configuration = new OpenIdConnectConfiguration
+    {
+        Issuer = "https://identity.example.test",
+        AuthorizationEndpoint = "https://identity.example.test/authorize",
+        TokenEndpoint = "https://identity.example.test/token"
+    };
+});
 uiHs.AddHsSqlAgentAdminApi();
 uiHs.AddHsSqlAgentMcp(options =>
 {
-    options.PublicEndpoint = "https://example.test/apps/sql-agent/mcp";
+    options.PublicEndpoint = "https://example.test/gateway/apps/sql-agent/mcp";
     options.HmacSecretKey = new string('Q', 64);
 });
 await using var uiApp = uiBuilder.Build();
+uiApp.UsePathBase("/gateway");
+uiApp.UseRouting();
+// Explicit ordering prevents WebApplication from inserting authentication before UsePathBase.
+uiApp.UseAuthentication();
+uiApp.UseAuthorization();
 uiApp.UseHsSqlAgentAdminApi();
 uiApp.UseHsSqlAgentMcp();
 uiApp.MapControllers();
@@ -347,15 +372,15 @@ try
 {
     var address = uiApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
         .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal) && !value.EndsWith(":0", StringComparison.Ordinal));
-    using var client = new HttpClient { BaseAddress = new Uri(address) };
-    const string prefix = "/apps/sql-agent";
+    using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = new Uri(address) };
+    const string prefix = "/gateway/apps/sql-agent";
     var shell = await client.GetStringAsync(prefix + "/login");
-    if (!shell.Contains("content=\"/apps/sql-agent/\"", StringComparison.Ordinal))
+    if (!shell.Contains("content=\"/gateway/apps/sql-agent/\"", StringComparison.Ordinal))
         throw new InvalidOperationException("Mounted generated shell lacks its base marker.");
     if (await client.GetStringAsync(prefix + "/runtime/custom-tools") != shell ||
         await client.GetStringAsync(prefix + "/") != shell)
         throw new InvalidOperationException("Mounted UI deep links do not use the relocated shell.");
-    var assets = Regex.Matches(shell, """(?:href|src)=["'](?<url>/apps/sql-agent/_nuxt/[^"']+)["']""")
+    var assets = Regex.Matches(shell, """(?:href|src)=["'](?<url>/gateway/apps/sql-agent/_nuxt/[^"']+)["']""")
         .Select(match => match.Groups["url"].Value).Distinct().ToArray();
     if (assets.Length == 0 || Regex.IsMatch(shell, """(?:href|src)=["']/_nuxt/"""))
         throw new InvalidOperationException("Mounted shell contains missing or root-relative Nuxt assets.");
@@ -369,12 +394,35 @@ try
     if (!favicon.IsSuccessStatusCode) throw new InvalidOperationException("Mounted favicon is unavailable.");
     if (await client.GetStringAsync("/api/host-ui-probe") != "host-ui-api")
         throw new InvalidOperationException("Mounted UI intercepted host API.");
-    foreach (var missing in new[] { "/login", "/api/auth/first-run", prefix + "/api/no-such-endpoint", prefix + "/_nuxt/missing.js", prefix + "/index.html" })
+    foreach (var missing in new[] { "/login", "/api/auth/first-run", "/apps/sql-agent/login", "/apps/sql-agent/api/auth/first-run", "/apps/sql-agent/_nuxt/missing.js", prefix + "/api/no-such-endpoint", prefix + "/_nuxt/missing.js", prefix + "/index.html" })
     {
         using var response = await client.GetAsync(missing);
         if (response.StatusCode != HttpStatusCode.NotFound)
             throw new InvalidOperationException("Mounted UI exposed unexpected root alias or fallback: " + missing);
     }
+    using var challenge = await client.GetAsync(prefix + "/api/auth/oidc/login");
+    var location = challenge.Headers.Location;
+    if (challenge.StatusCode != HttpStatusCode.Redirect || location is null ||
+        location.GetLeftPart(UriPartial.Path) != "https://identity.example.test/authorize")
+        throw new InvalidOperationException("Mounted OIDC did not challenge the configured provider.");
+    var query = QueryHelpers.ParseQuery(location.Query);
+    if (query["redirect_uri"].ToString() != address + prefix + "/api/auth/oidc/signin")
+        throw new InvalidOperationException("Mounted OIDC redirect_uri did not preserve the public PathBase and mount.");
+    if (query["client_id"].ToString() != "mounted-client" || query["response_type"].ToString() != "code")
+        throw new InvalidOperationException("Mounted OIDC challenge did not preserve client_id/response_type.");
+    if (query["code_challenge_method"].ToString() != "S256" || string.IsNullOrEmpty(query["code_challenge"].ToString()))
+        throw new InvalidOperationException("Mounted OIDC challenge did not generate S256 PKCE.");
+    if (string.IsNullOrEmpty(query["state"].ToString()))
+        throw new InvalidOperationException("Mounted OIDC challenge did not generate state.");
+    if (!challenge.Headers.TryGetValues("Set-Cookie", out var cookies) ||
+        !cookies.Any(cookie => cookie.Contains("path=" + prefix + "/api/auth/oidc/signin", StringComparison.OrdinalIgnoreCase)))
+        throw new InvalidOperationException("Mounted OIDC correlation/nonce cookie path is incorrect.");
+    using var noMcpKey = await client.PostAsync(prefix + "/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+    if (noMcpKey.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("External PathBase MCP did not enforce its machine-key boundary.");
+    using var aliasMcp = await client.PostAsync("/apps/sql-agent/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+    if (aliasMcp.StatusCode != HttpStatusCode.NotFound)
+        throw new InvalidOperationException("MCP accepted a request missing its declared external PathBase.");
     using var before = await client.GetAsync(prefix + "/api/runtime/client-config");
     if (before.StatusCode != HttpStatusCode.Unauthorized)
         throw new InvalidOperationException("Mounted built-in identity failed to protect the Admin API.");
@@ -386,7 +434,7 @@ try
     client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
     using var profile = await client.GetAsync(prefix + "/api/auth/account");
     profile.EnsureSuccessStatusCode();
-    Console.WriteLine("Packed prefixed Admin UI shell, assets, deep links and built-in login HTTP smoke passed.");
+    Console.WriteLine("Packed external PathBase UI, assets, login, MCP boundary and OIDC challenge HTTP smoke passed.");
 }
 finally
 {

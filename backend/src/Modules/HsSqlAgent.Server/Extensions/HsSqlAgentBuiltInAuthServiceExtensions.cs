@@ -38,11 +38,18 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
         if (builder.MountPrefix.Length != 0)
         {
             if (options.EnterpriseIdentity.OidcEnabled)
-                throw new InvalidOperationException("OIDC is not yet supported on a prefixed mount.");
+            {
+                var callback = builder.PublicMountPrefix + "/sso-callback";
+                if (options.EnterpriseIdentity.FrontendCallbackUrl is not "/sso-callback" &&
+                    !string.Equals(options.EnterpriseIdentity.FrontendCallbackUrl, callback, StringComparison.Ordinal))
+                    throw new InvalidOperationException("Mounted OIDC requires its local public sso-callback route.");
+                options.EnterpriseIdentity.FrontendCallbackUrl = callback;
+            }
             if (!string.IsNullOrWhiteSpace(options.PasswordReset.SmtpHost) &&
                 (!Uri.TryCreate(options.PasswordReset.BaseUrl, UriKind.Absolute, out var resetUrl) ||
                  resetUrl.Scheme is not ("http" or "https") ||
-                 !resetUrl.AbsolutePath.EndsWith(builder.MountPrefix + "/reset-password", StringComparison.Ordinal)))
+                 resetUrl.UserInfo.Length != 0 || resetUrl.Fragment.Length != 0 ||
+                 !string.Equals(resetUrl.AbsolutePath, builder.PublicMountPrefix + "/reset-password", StringComparison.Ordinal)))
                 throw new InvalidOperationException("Configure the externally reachable prefixed password reset URL before enabling SMTP.");
         }
         if (!builder.TryRegister("built-in-auth")) return builder;
@@ -138,6 +145,8 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             {
                 cookie.Cookie.Name = "hs-sql-agent.external";
                 cookie.Cookie.HttpOnly = true;
+                if (builder.MountPrefix.Length != 0)
+                    cookie.Cookie.Path = builder.PublicMountPrefix + "/api/auth/oidc";
                 cookie.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
                 cookie.ExpireTimeSpan = TimeSpan.FromMinutes(10);
                 if (isolatedDataProtectionProvider is not null)
@@ -160,7 +169,19 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                 oidc.ResponseType = "code";
                 oidc.UsePkce = true;
                 oidc.SaveTokens = false;
-                oidc.CallbackPath = "/api/auth/oidc/signin";
+                oidc.CallbackPath = builder.MountPrefix + HsSqlAgentHttpPaths.OidcSignInCallback;
+                if (builder.MountPrefix.Length != 0)
+                {
+                    // Authentication middleware may dispatch the remote handler before
+                    // the modular API pipeline. Check its external path contract here too.
+                    oidc.Events.OnMessageReceived = context =>
+                    {
+                        if (!string.Equals(context.Request.PathBase.Value ?? string.Empty,
+                                builder.ExternalPathBase, StringComparison.Ordinal))
+                            context.Fail("OIDC callback PathBase does not match the configured mount.");
+                        return Task.CompletedTask;
+                    };
+                }
                 oidc.Scope.Clear();
                 foreach (var scope in source.Scopes) oidc.Scope.Add(scope);
                 if (isolatedDataProtectionProvider is not null)

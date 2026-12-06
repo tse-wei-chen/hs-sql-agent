@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Mounted OIDC and external PathBase
+
+- Declare an explicit external ASP.NET Core PathBase separately from the modular mount, enforce the expected request path base, and relocate the generated UI shell to the public prefix. Built-in mounted OIDC uses the internal remote callback, exact local frontend callback, scoped temporary cookie and named callback route. Validate external MCP and SMTP reset paths; trusted forwarding remains host-owned. Add packed HTTP smoke for external prefix, assets, login, MCP boundary and OIDC challenge; full IdP/browser SSO remains unverified.
+
 ### Host-authenticated Admin UI
 
 - Opt in to prefixed packaged Admin UI using an existing host browser session and canonical host policy. Project individual runtime permissions in memory without HsSqlAgent tokens, hide built-in identity features, and require same-origin Origin plus an explicit UI header on unsafe mounted API requests. Keep existing API authorization and MCP key checks authoritative. Extend packed consumer verification with real cookie authentication, restricted grants, mutation and CSRF rejection.
