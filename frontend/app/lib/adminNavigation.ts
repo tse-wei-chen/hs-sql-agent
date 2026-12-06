@@ -9,6 +9,7 @@ const groups = [
       { title: "Custom Tools", url: "/runtime/custom-tools", permission: Permissions.Runtime.CustomTools.View },
       { title: "MCP Keys", url: "/runtime/mcp-keys", permission: Permissions.Runtime.McpKeys.View },
       { title: "MCP Playground", url: "/runtime/mcp-playground", permission: Permissions.Runtime.McpKeys.View },
+      { title: "SQL Inspector", url: "/runtime/sql-inspector", permission: Permissions.Runtime.Security.View },
     ],
   },
   {

@@ -24,6 +24,7 @@ describe("task-oriented administration navigation", () => {
       ["/runtime/custom-tools", "/runtime/custom-tools.view"],
       ["/runtime/mcp-keys", "/runtime/mcp-keys.view"],
       ["/runtime/mcp-playground", "/runtime/mcp-keys.view"],
+      ["/runtime/sql-inspector", "/runtime/security.view"],
       ["/runtime/dml-reconciliation", "/runtime/security.edit"],
       ["/runtime/audit", "/runtime/audit.view"],
       ["/runtime/security", "/runtime/security.view"],
@@ -38,7 +39,7 @@ describe("task-oriented administration navigation", () => {
     const reader = grants([["/runtime/db-management", "view"], ["/runtime/security", "view"]]);
     const groups = buildAdminNavigation(permission => canAccess(reader, permission));
     expect(groups.map(group => [group.title, group.items.map(item => item.url)])).toEqual([
-      ["Workspace", ["/runtime/db-management"]],
+      ["Workspace", ["/runtime/db-management", "/runtime/sql-inspector"]],
       ["Governance", ["/runtime/security"]],
     ]);
     const editor = grants([["/runtime/security", "edit"]]);

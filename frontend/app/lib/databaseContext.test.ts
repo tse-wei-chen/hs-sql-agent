@@ -14,6 +14,7 @@ describe("database context", () => {
       ["Custom Tools", "/runtime/custom-tools?databaseId=42"],
       ["MCP Keys", "/runtime/mcp-keys?databaseId=42"],
       ["Semantic Layer", "/runtime/db-management/42/semantic"],
+      ["SQL Inspector", "/runtime/sql-inspector?databaseId=42"],
       ["Audit Logs", "/runtime/audit?dbManagementId=42"],
     ]);
     expect(buildDatabaseTasks(42, permission => permission === "/runtime/db-management/semantic.view").map(task => task.title)).toEqual(["Semantic Layer"]);

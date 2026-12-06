@@ -6,7 +6,9 @@ import {
   getSqlExplainContext,
   type SqlExplainContext,
   type SqlExplainResult,
+  type SqlExplainRequest,
 } from "@/api/security";
+import SqlCompilerEvidence from "@/components/runtime/SqlCompilerEvidence.vue";
 import ComboboxInput from "@/components/ComboboxInput.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,17 +28,26 @@ import {
   formatParameterValue,
   resolveAccessKey,
   resolveDatabase,
+  initialExplainDatabase,
+  resolveExplainScope,
+  diagnosticLocation,
+  sameExplainRequest,
 } from "@/lib/sqlExplainPresentation";
 
+const props = defineProps<{ databaseContext?: unknown }>();
 const dialects = ["Postgres", "MySQL", "MsSqlServer", "Oracle", "Sqlite", "Firebird"];
 const context = ref<SqlExplainContext>({ databases: [], accessKeys: [] });
-const loadingContext = ref(false);
+const loadingContext = ref(true);
+const contextError = ref("");
+const contextNotice = ref("");
+const explainError = ref("");
 const explaining = ref(false);
 const selectedDatabaseLabel = ref("");
 const selectedAccessKeyLabel = ref(GLOBAL_POLICY_LABEL);
 const statementType = ref<"Query" | "DML">("Query");
 const sourceDialect = ref("");
-const sql = ref("SELECT * FROM public.users WHERE id = 1");
+const sql = ref("SELECT 1");
+const submitted = ref<SqlExplainRequest | null>(null);
 const result = ref<SqlExplainResult | null>(null);
 
 const dbOptions = computed(() => databaseOptions(context.value));
@@ -49,55 +60,69 @@ const keyOptions = computed(() =>
 const selectedAccessKey = computed(() =>
   resolveAccessKey(context.value, selectedAccessKeyLabel.value),
 );
+const currentRequest = computed<SqlExplainRequest | null>(() => {
+  const database = selectedDatabase.value;
+  if (!database || !sql.value.trim()) return null;
+  const scope = resolveExplainScope(context.value, database.id, selectedAccessKeyLabel.value);
+  if (!scope.valid) return null;
+  return { dbManagementId: database.id, sql: sql.value, statementType: statementType.value, sourceDialect: sourceDialect.value || database.sqlProvider, accessKeyId: scope.accessKeyId };
+});
 const outcome = computed(() => (result.value ? explainOutcome(result.value) : null));
 
 watch(selectedDatabaseLabel, () => {
   sourceDialect.value = selectedDatabase.value?.sqlProvider ?? "";
   selectedAccessKeyLabel.value = GLOBAL_POLICY_LABEL;
-  result.value = null;
-});
+  contextNotice.value = "";
+}, { flush: "sync" });
 
-watch(statementType, () => {
+watch(currentRequest, () => {
   result.value = null;
-});
+  submitted.value = null;
+  explainError.value = "";
+}, { flush: "sync" });
 
 const loadContext = async () => {
   loadingContext.value = true;
+  contextError.value = "";
+  contextNotice.value = "";
+  result.value = null;
+  submitted.value = null;
+  explainError.value = "";
+  selectedDatabaseLabel.value = "";
+  selectedAccessKeyLabel.value = GLOBAL_POLICY_LABEL;
+  sourceDialect.value = "";
   try {
     context.value = await getSqlExplainContext();
-    if (!selectedDatabaseLabel.value && context.value.databases.length > 0) {
-      selectedDatabaseLabel.value = databaseLabel(context.value.databases[0]!);
-    }
-  } catch (error: any) {
-    toast.error(error?.response?.data?.error || "Failed to load SQL explain context.");
+    const initial = initialExplainDatabase(context.value, props.databaseContext);
+    if (initial) selectedDatabaseLabel.value = databaseLabel(initial);
+    else if (props.databaseContext !== undefined) contextNotice.value = "The requested database is unavailable. Select a target explicitly.";
+    else if (!context.value.databases.length) contextNotice.value = "No registered databases are available.";
+  } catch {
+    context.value = { databases: [], accessKeys: [] };
+    contextError.value = "Failed to load SQL explain context.";
   } finally {
     loadingContext.value = false;
   }
 };
 
 const runExplain = async () => {
-  const database = selectedDatabase.value;
-  if (!database) {
-    toast.error("Select a target database first.");
-    return;
-  }
-  if (!sql.value.trim()) {
-    toast.error("Enter SQL to explain.");
-    return;
-  }
-
+  const request = currentRequest.value;
+  if (!request || explaining.value || loadingContext.value) return;
   explaining.value = true;
   result.value = null;
+  submitted.value = null;
+  explainError.value = "";
   try {
-    result.value = await explainSql({
-      dbManagementId: database.id,
-      sql: sql.value,
-      statementType: statementType.value,
-      sourceDialect: sourceDialect.value || database.sqlProvider,
-      accessKeyId: selectedAccessKey.value?.id ?? null,
-    });
+    const response = await explainSql(request);
+    if (currentRequest.value && sameExplainRequest(request, currentRequest.value)) {
+      submitted.value = request;
+      result.value = response;
+    }
   } catch (error: any) {
-    toast.error(error?.response?.data?.error || "SQL explain request failed.");
+    if (currentRequest.value && sameExplainRequest(request, currentRequest.value)) {
+      explainError.value = error?.response?.data?.error || "SQL explain request failed.";
+      toast.error(explainError.value);
+    }
   } finally {
     explaining.value = false;
   }
@@ -111,7 +136,7 @@ onMounted(loadContext);
     <CardHeader class="border-b">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <CardTitle>SQL Explain / Policy Simulator</CardTitle>
+          <CardTitle>SQL Inspector</CardTitle>
           <CardDescription>
             Run the real compiler against the current security policy, runtime database profile,
             and optional MCP key scope.
@@ -130,6 +155,10 @@ onMounted(loadContext);
         approval.
       </div>
 
+      <div v-if="contextError" role="alert" class="rounded-md border p-3 text-sm text-destructive">
+        {{ contextError }} <Button variant="outline" size="sm" :disabled="loadingContext || explaining" @click="loadContext">Retry</Button>
+      </div>
+      <p v-if="contextNotice" role="status" class="text-sm text-muted-foreground">{{ contextNotice }}</p>
       <div class="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <label class="space-y-2 text-sm">
           <span class="font-medium">Target database</span>
@@ -137,7 +166,7 @@ onMounted(loadContext);
             v-model="selectedDatabaseLabel"
             :options="dbOptions"
             :allow-custom="false"
-            :disabled="loadingContext"
+            :disabled="loadingContext || explaining"
             placeholder="Select database..."
             search-placeholder="Search databases..."
             class="w-full"
@@ -148,6 +177,7 @@ onMounted(loadContext);
           <span class="font-medium">Statement type</span>
           <select
             v-model="statementType"
+            :disabled="explaining"
             class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
           >
             <option value="Query">Query</option>
@@ -160,6 +190,7 @@ onMounted(loadContext);
           <ComboboxInput
             v-model="sourceDialect"
             :options="dialects"
+            :disabled="explaining"
             :allow-custom="false"
             placeholder="Use target provider..."
             search-placeholder="Search dialects..."
@@ -173,7 +204,7 @@ onMounted(loadContext);
             v-model="selectedAccessKeyLabel"
             :options="keyOptions"
             :allow-custom="false"
-            :disabled="!selectedDatabase"
+            :disabled="!selectedDatabase || explaining"
             placeholder="Global policy only"
             search-placeholder="Search keys..."
             class="w-full"
@@ -185,6 +216,7 @@ onMounted(loadContext);
         <span class="font-medium">SQL</span>
         <textarea
           v-model="sql"
+          :disabled="explaining"
           rows="7"
           spellcheck="false"
           class="min-h-36 w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
@@ -196,18 +228,19 @@ onMounted(loadContext);
         <p class="text-xs text-muted-foreground">
           <template v-if="selectedAccessKey">
             Simulating key <span class="font-medium">{{ selectedAccessKey.name }}</span> against its
-            current tool and table scope.
+            current tool and table scope. This does not authenticate the key or verify live execution permissions.
           </template>
           <template v-else>
-            Global policy mode does not apply an MCP key table whitelist.
+            Global policy mode does not apply an MCP key table whitelist. This simulation does not authenticate the key or verify live execution permissions.
           </template>
         </p>
-        <Button :disabled="explaining || loadingContext || !selectedDatabase" @click="runExplain">
+        <Button :disabled="explaining || loadingContext || !currentRequest" @click="runExplain">
           {{ explaining ? "Explaining..." : "Explain SQL" }}
         </Button>
       </div>
 
-      <div v-if="result" class="space-y-4 border-t pt-5">
+      <p v-if="explainError" role="alert" class="text-sm text-destructive">{{ explainError }}</p>
+      <div v-if="result && submitted" class="space-y-4 border-t pt-5">
         <div class="flex flex-wrap items-center gap-2">
           <Badge
             variant="outline"
@@ -223,6 +256,11 @@ onMounted(loadContext);
           <Badge variant="outline">Executed: {{ result.executed ? "yes" : "no" }}</Badge>
         </div>
 
+        <div class="rounded-md border p-3 text-sm space-y-2">
+          <p class="font-medium">Submitted compilation · {{ result.statementType }} · {{ result.sourceDialect }} → {{ result.targetProvider }}</p>
+          <p class="text-xs text-muted-foreground">Database #{{ submitted.dbManagementId }} · {{ submitted.accessKeyId == null ? "Global policy" : "Simulated key #" + submitted.accessKeyId }} · {{ result.statements.length }} rendered statement(s). Compile-only evidence is not an execution guarantee.</p>
+          <details><summary class="cursor-pointer text-xs font-medium">Original SQL</summary><pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs">{{ submitted.sql }}</pre></details>
+        </div>
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div class="rounded-lg border p-3">
             <div class="text-xs text-muted-foreground">Tool scope</div>
@@ -235,8 +273,9 @@ onMounted(loadContext);
             <div class="text-xs text-muted-foreground">Table scope</div>
             <div class="mt-1 text-sm font-medium">{{ result.scope.tableScope }}</div>
             <div v-if="result.scope.accessKeyName" class="mt-1 text-xs text-muted-foreground">
-              {{ result.scope.accessKeyName }}
+              {{ result.scope.accessKeyName }} · {{ result.scope.keyActive ? "Active" : "Inactive or expired" }}
             </div>
+            <details v-if="result.scope.allowedTables.length" class="mt-2 text-xs"><summary class="cursor-pointer">Allowed tables</summary><p class="break-all">{{ result.scope.allowedTables.join(", ") }}</p></details>
           </div>
           <div class="rounded-lg border p-3">
             <div class="text-xs text-muted-foreground">Query row cap</div>
@@ -276,14 +315,17 @@ onMounted(loadContext);
                 {{ diagnostic.stage }} / {{ diagnostic.category }} · {{ diagnostic.code }}
               </div>
               <div class="mt-1">{{ diagnostic.message }}</div>
-              <div v-if="diagnostic.start != null" class="mt-1 text-muted-foreground">
-                span {{ diagnostic.start }}..{{ diagnostic.end }} (length {{ diagnostic.length }})
+              <div v-if="diagnosticLocation(submitted.sql, diagnostic, result.statementType)" class="mt-2 text-muted-foreground">
+                Line {{ diagnosticLocation(submitted.sql, diagnostic, result.statementType)?.line }}, column {{ diagnosticLocation(submitted.sql, diagnostic, result.statementType)?.column }} · UTF-16 span {{ diagnostic.start }}..{{ diagnosticLocation(submitted.sql, diagnostic, result.statementType)?.end }}
+                <pre class="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-background p-2">{{ diagnosticLocation(submitted.sql, diagnostic, result.statementType)?.text || "(zero-length span)" }}</pre>
               </div>
+              <p v-else-if="diagnostic.start != null" class="mt-1 text-muted-foreground">Reported UTF-16 offset {{ diagnostic.start }}..{{ diagnostic.end ?? "unknown" }}. {{ result.statementType === "DML" ? "DML batch spans may be statement-relative; an exact original SQL location is not available." : "Source location unavailable for this diagnostic." }}</p>
             </div>
           </div>
         </div>
 
-        <div v-if="statementType === 'DML' && !result.policy.dmlAffectedRowLimitEvaluated" class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+        <SqlCompilerEvidence v-if="result.failure?.evidence" :key="result.failure.evidence.evidenceFingerprint" :evidence="result.failure.evidence" />
+        <div v-if="result.statementType === 'DML' && !result.policy.dmlAffectedRowLimitEvaluated" class="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
           The compiler can prove DML syntax, capability, predicate policy, and table scope here. The
           affected-row limit requires the real preview row set, so it is intentionally not evaluated
           by this compile-only simulator.
@@ -295,6 +337,7 @@ onMounted(loadContext);
             <Badge variant="outline">{{ statement.returnsRows ? "Returns rows" : "No row result" }}</Badge>
           </div>
           <div class="space-y-4 p-4">
+            <div class="text-xs break-all text-muted-foreground">Plan fingerprint: {{ statement.planFingerprint || "Not recorded" }}</div>
             <div>
               <div class="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 Rendered target SQL
@@ -304,7 +347,7 @@ onMounted(loadContext);
 
             <div v-if="statement.parameters.length">
               <div class="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                Parameters
+                Parameters · JSON display (large numeric values may lose precision)
               </div>
               <div class="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
                 <div
@@ -333,36 +376,8 @@ onMounted(loadContext);
               </div>
             </div>
 
-            <details v-if="statement.evidence" class="rounded-md border p-3">
-              <summary class="cursor-pointer text-sm font-medium">Compiler evidence</summary>
-              <div class="mt-3 space-y-3 text-xs">
-                <div class="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
-                  <div><span class="text-muted-foreground">Decision:</span> {{ statement.evidence.decisionBoundary }} / {{ statement.evidence.decisionCode }}</div>
-                  <div><span class="text-muted-foreground">Schema:</span> {{ statement.evidence.schemaVersion }}</div>
-                  <div><span class="text-muted-foreground">Capability matrix:</span> {{ statement.evidence.capabilityMatrixVersion }}</div>
-                  <div><span class="text-muted-foreground">Plan:</span> {{ statement.evidence.planFingerprint || statement.planFingerprint }}</div>
-                </div>
-
-                <div v-if="statement.evidence.sourceCapabilities.length || statement.evidence.targetCapabilities.length" class="grid gap-3 lg:grid-cols-2">
-                  <div class="rounded-md bg-muted/50 p-3">
-                    <div class="mb-2 font-medium">Source capabilities</div>
-                    <div v-if="!statement.evidence.sourceCapabilities.length" class="text-muted-foreground">No capability evidence recorded.</div>
-                    <div v-for="capability in statement.evidence.sourceCapabilities" :key="`source-${capability.id}`" class="mb-2 last:mb-0">
-                      <div>{{ capability.id }} · {{ capability.status }}</div>
-                      <div class="text-muted-foreground">{{ capability.detail }}</div>
-                    </div>
-                  </div>
-                  <div class="rounded-md bg-muted/50 p-3">
-                    <div class="mb-2 font-medium">Target capabilities</div>
-                    <div v-if="!statement.evidence.targetCapabilities.length" class="text-muted-foreground">No capability evidence recorded.</div>
-                    <div v-for="capability in statement.evidence.targetCapabilities" :key="`target-${capability.id}`" class="mb-2 last:mb-0">
-                      <div>{{ capability.id }} · {{ capability.status }}</div>
-                      <div class="text-muted-foreground">{{ capability.detail }}</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </details>
+            <SqlCompilerEvidence v-if="statement.evidence" :key="statement.evidence.evidenceFingerprint" :evidence="statement.evidence" />
+            <p v-else class="text-xs text-muted-foreground">No compiler evidence returned for this statement.</p>
           </div>
         </div>
       </div>
