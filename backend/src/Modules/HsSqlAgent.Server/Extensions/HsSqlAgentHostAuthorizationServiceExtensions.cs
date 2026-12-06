@@ -28,4 +28,18 @@ public static class HsSqlAgentHostAuthorizationServiceExtensions
         services.AddScoped<IHsSqlAgentPermissionAuthorizer, HostPolicyHsSqlAgentPermissionAuthorizer>();
         return builder;
     }
+
+    /// <summary>
+    /// Opt in to the packaged UI using a host-owned authenticated browser session.
+    /// Requires a non-root mount and host authorization. Unsafe mounted Admin API
+    /// requests must provide the UI header and exact same-origin Origin.
+    /// </summary>
+    public static HsSqlAgentRegistrationBuilder AddHsSqlAgentHostAdminUi(
+        this HsSqlAgentRegistrationBuilder builder)
+    {
+        if (builder.MountPrefix.Length == 0 || !builder.IsRegistered("host-authorization"))
+            throw new InvalidOperationException("Host Admin UI requires WithMountPath and AddHsSqlAgentHostAuthorization.");
+        builder.TryRegister(HostAdminUi.Feature);
+        return builder;
+    }
 }

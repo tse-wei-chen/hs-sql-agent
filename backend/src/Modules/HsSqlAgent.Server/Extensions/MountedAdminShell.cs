@@ -16,7 +16,7 @@ internal static class MountedAdminShell
         """(?<attr>\b(?:href|src)=["'])/(?=(?:_nuxt/|favicon\.svg(?:["'])|hs-background\.webp(?:["'])))""",
         RegexOptions.CultureInvariant);
 
-    internal static string Relocate(string html, string prefix)
+    internal static string Relocate(string html, string prefix, bool hostUi = false)
     {
         if (!Regex.IsMatch(prefix, @"\A(?:/[a-zA-Z0-9][a-zA-Z0-9_-]*)+\z"))
             throw new ArgumentException("Expected literal mount prefix.", nameof(prefix));
@@ -25,7 +25,9 @@ internal static class MountedAdminShell
             throw new InvalidOperationException("The packaged Admin UI does not contain the expected relocatable Nuxt shell contract. Rebuild the frontend with the matching Server version.");
 
         var baseUrl = prefix + "/";
-        html = BaseMarker.Replace(html, $"""<meta name="hs-sql-agent-base" content="{baseUrl}">""");
+        var marker = $"""<meta name="hs-sql-agent-base" content="{baseUrl}">""";
+        if (hostUi) marker += """<meta name="hs-sql-agent-auth" content="host">""";
+        html = BaseMarker.Replace(html, marker);
         html = RuntimeBase.Replace(html, match =>
             match.Value[..^2] + baseUrl + match.Value[^1]);
         return AssetReference.Replace(html, match => match.Groups["attr"].Value + baseUrl);

@@ -27,7 +27,7 @@ public sealed class HsSqlAgentRegistrationBuilder
     /// <summary>
     /// Selects one non-root, application-relative prefix for modular Admin API and MCP.
     /// Set it before adding either surface or built-in identity. Prefixed packaged
-    /// Admin UI uses built-in local identity; host authorization remains API-only.
+    /// Admin UI uses built-in local identity or explicit host UI opt-in.
     /// </summary>
     public HsSqlAgentRegistrationBuilder WithMountPath(string prefix)
     {

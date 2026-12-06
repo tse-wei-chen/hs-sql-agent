@@ -1,5 +1,6 @@
 import xior from "xior";
 import { mountedPath } from "@/lib/mountPath";
+import { hostSessionMode } from "@/lib/hostAdminSession";
 import { refreshToken, signOut } from "./auth";
 import { toast } from "vue-sonner";
 import { clearAuthSession, persistAuthSession, readAuthSession } from "@/lib/auth-session";
@@ -33,6 +34,11 @@ export const xiorInstanceToken = xior.create({
 });
 
 xiorInstanceToken.interceptors.request.use((config) => {
+  if (hostSessionMode) {
+    delete config.headers["Authorization"];
+    config.headers["X-HsSqlAgent-Ui"] = "1";
+    return config;
+  }
   const token = readAuthSession().accessToken;
   if (token) config.headers["Authorization"] = `Bearer ${token}`;
   else delete config.headers["Authorization"];
@@ -42,6 +48,11 @@ xiorInstanceToken.interceptors.request.use((config) => {
 xiorInstanceToken.interceptors.response.use(
   (response) => response,
   async (error: any) => {
+    if (hostSessionMode) {
+      if (error.response?.status === 401) window.location.replace(mountedPath("/403"));
+      else if (error.response?.status === 403) toast.error("Host permission denied.");
+      return Promise.reject(error);
+    }
     if (error.response?.status === 401) {
       if (!refreshPromise) {
         refreshPromise = refreshToken().finally(() => {

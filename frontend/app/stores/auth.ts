@@ -15,6 +15,7 @@ import {
   type AuthSessionPayload,
 } from "@/lib/auth-session"
 import { mountStorageKey } from "@/lib/mountPath"
+import { fetchHostSession, hostSessionMode } from "@/lib/hostAdminSession"
 import type { PermissionGrant } from "@/lib/permissions"
 
 export type SignInOutcome = "authenticated" | "mfa" | "invalid"
@@ -60,14 +61,31 @@ export const useAuthStore = defineStore("auth", () => {
   const userName = ref("")
   const userEmail = ref("")
 
-  const claims = computed(() => parseLocalClaims(accessToken.value))
-  const isAuthenticated = computed(() => claims.value !== null)
+  const hostAuthenticated = ref(false)
+  const claims = computed(() => hostSessionMode ? null : parseLocalClaims(accessToken.value))
+  const isAuthenticated = computed(() => hostSessionMode ? hostAuthenticated.value : claims.value !== null)
+
+  async function loadHostSession() {
+    hostAuthenticated.value = false
+    permissions.value = []
+    userName.value = ""
+    userEmail.value = ""
+    try {
+      const session = await fetchHostSession()
+      permissions.value = session.permissions
+      userName.value = session.userName
+      hostAuthenticated.value = true
+      return true
+    } catch {
+      return false
+    }
+  }
 
   // A storage projection, never an independent place to persist secrets.
   // The low-level auth-session adapter is also used by HTTP interceptors,
   // which run outside the Vue component/injection context.
   function hydrate() {
-    if (typeof localStorage === "undefined") return
+    if (hostSessionMode || typeof localStorage === "undefined") return
     const session = readAuthSession()
     accessToken.value = session.accessToken
     permissions.value = parseGrants(session.permissions)
@@ -76,7 +94,7 @@ export const useAuthStore = defineStore("auth", () => {
   }
 
   watch(authSessionRevision, hydrate, { flush: "sync" })
-  if (typeof window !== "undefined") {
+  if (!hostSessionMode && typeof window !== "undefined") {
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea === window.localStorage &&
           (event.key === null || [
@@ -160,7 +178,7 @@ export const useAuthStore = defineStore("auth", () => {
 
   return {
     accessToken, permissions, userName, userEmail, claims,
-    isAuthenticated, hydrate, persist, clear,
+    isAuthenticated, hydrate, persist, clear, loadHostSession,
     login, register, completeMfa, completeSso, logout,
   }
 })

@@ -22,6 +22,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { useAuthStore } from "@/stores/auth";
+import { hostSessionMode } from "@/lib/hostAdminSession";
 
 const auth = useAuthStore();
 
@@ -74,17 +75,18 @@ const logOut = async () => {
             </div>
           </DropdownMenuLabel>
           <DropdownMenuSeparator />
-          <DropdownMenuGroup>
+          <DropdownMenuGroup v-if="!hostSessionMode">
             <DropdownMenuItem @click="navigateTo('/account')">
               <BadgeCheck />
               Account
             </DropdownMenuItem>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
-          <DropdownMenuItem @click="() => logOut()">
+          <DropdownMenuItem v-if="!hostSessionMode" @click="() => logOut()">
             <LogOut />
             Log out
           </DropdownMenuItem>
+          <DropdownMenuLabel v-if="hostSessionMode" class="text-xs font-normal text-muted-foreground">Session managed by the host application.</DropdownMenuLabel>
         </DropdownMenuContent>
       </DropdownMenu>
     </SidebarMenuItem>

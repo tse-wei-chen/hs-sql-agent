@@ -143,7 +143,7 @@ public static class HsSqlAgentApplicationExtensions
     }
 
     /// <summary>
-    /// Serves the packaged administration SPA at the root or configured mount prefix with built-in identity.
+    /// Serves the packaged administration SPA at the root or configured mount prefix with built-in identity or explicit host UI opt-in.
     /// A prefixed mount requires the matching relocatable frontend shell.
     /// </summary>
     public static IApplicationBuilder UseHsSqlAgentAdminUi(this IApplicationBuilder app, string rootPath = "wwwroot")
@@ -233,6 +233,25 @@ public static class HsSqlAgentApplicationExtensions
                 .GetServices<HsSqlAgentRegisteredFeature>()
                 .Any(x => string.Equals(x.Name, "built-in-auth", StringComparison.Ordinal));
 
+            var hostUi = app.ApplicationServices.GetServices<HsSqlAgentRegisteredFeature>()
+                .Any(feature => feature.Name == HostAdminUi.Feature);
+            if (hostUi)
+            {
+                var apiPath = MountPrefix(app) + HsSqlAgentHttpPaths.AdminApi;
+                app.UseWhen(context => context.Request.Path.StartsWithSegments(apiPath) &&
+                    !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) &&
+                    !HttpMethods.IsOptions(context.Request.Method),
+                    branch => branch.Use(async (context, next) =>
+                    {
+                        if (!HostAdminUi.IsBrowserRequest(context.Request, requireOrigin: true))
+                        {
+                            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                            return;
+                        }
+                        await next(context);
+                    }));
+            }
+
             if (useBuiltInAuth)
             {
                 app.UseWhen(
@@ -259,15 +278,24 @@ public static class HsSqlAgentApplicationExtensions
         if (app is not IEndpointRouteBuilder endpoints)
             throw new InvalidOperationException("Mounted Admin UI requires ASP.NET Core endpoint routing.");
         var features = app.ApplicationServices.GetServices<HsSqlAgentRegisteredFeature>().Select(feature => feature.Name).ToHashSet(StringComparer.Ordinal);
-        if (!features.Contains("built-in-auth") || !features.Contains("admin-api"))
-            throw new InvalidOperationException("Mounted Admin UI currently requires built-in identity and Admin API registration. Host authorization remains API-only.");
+        var hostUi = features.Contains(HostAdminUi.Feature);
+        if ((!features.Contains("built-in-auth") && !hostUi) || !features.Contains("admin-api"))
+            throw new InvalidOperationException("Mounted Admin UI requires built-in identity or explicit host UI opt-in and Admin API registration.");
+        if (hostUi)
+        {
+            if (!app.Properties.ContainsKey(AdminApiPipelineConfiguredKey))
+                throw new InvalidOperationException("Call UseHsSqlAgentAdminApi before mounting the host Admin UI.");
+            // Host middleware establishes the principal; session projection explicitly
+            // checks it and invokes the canonical policy for each UI permission.
+            endpoints.MapGet(prefix + "/api/host-ui/session", HostAdminUi.SessionAsync).AllowAnonymous();
+        }
         var fileProvider = ResolveUiFileProvider(options)
             ?? throw new InvalidOperationException("Packaged Admin UI assets are missing.");
         var index = fileProvider.GetFileInfo("index.html");
         if (!index.Exists)
             throw new InvalidOperationException("Packaged Admin UI index.html is missing.");
         using var reader = new StreamReader(index.CreateReadStream());
-        var shell = MountedAdminShell.Relocate(reader.ReadToEnd(), prefix);
+        var shell = MountedAdminShell.Relocate(reader.ReadToEnd(), prefix, hostUi);
 
         // Never serve raw generated HTML for a prefixed mount. All SPA routes
         // use the relocated shell, while only known asset surfaces serve files.
