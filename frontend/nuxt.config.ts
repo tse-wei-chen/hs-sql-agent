@@ -3,6 +3,13 @@ import tailwindcss from "@tailwindcss/vite";
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
   ssr: false,
+  app: {
+    head: {
+      meta: [{ name: "hs-sql-agent-base", content: "/" }],
+      link: [{ rel: "icon", href: "/favicon.svg" }],
+    },
+  },
+  experimental: { appManifest: false, payloadExtraction: false },
 
   compatibilityDate: "2025-07-15",
   devtools: { enabled: true },

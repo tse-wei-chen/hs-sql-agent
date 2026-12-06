@@ -1,4 +1,5 @@
 import xior from "xior";
+import { mountedPath } from "@/lib/mountPath";
 import { refreshToken, signOut } from "./auth";
 import { toast } from "vue-sonner";
 import { clearAuthSession, persistAuthSession, readAuthSession } from "@/lib/auth-session";
@@ -6,7 +7,7 @@ import { clearAuthSession, persistAuthSession, readAuthSession } from "@/lib/aut
 let refreshPromise: Promise<any> | null = null;
 
 export const xiorInstance = xior.create({
-  baseURL: "/api",
+  baseURL: mountedPath("/api"),
   timeout: 10000,
 });
 
@@ -27,7 +28,7 @@ xiorInstance.interceptors.response.use(
 );
 
 export const xiorInstanceToken = xior.create({
-  baseURL: "/api",
+  baseURL: mountedPath("/api"),
   timeout: 10000,
 });
 
@@ -74,7 +75,7 @@ xiorInstanceToken.interceptors.response.use(
 );
 
 export const xiorInstanceRefreshToken = xior.create({
-  baseURL: "/api",
+  baseURL: mountedPath("/api"),
   timeout: 10000,
 });
 

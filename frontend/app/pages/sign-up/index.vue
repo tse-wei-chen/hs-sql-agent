@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { mountedPath } from "@/lib/mountPath";
 import SignUp from "@/components/SignUp.vue";
 
 definePageMeta({
@@ -9,8 +10,8 @@ definePageMeta({
   <div class="relative grid min-h-svh lg:grid-cols-2">
     <div class="absolute inset-0 z-0">
       <div
-        class="h-full w-full bg-[url('/hs-background.webp')] bg-cover bg-center dark:brightness-[0.2] dark:grayscale"
-        aria-hidden="true"
+        class="h-full w-full bg-cover bg-center dark:brightness-[0.2] dark:grayscale"
+        :style="{ backgroundImage: 'url(' + mountedPath('/hs-background.webp') + ')' }" aria-hidden="true"
       ></div>
     </div>
 
