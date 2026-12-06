@@ -28,6 +28,26 @@ internal sealed class HsSqlAgentControllerSurfaceConvention(HsSqlAgentRegistrati
                 continue;
             }
 
+            if (registration.MountPrefix.Length != 0)
+            {
+                // Only HsSqlAgent-owned controllers are relocated. Absolute action
+                // routes would escape the controller prefix; reject rather than leak.
+                foreach (var action in controller.Actions)
+                    foreach (var selector in action.Selectors)
+                        if (selector.AttributeRouteModel?.Template is { } template &&
+                            (template.StartsWith('/') || template.StartsWith("~/", StringComparison.Ordinal)))
+                            throw new InvalidOperationException("Absolute HsSqlAgent action routes cannot escape the mount path.");
+
+                foreach (var selector in controller.Selectors)
+                {
+                    var route = selector.AttributeRouteModel;
+                    if (route?.Template is not { } template ||
+                        !template.StartsWith("api/", StringComparison.Ordinal))
+                        throw new InvalidOperationException("Mounted HsSqlAgent controllers require an explicit relative api route.");
+                    route.Template = registration.MountPrefix[1..] + "/" + template;
+                }
+            }
+
             if (registration.IsRegistered("built-in-auth"))
             {
                 controller.Filters.Add(new ServiceFilterAttribute(typeof(HsSqlAgentBuiltInAuthStateFilter))

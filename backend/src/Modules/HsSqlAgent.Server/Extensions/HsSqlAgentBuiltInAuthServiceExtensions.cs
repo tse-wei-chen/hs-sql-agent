@@ -21,6 +21,8 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
         this HsSqlAgentRegistrationBuilder builder,
         Action<HsSqlAgentBuiltInAuthOptions>? configure = null)
     {
+        if (builder.MountPrefix.Length != 0)
+            throw new InvalidOperationException("Built-in identity is root-only. Use host authorization for a prefixed HsSqlAgent mount.");
         if (builder.IsRegistered("host-authorization"))
         {
             throw new InvalidOperationException(

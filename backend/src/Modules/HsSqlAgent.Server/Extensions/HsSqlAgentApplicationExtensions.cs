@@ -28,6 +28,7 @@ public static class HsSqlAgentApplicationExtensions
     /// </summary>
     public static HsSqlAgentBuilder UseHsSqlAgent(this IApplicationBuilder app)
     {
+        RequireRootMount(app);
         app.InitializeHsSqlAgent();
         UseHsSqlAgentMcpCore(app);
         UseHsSqlAgentAdminApiCore(app, mapControllers: true);
@@ -121,7 +122,7 @@ public static class HsSqlAgentApplicationExtensions
     }
 
     /// <summary>
-    /// Initializes HsSqlAgent and mounts only the MCP surface at /mcp when endpoint routing is available.
+    /// Initializes HsSqlAgent and mounts the MCP surface at /mcp, relative to the configured mount prefix, when endpoint routing is available.
     /// </summary>
     public static IApplicationBuilder UseHsSqlAgentMcp(this IApplicationBuilder app)
     {
@@ -147,6 +148,7 @@ public static class HsSqlAgentApplicationExtensions
     /// </summary>
     public static IApplicationBuilder UseHsSqlAgentAdminUi(this IApplicationBuilder app, string rootPath = "wwwroot")
     {
+        RequireRootMount(app);
         if (app.Properties.ContainsKey(AdminUiMappedKey)) return app;
 
         var options = new HsSqlAgentPipelineOptions
@@ -164,6 +166,7 @@ public static class HsSqlAgentApplicationExtensions
     [Obsolete("MCP is currently mounted at the fixed /mcp contract. Configure a relocatable PathBase only after the frontend/API/MCP mount contract supports it end-to-end.")]
     public static HsSqlAgentBuilder MapMcpEndpoint(this HsSqlAgentBuilder builder, string endpoint)
     {
+        RequireRootMount(builder.App);
         RequireFixedEndpoint(endpoint, HsSqlAgentHttpPaths.Mcp, "MCP");
         return builder;
     }
@@ -171,6 +174,7 @@ public static class HsSqlAgentApplicationExtensions
     [Obsolete("The administration API is currently mounted at the fixed /api contract. Custom prefixes are not supported by controller routes yet.")]
     public static HsSqlAgentBuilder MapAdminEndpoint(this HsSqlAgentBuilder builder, string prefix)
     {
+        RequireRootMount(builder.App);
         RequireFixedEndpoint(prefix, HsSqlAgentHttpPaths.AdminApi, "administration API");
         return builder;
     }
@@ -180,6 +184,7 @@ public static class HsSqlAgentApplicationExtensions
         string requestPath = HsSqlAgentHttpPaths.AdminUi,
         string rootPath = "wwwroot")
     {
+        RequireRootMount(builder.App);
         RequireFixedEndpoint(requestPath, HsSqlAgentHttpPaths.AdminUi, "administration UI");
         builder.Options.ServeAdminUi = true;
         builder.Options.AdminUiRequestPath = HsSqlAgentHttpPaths.AdminUi;
@@ -192,8 +197,9 @@ public static class HsSqlAgentApplicationExtensions
     {
         if (app.Properties.ContainsKey(McpMappedKey)) return app;
 
+        var mcpPath = MountPrefix(app) + HsSqlAgentHttpPaths.Mcp;
         app.UseWhen(
-            context => context.Request.Path.StartsWithSegments(HsSqlAgentHttpPaths.Mcp),
+            context => context.Request.Path.StartsWithSegments(mcpPath),
             branch =>
             {
                 branch.UseMiddleware<McpRequestMetricsMiddleware>();
@@ -205,7 +211,7 @@ public static class HsSqlAgentApplicationExtensions
 
         if (app is IEndpointRouteBuilder endpoints)
         {
-            endpoints.MapMcp(HsSqlAgentHttpPaths.Mcp).AllowAnonymous();
+            endpoints.MapMcp(mcpPath).AllowAnonymous();
             app.Properties[McpMappedKey] = true;
         }
 
@@ -342,6 +348,15 @@ public static class HsSqlAgentApplicationExtensions
             if (closeConnection)
                 connection.Close();
         }
+    }
+
+    private static string MountPrefix(IApplicationBuilder app) =>
+        app.ApplicationServices.GetService<HsSqlAgentRegistrationState>()?.MountPrefix ?? string.Empty;
+
+    private static void RequireRootMount(IApplicationBuilder app)
+    {
+        if (MountPrefix(app).Length != 0)
+            throw new InvalidOperationException("A prefixed HsSqlAgent host must use the modular Admin API and MCP methods. Packaged Admin UI and legacy root mapping are not relocatable yet.");
     }
 
     private static void RequireFixedEndpoint(string value, string expected, string surface)

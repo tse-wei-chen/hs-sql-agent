@@ -1,7 +1,7 @@
 namespace HsSqlAgent.Server.Models;
 
 /// <summary>
-/// Stable HTTP surfaces exposed by the current HsSqlAgent.Server embedding contract.
+/// Stable relative HTTP surfaces; modular API and MCP can share an explicit mount prefix.
 /// Authorization canonical paths are a separate concept and must not be derived from these routes.
 /// </summary>
 public static class HsSqlAgentHttpPaths

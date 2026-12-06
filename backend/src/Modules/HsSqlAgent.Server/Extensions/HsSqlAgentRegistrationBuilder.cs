@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using HsSqlAgent.Server.Models;
 
 namespace HsSqlAgent.Server.Extensions;
@@ -22,6 +23,24 @@ public sealed class HsSqlAgentRegistrationBuilder
     /// New modular registrations do not allocate this object.
     /// </summary>
     public HsSqlAgentServiceOptions? LegacyOptions => _state.LegacyOptions;
+
+    /// <summary>
+    /// Selects one non-root, application-relative prefix for modular Admin API and MCP.
+    /// Set it before adding either surface. Built-in identity and packaged Admin UI
+    /// remain root-only until their complete relocation contract is supported.
+    /// </summary>
+    public HsSqlAgentRegistrationBuilder WithMountPath(string prefix)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(prefix);
+        if (!Regex.IsMatch(prefix, @"\A(?:/[a-zA-Z0-9][a-zA-Z0-9_-]*)+\z"))
+            throw new ArgumentException("Mount path must contain slash-separated literal segments without a trailing slash.", nameof(prefix));
+        if (_state.MountPrefix.Length != 0 || IsRegistered("admin-api") || IsRegistered("mcp") || IsRegistered("built-in-auth"))
+            throw new InvalidOperationException("Configure the HsSqlAgent mount path once, before Admin API, MCP or identity registration.");
+        _state.MountPrefix = prefix;
+        return this;
+    }
+
+    internal string MountPrefix => _state.MountPrefix;
 
     internal bool IsRegistered(string feature) => _state.RegisteredFeatures.Contains(feature);
 
@@ -68,6 +87,7 @@ public sealed class HsSqlAgentRegistrationBuilder
 internal sealed class HsSqlAgentRegistrationState(HsSqlAgentServiceOptions? legacyOptions)
 {
     internal HsSqlAgentServiceOptions? LegacyOptions { get; } = legacyOptions;
+    internal string MountPrefix { get; set; } = string.Empty;
     internal HashSet<string> RegisteredFeatures { get; } = new(StringComparer.Ordinal);
     internal Dictionary<Type, object> CapabilityOptions { get; } = [];
 }
