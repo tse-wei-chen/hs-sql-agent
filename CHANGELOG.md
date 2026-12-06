@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Embedded Webhook approval
+
+- Enable the official Webhook adapter in both embedded Hosting identity modes with an explicit public `/webhooks/approvals` callback under the mount. Preserve the external PathBase guard, independent HMAC/timestamp/body authentication and durable approval lifecycle without exempting any browser Admin API from CSRF checks. Reject mismatched public callback URLs and keep the standalone callback unchanged. Packed host-cookie HTTP smoke exercises signed unknown-request completion, invalid signatures and root/missing-PathBase aliases.
+
 ### Embedded Hosting preset
 
 - Add configuration-first embedded Hosting registration and mapping for the existing mounted API, MCP and packaged UI, with built-in identity or an explicit host canonical policy. Require an exact public MCP path, keep host routing/authentication middleware, telemetry and exception handling host-owned, and reject unsupported embedded Webhook composition rather than silently mapping a root callback. Reuse packed consumer tests for both identity modes. Existing standalone API and approval configuration remain unchanged.

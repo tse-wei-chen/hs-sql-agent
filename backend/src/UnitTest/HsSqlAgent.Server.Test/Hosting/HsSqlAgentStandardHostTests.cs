@@ -120,12 +120,39 @@ public sealed class HsSqlAgentStandardHostTests
     }
 
     [Fact]
-    public void EmbeddedHost_RejectsWebhookRatherThanSilentlyMappingRootCallback()
+    public void EmbeddedHost_WebhookUsesExplicitPublicMachineCallback()
     {
         var builder = CreateBuilder();
-        builder.Configuration["Mcp:PublicEndpoint"] = "https://example.test/sql-agent/mcp";
+        builder.Configuration["Mcp:PublicEndpoint"] = "https://example.test/gateway/sql-agent/mcp";
+        ConfigureWebhook(builder, "https://example.test/gateway/sql-agent/webhooks/approvals");
+
+        builder.AddHsSqlAgentEmbeddedHost("/sql-agent", externalPathBase: "/gateway");
+
+        using var services = builder.Services.BuildServiceProvider();
+        Assert.IsType<WebhookDmlApprovalProvider>(services.GetRequiredService<IDmlApprovalProvider>());
+        Assert.Equal("https://example.test/gateway/sql-agent/webhooks/approvals",
+            services.GetRequiredService<IOptions<WebhookApprovalOptions>>().Value.CallbackUrl?.AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("https://example.test/api/hs-sql-agent/approvals/webhook")]
+    [InlineData("https://example.test/sql-agent/webhooks/approvals")]
+    [InlineData("https://example.test/gateway/sql-agent/webhooks/approvals?alias=1")]
+    public void EmbeddedHost_RejectsWebhookCallbackOutsideExactPublicMount(string callbackUrl)
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["Mcp:PublicEndpoint"] = "https://example.test/gateway/sql-agent/mcp";
+        ConfigureWebhook(builder, callbackUrl);
+        Assert.Throws<InvalidOperationException>(() =>
+            builder.AddHsSqlAgentEmbeddedHost("/sql-agent", externalPathBase: "/gateway"));
+    }
+
+    private static void ConfigureWebhook(WebApplicationBuilder builder, string callbackUrl)
+    {
         builder.Configuration["DmlApproval:Provider"] = "Webhook";
-        Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentEmbeddedHost("/sql-agent"));
+        builder.Configuration["DmlApproval:Webhook:Endpoint"] = "https://approval.example.test/requests";
+        builder.Configuration["DmlApproval:Webhook:CallbackUrl"] = callbackUrl;
+        builder.Configuration["DmlApproval:Webhook:SigningSecret"] = Secret;
     }
 
     [Fact]

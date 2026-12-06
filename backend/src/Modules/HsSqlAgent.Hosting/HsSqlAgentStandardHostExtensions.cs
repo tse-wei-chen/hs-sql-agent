@@ -18,6 +18,8 @@ public static class HsSqlAgentStandardHostExtensions
     private const string DmlApprovalProviderKey = "DmlApproval:Provider";
     private const string McpElicitationProvider = "McpElicitation";
     private const string WebhookProvider = "Webhook";
+    private const string EmbeddedWebhookSuffix = "/webhooks/approvals";
+    private const string EmbeddedWebhookMappedKey = "HsSqlAgent.Hosting.EmbeddedWebhookMapped";
 
     /// <summary>
     /// Registers the same HsSqlAgent capability composition used by the official standalone host.
@@ -77,9 +79,6 @@ public static class HsSqlAgentStandardHostExtensions
                 endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
                 !string.Equals(endpoint.AbsolutePath, externalPathBase + mountPath + "/mcp", StringComparison.Ordinal))
                 throw new InvalidOperationException("Embedded hosting requires Mcp:PublicEndpoint to match its public mount path.");
-
-            if (string.Equals(configuration[DmlApprovalProviderKey]?.Trim(), WebhookProvider, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Embedded hosting does not yet support Webhook approval callbacks. Use modular registration for a custom callback composition.");
         }
 
         hs.AddHsSqlAgentRuntime(options => ConfigureRuntime(options, configuration));
@@ -135,7 +134,9 @@ public static class HsSqlAgentStandardHostExtensions
             options.HmacSecretKey = configuration["McpKeySettings:HmacSecretKey"] ?? string.Empty;
         });
 
-        var approvalProvider = ConfigureDmlApproval(builder.Services, configuration);
+        var embeddedCallbackPath = mountPath is null ? null : mountPath + EmbeddedWebhookSuffix;
+        var approvalProvider = ConfigureDmlApproval(builder.Services, configuration,
+            embeddedCallbackPath is null ? null : externalPathBase + embeddedCallbackPath);
 
         hs.AddHsSqlAgentAdminApi();
 
@@ -150,7 +151,8 @@ public static class HsSqlAgentStandardHostExtensions
             builder.Services.AddProblemDetails();
         }
 
-        builder.Services.AddSingleton(new HsSqlAgentStandardHostState(approvalProvider, mountPath is not null));
+        builder.Services.AddSingleton(new HsSqlAgentStandardHostState(approvalProvider, mountPath is not null,
+            approvalProvider == StandardDmlApprovalProvider.Webhook ? embeddedCallbackPath : null));
 
         return builder;
     }
@@ -199,6 +201,18 @@ public static class HsSqlAgentStandardHostExtensions
         ValidateApprovalComposition(app.Services, state);
         app.UseHsSqlAgentAdminApi();
         app.UseHsSqlAgentMcp();
+
+        // This machine endpoint is deliberately outside the browser Admin API.
+        // The existing mount PathBase guard still applies, and the callback
+        // handler independently authenticates HMAC, timestamp and exact body.
+        var properties = ((IApplicationBuilder)app).Properties;
+        if (state.EmbeddedWebhookCallbackPath is { } callbackPath &&
+            !properties.ContainsKey(EmbeddedWebhookMappedKey))
+        {
+            app.MapHsSqlAgentWebhookApprovalCallback(callbackPath).AllowAnonymous();
+            properties[EmbeddedWebhookMappedKey] = true;
+        }
+
         app.UseHsSqlAgentAdminUi();
         return app;
     }
@@ -258,7 +272,8 @@ public static class HsSqlAgentStandardHostExtensions
 
     private static StandardDmlApprovalProvider ConfigureDmlApproval(
         IServiceCollection services,
-        IConfiguration configuration)
+        IConfiguration configuration,
+        string? publicEmbeddedCallbackPath)
     {
         var configuredProvider = configuration[DmlApprovalProviderKey]?.Trim();
         if (string.IsNullOrEmpty(configuredProvider)
@@ -269,8 +284,20 @@ public static class HsSqlAgentStandardHostExtensions
 
         if (string.Equals(configuredProvider, WebhookProvider, StringComparison.OrdinalIgnoreCase))
         {
+            if (publicEmbeddedCallbackPath is not null &&
+                (!Uri.TryCreate(configuration["DmlApproval:Webhook:CallbackUrl"], UriKind.Absolute, out var callback) ||
+                 !MatchesEmbeddedCallback(callback, publicEmbeddedCallbackPath)))
+                throw new InvalidOperationException("DmlApproval:Webhook:CallbackUrl must match the embedded public callback path.");
+
             services.AddHsSqlAgentWebhookApproval(options =>
-                configuration.GetSection("DmlApproval:Webhook").Bind(options));
+            {
+                configuration.GetSection("DmlApproval:Webhook").Bind(options);
+                // Binding occurs when options are resolved; also check the effective
+                // bound URL rather than trusting an earlier configuration read.
+                if (publicEmbeddedCallbackPath is not null &&
+                    !MatchesEmbeddedCallback(options.CallbackUrl, publicEmbeddedCallbackPath))
+                    throw new InvalidOperationException("DmlApproval:Webhook:CallbackUrl must match the embedded public callback path.");
+            });
             return StandardDmlApprovalProvider.Webhook;
         }
 
@@ -278,6 +305,12 @@ public static class HsSqlAgentStandardHostExtensions
             $"Unsupported {DmlApprovalProviderKey} '{configuredProvider}'. " +
             $"Supported values are {McpElicitationProvider} and {WebhookProvider}.");
     }
+
+    private static bool MatchesEmbeddedCallback(Uri? callback, string expectedPath) =>
+        callback is { IsAbsoluteUri: true } &&
+        callback.Scheme is "http" or "https" &&
+        callback.UserInfo.Length == 0 && callback.Query.Length == 0 && callback.Fragment.Length == 0 &&
+        string.Equals(callback.AbsolutePath, expectedPath, StringComparison.Ordinal);
 
     private static void ValidateApprovalComposition(
         IServiceProvider services,
@@ -306,7 +339,8 @@ public static class HsSqlAgentStandardHostExtensions
         }
     }
 
-    private sealed record HsSqlAgentStandardHostState(StandardDmlApprovalProvider ApprovalProvider, bool Embedded);
+    private sealed record HsSqlAgentStandardHostState(StandardDmlApprovalProvider ApprovalProvider, bool Embedded,
+        string? EmbeddedWebhookCallbackPath);
 
     private enum StandardDmlApprovalProvider
     {

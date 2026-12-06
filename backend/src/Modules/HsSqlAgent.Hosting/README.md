@@ -138,10 +138,35 @@ The public endpoint must match the mount even in Development.
 
 The embedded preset does not register global exception handling, telemetry or
 map unrelated host controllers. Keep the host's web-compatible MVC JSON contract
-for the packaged UI. MCP Elicitation is the supported approval provider for this
-preset; Webhook is explicitly rejected until its mounted callback/CSRF contract
-is supported. Standalone Webhook support remains unchanged; use modular Server
-composition for other approval integrations.
+for the packaged UI. MCP Elicitation remains the default. Webhook is supported
+by both embedded identity modes; the callback uses a dedicated machine route,
+outside the browser Admin API, under the same public mount.
+
+For example, with `/sql-agent` and external PathBase `/gateway`:
+
+```json
+{
+  "DmlApproval": {
+    "Provider": "Webhook",
+    "Webhook": {
+      "Endpoint": "https://approval.example.com/hssqlagent/requests",
+      "CallbackUrl": "https://example.com/gateway/sql-agent/webhooks/approvals",
+      "SigningSecret": "<unique secret from protected configuration>"
+    }
+  }
+}
+```
+
+The callback URL must have the exact public mount plus `/webhooks/approvals`
+(no query, fragment or user information); without external PathBase use
+`https://example.com/sql-agent/webhooks/approvals`. The POST endpoint does not
+require a browser session: the existing HMAC, timestamp, body limits and
+durable approval fingerprint/state checks authenticate and authorize the
+machine completion. No Admin API CSRF exception is added, and MCP keys remain
+independent. Use HTTPS and a separate stable signing secret. Host routing and
+proxy configuration must expose only the declared mount. The standalone
+callback remains `/api/hs-sql-agent/approvals/webhook`; custom approval
+integrations still use modular Server composition.
 
 ## Modular alternative
 
