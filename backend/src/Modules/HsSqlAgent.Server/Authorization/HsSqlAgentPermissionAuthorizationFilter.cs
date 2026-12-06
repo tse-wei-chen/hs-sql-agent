@@ -58,6 +58,13 @@ internal sealed class HsSqlAgentPermissionAuthorizationFilter(
 
         var scheme = authorizer.AuthenticationScheme;
         var authenticated = httpContext.User.Identity?.IsAuthenticated == true;
+        // Cookie challenge redirects are unsuitable for JSON UI requests.
+        // Only change the denial representation, never the authorization decision.
+        if (scheme is null && httpContext.Request.Headers["X-HsSqlAgent-Ui"] == "1")
+        {
+            context.Result = new StatusCodeResult(authenticated ? StatusCodes.Status403Forbidden : StatusCodes.Status401Unauthorized);
+            return;
+        }
         context.Result = authenticated
             ? scheme is null ? new ForbidResult() : new ForbidResult(scheme)
             : scheme is null ? new ChallengeResult() : new ChallengeResult(scheme);
