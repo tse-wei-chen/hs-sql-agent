@@ -27,6 +27,7 @@ public sealed class ExternalMountContractTests
     public void Oidc_UsesInternalCallbackAndPublicFrontendAndCookiePaths()
     {
         var services = new ServiceCollection();
+        services.AddLogging();
         var hs = services.AddHsSqlAgentCore(Options()).WithMountPath("/sql-agent").WithExternalPathBase("/gateway");
         hs.AddHsSqlAgentBuiltInAuth(options =>
         {

@@ -926,9 +926,7 @@ app.UseHsSqlAgentAdminUi();
 The packaged UI serves a relocated shell for deep links under the prefix, with
 API/MCP and frontend session storage scoped to the same mount. The existing
 root deployment keeps its storage keys. Use one prefix per service collection.
-OIDC and a nonempty external ASP.NET Core PathBase are not yet supported for this
-prefixed UI; the startup/HTTP contract rejects these configurations rather than
-silently sending requests to the root. Host authorization with the packaged UI requires the separate opt-in below.
+Built-in OIDC and an explicitly declared external ASP.NET Core PathBase are supported by the mounted contract below. Host authorization with the packaged UI requires the separate opt-in.
 
 ### Host-authenticated packaged Admin UI (develop)
 
@@ -966,4 +964,45 @@ Do not mark protected controllers AllowAnonymous or configure a host fallback
 policy that challenges MCP or the public shell. Use the default web-compatible
 camelCase MVC JSON contract for the packaged UI; custom MVC serialization
 remains supported for headless consumers but is not adapted by this UI.
-No external PathBase or OIDC relocation is provided by this change.
+### Reverse proxy / external PathBase (develop)
+
+A public prefix must be declared separately from the internal mount before
+registering Admin API, MCP or identity:
+
+```csharp
+var hs = builder.Services.AddHsSqlAgentCore()
+    .WithMountPath("/sql-agent")
+    .WithExternalPathBase("/gateway");
+// Register runtime, store, identity, Admin API and MCP as above.
+// PublicEndpoint: https://example.com/gateway/sql-agent/mcp
+var app = builder.Build();
+// Configure trusted Forwarded Headers middleware first, if required.
+// For a proxy which preserves /gateway in the incoming path:
+app.UsePathBase("/gateway");
+app.UseRouting();
+// Then host authentication/authorization (if selected), and modular surfaces.
+```
+
+For a proxy which strips the prefix, the host must instead restore the
+trusted `Request.PathBase` before routing/authentication. This package never
+reads arbitrary forwarded-prefix headers or trusts proxy addresses on the
+host's behalf. Configure trusted proxies/networks and the public scheme and
+authority in the host; reject untrusted forwarded headers. A prefixed
+installation rejects requests whose actual PathBase differs from the
+declared value (empty by default). Root/legacy standalone routing is unchanged.
+Only the prefixed mount is reserved; unrelated host routes remain host-owned.
+The external MCP URL must match the declared public path.
+
+For built-in OIDC, register the following redirect URI with the identity provider:
+
+`https://example.com/gateway/sql-agent/api/auth/oidc/signin`
+
+The handler uses the internal callback route and ASP.NET Core's restored
+PathBase. It returns to the mounted `/sso-callback` frontend; the default
+`FrontendCallbackUrl` is relocated automatically, and a custom value must
+equal the exact public callback path. The external login cookie is scoped
+to the public OIDC path. Use HTTPS in production, unique secrets and persisted
+data protection keys. If SMTP is enabled, configure the absolute public
+`/gateway/sql-agent/reset-password` URL. Host-auth mode continues to use the
+host's own OIDC/login lifecycle. The packaged smoke covers the real OIDC
+challenge and routes, not identity-provider token redemption or browser SSO.
