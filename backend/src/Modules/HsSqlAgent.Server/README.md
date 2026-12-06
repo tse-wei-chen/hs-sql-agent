@@ -857,3 +857,54 @@ requires its independent approval and live row-set/commit proof.
 The regression campaign lives in
 `backend/src/UnitTest/HsSqlAgent.Server.Test/Tools/HostAdversarialMutationAuthorizationTests.cs`
 and `Services/TypedDmlRuntimeTests.cs`.
+
+## Mount under an existing ASP.NET Core application (develop)
+
+The modular Server supports a single explicit, application-relative mount prefix
+for **Admin API and MCP**, without moving host-owned endpoints. This is a headless
+integration: the packaged Admin SPA and built-in identity/OIDC remain root-only.
+Configure the prefix before registering Admin API or MCP.
+
+```csharp
+using HsSqlAgent.Server.Extensions;
+
+var hs = builder.Services.AddHsSqlAgentCore()
+    .WithMountPath("/sql-agent");
+
+hs.AddHsSqlAgentRuntime(options =>
+    builder.Configuration.GetSection("SecretProtection").Bind(options.SecretProtection));
+hs.AddHsSqlAgentAdminStore(options =>
+{
+    options.Provider = "Postgres";
+    options.ConnectionString = builder.Configuration.GetConnectionString("SqlAgentAdmin")!;
+});
+hs.AddHsSqlAgentHostAuthorization("Host.SqlAgentAdmin");
+hs.AddHsSqlAgentAdminApi();
+hs.AddHsSqlAgentMcp(options =>
+{
+    options.PublicEndpoint = "https://example.com/sql-agent/mcp";
+    options.HmacSecretKey = builder.Configuration["McpKeySettings:HmacSecretKey"]!;
+});
+
+// Configure the host's authentication and Host.SqlAgentAdmin policy before Build.
+// Authorize HsSqlAgentPermissionResource.Permissions explicitly.
+var app = builder.Build();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseHsSqlAgentAdminApi();
+app.UseHsSqlAgentMcp();
+app.MapControllers(); // host owns controller mapping
+await app.RunAsync();
+```
+
+The public routes are `/sql-agent/api/...` and `/sql-agent/mcp`.
+The canonical authorization key stays e.g. `/runtime/mcp-keys.view`,
+not `/sql-agent/runtime/mcp-keys.view`. MCP still requires its own machine
+key; a host session is not an MCP grant. The host owns authentication,
+authorization policy, route collisions, and any external proxy prefix.
+Set the externally reachable MCP URL explicitly. If using the separate
+Webhook approval adapter, map its callback explicitly under the intended
+prefix and configure the matching external callback URL. No root aliases
+are automatically added. Keep using the root standalone preset for the
+packaged UI until its relocation and host-authentication contract is complete.
+

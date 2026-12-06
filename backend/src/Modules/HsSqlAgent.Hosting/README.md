@@ -112,3 +112,5 @@ dotnet add package HsSqlAgent.Server
 Then opt into only the capabilities you need with the `AddHsSqlAgent*` modular APIs. Optional integrations such as `HsSqlAgent.Approvals.Webhook` can be referenced separately.
 
 This split keeps the library surface composable while giving Docker and batteries-included NuGet users one shared first-party composition.
+
+For develop-only headless subpath embedding with host authorization, see the modular Server README's mount-path example. The standard Hosting preset and its packaged Admin UI remain rooted at their existing paths.

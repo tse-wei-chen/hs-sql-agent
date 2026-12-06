@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### ASP.NET Core modular mount path
+
+- Add an explicit immutable mount prefix for modular Admin API and MCP, keeping host-owned controllers, canonical permissions and machine-key authentication unchanged. Reject ambiguous/late configuration and unsupported packaged UI or built-in identity relocation. Root standalone hosting remains compatible. This is the headless embedding foundation, not full Admin UI relocation.
+
 ### Safe DML experience
 
 - Present built-in MCP DML approval and transaction outcomes separately, requiring consistent explicit commit confirmation, distinguishing preview counts from committed counts and warning against retries of unknown outcomes. Link correlated unknown approvals into the existing reconciliation inventory using an exact request filter. Show Custom Tool Studio DML previews per statement with bounded row samples and raw JSON. Prevent operator attestation during witness inspection or after inspection errors; keep existing backend authorization, approval and transaction behavior unchanged.

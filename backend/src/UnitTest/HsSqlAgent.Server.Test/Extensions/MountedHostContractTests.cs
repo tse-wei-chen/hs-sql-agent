@@ -86,6 +86,8 @@ public sealed class MountedHostContractTests
             using var accepted = await SendInitialize(http, Key, ct);
             Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
             Assert.True(accepted.Headers.Contains("Mcp-Session-Id"));
+            accepted.Dispose();
+            denied.Dispose();
             await app.StopAsync(ct);
         }
         finally
