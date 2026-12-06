@@ -89,16 +89,6 @@ jobs:
           node-version: "22"
       - name: Activate pinned frontend package manager
         run: corepack enable pnpm
-      # Temporary lockfile refresh evidence; remove after committing the generated lockfile.
-      - name: Generate patched pnpm lockfile evidence
-        working-directory: frontend
-        shell: bash
-        run: |
-          set -euo pipefail
-          pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile
-          echo 'BEGIN_LOCKFILE_PATCH'
-          git diff --no-ext-diff --no-color -- pnpm-lock.yaml
-          echo 'END_LOCKFILE_PATCH'
       - name: Record production Host and F# compiler warning baseline on exact HEAD
         shell: bash
         run: |
