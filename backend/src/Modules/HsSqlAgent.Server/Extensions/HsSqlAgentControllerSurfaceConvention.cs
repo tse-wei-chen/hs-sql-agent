@@ -44,6 +44,11 @@ internal sealed class HsSqlAgentControllerSurfaceConvention(HsSqlAgentRegistrati
                     if (route?.Template is not { } template ||
                         !template.StartsWith("api/", StringComparison.Ordinal))
                         throw new InvalidOperationException("Mounted HsSqlAgent controllers require an explicit relative api route.");
+                    // The mounted external cookie has a case-sensitive /api/auth/oidc path.
+                    // Keep generated Auth links compatible with that path without changing
+                    // the standalone controller's existing OpenAPI route contract.
+                    if (controllerType == typeof(AuthController) && template == "api/[controller]")
+                        template = "api/auth";
                     route.Template = registration.MountPrefix[1..] + "/" + template;
                 }
             }
