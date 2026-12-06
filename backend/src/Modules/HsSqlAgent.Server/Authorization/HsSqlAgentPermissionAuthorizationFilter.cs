@@ -1,6 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using HsSqlAgent.Server.Services;
+using HsSqlAgent.Server.Extensions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -60,7 +61,8 @@ internal sealed class HsSqlAgentPermissionAuthorizationFilter(
         var authenticated = httpContext.User.Identity?.IsAuthenticated == true;
         // Cookie challenge redirects are unsuitable for JSON UI requests.
         // Only change the denial representation, never the authorization decision.
-        if (scheme is null && httpContext.Request.Headers["X-HsSqlAgent-Ui"] == "1")
+        if (scheme is null && httpContext.Request.Headers[HostAdminUi.Header] == "1" &&
+            httpContext.RequestServices.GetServices<HsSqlAgentRegisteredFeature>().Any(feature => feature.Name == HostAdminUi.Feature))
         {
             context.Result = new StatusCodeResult(authenticated ? StatusCodes.Status403Forbidden : StatusCodes.Status401Unauthorized);
             return;
