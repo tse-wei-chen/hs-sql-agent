@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Secure Quick Start initialization
+
+- Add `scripts/init-env.sh` for fresh standalone Docker deployments: generate five independent random 32-byte Base64 secrets, publish a private `.env` without overwriting existing configuration, and preserve the rest of the template. Refuse existing default Admin Store data and malformed templates; keep the runtime secret requirements, MCP defaults, and approval behavior unchanged. Document the one-command initialize-and-start path and run shell contract tests in the existing infrastructure-test CI job.
+
 ### Native week function source semantics (#672)
 
 - Reject session-dependent SQL Server DATEPART(WEEK/WK/WW) and unproven WEEK(...) source functions before target lowering; normalize SQL Server native ISO_WEEK/ISOWK/ISOWW and preserve PostgreSQL DATE_PART('week', value) in the existing ISO WEEK model. No new parser, AST, API, target capability, or runtime execution path.

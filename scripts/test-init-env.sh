@@ -60,4 +60,11 @@ ln -s "$work/target" "$work/symlink/.env"
 if initialize symlink; then fail "Existing symlink should be refused"; fi
 [[ -L "$work/symlink/.env" && "$(cat "$work/target")" == "keep me" ]] || fail "Symlink was modified"
 
-echo "Secure initialization contracts passed (4 scenarios)."
+# Existing default Admin Store without .env: do not silently rotate keys.
+fixture persisted
+mkdir "$work/persisted/data"
+touch "$work/persisted/data/hsqlagent.db"
+if initialize persisted; then fail "Existing Admin Store should be refused"; fi
+[[ ! -e "$work/persisted/.env" ]] || fail "New secrets created over persisted data"
+
+echo "Secure initialization contracts passed (5 scenarios)."
