@@ -88,7 +88,11 @@ const callTool = async () => {
   try {
     const response = await connection.call(selected.value, parameters);
     if (client !== connection) return;
-    toolError.value = response !== null && typeof response === "object" && "isError" in response && response.isError === true;
+    if (response !== null && typeof response === "object") {
+      const envelope = response as Record<string, unknown>;
+      const content = envelope.structuredContent;
+      toolError.value = envelope.isError === true || (content !== null && typeof content === "object" && "success" in content && content.success === false);
+    }
     result.value = JSON.stringify(response, null, 2) ?? "null";
   } catch (cause) {
     if (client !== connection) return;
@@ -113,7 +117,7 @@ onBeforeUnmount(disconnect);
       </CardHeader>
       <CardContent class="space-y-4">
         <p class="text-sm">Endpoint: <code class="font-mono">/mcp</code> · Browser origin: <code class="font-mono">{{ origin }}</code></p>
-        <p class="text-sm text-muted-foreground">Use a saved plaintext MCP key. The key stays in this page's memory only and is cleared when disconnected. The browser origin must be permitted by the key's existing origin policy. No admin JWT is used for MCP requests.</p>
+        <p class="text-sm text-muted-foreground">Use a saved plaintext MCP key. The key is kept in memory by this client, not persisted by the application. Disconnect clears local state; it does not revoke the key or terminate the server session. The browser origin must be permitted by the key's existing origin policy. No admin JWT is used for MCP requests.</p>
         <form v-if="!connected" class="flex flex-wrap items-end gap-2" @submit.prevent="connect">
           <label class="grid flex-1 gap-2 text-sm">MCP access key
             <Input v-model="key" type="password" autocomplete="off" :disabled="busy" placeholder="Paste MCP key" />
@@ -151,6 +155,7 @@ onBeforeUnmount(disconnect);
             </details>
             <label class="grid gap-2 text-sm">JSON arguments
               <Textarea v-model="args" rows="7" class="font-mono" :disabled="busy" />
+              <span class="text-xs text-muted-foreground">JSON numbers are parsed as JavaScript numbers. Do not use this preview for exact large integers or high-precision decimals; use string values only when supported by the tool schema.</span>
             </label>
             <p class="rounded-md border border-amber-300 p-3 text-sm">Calls use the actual runtime and can have real effects. This minimal client does not support server-side elicitation or automatically approve operations. A timeout or disconnected response does not prove that a call did not execute.</p>
             <Button :disabled="busy" @click="callTool">{{ busy ? "Calling..." : "Call tool" }}</Button>

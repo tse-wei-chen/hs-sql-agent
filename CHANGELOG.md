@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### MCP Playground
 
-- Add a same-origin browser client for the actual stateful `/mcp` transport with pasted, memory-only MCP key, protocol negotiation, session-aware paginated discovery, explicit JSON tool calls, HTTP/RPC/tool errors and elapsed time. Respect existing origin, rate-limit, scope and approval policies; no admin-token proxy or automatic approvals. Expose the page through the existing MCP Keys view permission. This minimal client does not support elicitation or server-request capabilities.
+- Add a same-origin browser client for the actual stateful `/mcp` transport with pasted, memory-only MCP key, protocol negotiation, session-aware paginated discovery, explicit JSON tool calls, HTTP/RPC/tool errors and elapsed time. Respect existing origin, rate-limit, scope and approval policies; no admin-token proxy or automatic approvals. Expose the page through the existing MCP Keys view permission. This minimal client does not support elicitation or server-request capabilities. Extend the isolated Demo CI smoke test to exercise the actual playground transport, a temporary scoped key, a real sample query, origin rejection and revocation.
 
 ### Custom Tool Studio
 

@@ -86,7 +86,10 @@ export class McpPlaygroundClient {
   private ready = false;
   private active: AbortController | null = null;
 
-  constructor(key: string, private readonly transport: typeof fetch = fetch) {
+  private readonly transport: typeof fetch;
+
+  constructor(key: string, transport: typeof fetch = fetch) {
+    this.transport = transport;
     this.key = key.trim();
     if (!this.key || this.key.length > 1024) throw new Error("Enter a valid MCP access key.");
   }
