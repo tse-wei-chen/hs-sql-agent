@@ -458,20 +458,18 @@ try
     if (oidcProvider.Redemptions != 1)
         throw new InvalidOperationException($"Mounted OIDC expected exactly one token redemption; received {oidcProvider.Redemptions}.");
 
-    // MVC's named attribute route may retain the controller token's "Auth"
-    // casing. ASP.NET Core route matching is case-insensitive, but the public
-    // mount and authority must still be preserved exactly.
+    // Cookie Path matching is case-sensitive even though MVC routing is not.
+    // Require the generated local callback to stay under the precise cookie path.
     var localCallbackUri = new Uri(client.BaseAddress!, localCallback);
     if (localCallbackUri.GetLeftPart(UriPartial.Authority) != address ||
         localCallbackUri.Query.Length != 0 || localCallbackUri.Fragment.Length != 0 ||
-        !localCallbackUri.AbsolutePath.StartsWith(prefix + "/", StringComparison.Ordinal) ||
-        !string.Equals(localCallbackUri.AbsolutePath[prefix.Length..], "/api/auth/oidc/callback", StringComparison.OrdinalIgnoreCase))
-        throw new InvalidOperationException("Mounted OIDC local callback did not preserve its authority, exact public mount and named MVC route. Path: " +
+        !string.Equals(localCallbackUri.AbsolutePath, prefix + "/api/auth/oidc/callback", StringComparison.Ordinal))
+        throw new InvalidOperationException("Mounted OIDC local callback did not preserve its authority, exact public mount and cookie-compatible MVC route. Path: " +
             localCallbackUri.AbsolutePath);
 
     using var local = await client.GetAsync(localCallback);
     if (local.StatusCode != HttpStatusCode.Redirect || local.Headers.Location is not { } frontendCallback)
-        throw new InvalidOperationException("Verified OIDC identity did not produce a local login code.");
+        throw new InvalidOperationException($"Verified OIDC identity did not produce a local login code; received HTTP {(int)local.StatusCode}.");
     var frontend = new Uri(client.BaseAddress!, frontendCallback);
     if (frontend.GetLeftPart(UriPartial.Path) != address + prefix + "/sso-callback")
         throw new InvalidOperationException("OIDC callback escaped its mounted frontend.");

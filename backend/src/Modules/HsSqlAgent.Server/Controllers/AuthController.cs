@@ -14,7 +14,8 @@ using Microsoft.Extensions.Options;
 namespace HsSqlAgent.Server.Controllers;
 
 [ApiController]
-[Route("api/[controller]")]
+// Keep generated OIDC callback links within the case-sensitive external cookie path.
+[Route("api/auth")]
 public class AuthController(
     ILogger<AuthController> logger,
     IAuthService authService,
