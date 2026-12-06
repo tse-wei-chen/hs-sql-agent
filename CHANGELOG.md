@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### SQL Inspector
+
+- Promote the compile-only policy simulator to a dedicated SQL Inspector route with database context handoff, exact submitted-request/result identity, explicit scope selection, diagnostic source excerpts, and complete success/failure compiler evidence. Search source/target capability matrices, inspect runtime profiles, policy and assurance details, and distinguish static compilation from execution authorization. Keep the existing security view permission and compile-only endpoint; no compiler or API changes.
+
 ### MCP Playground
 
 - Add a same-origin browser client for the actual stateful `/mcp` transport with pasted, memory-only MCP key, protocol negotiation, session-aware paginated discovery, explicit JSON tool calls, HTTP/RPC/tool errors and elapsed time. Respect existing origin, rate-limit, scope and approval policies; no admin-token proxy or automatic approvals. Expose the page through the existing MCP Keys view permission. This minimal client does not support elicitation or server-request capabilities. Extend the isolated Demo CI smoke test to exercise the actual playground transport, a temporary scoped key, a real sample query, origin rejection and revocation.
