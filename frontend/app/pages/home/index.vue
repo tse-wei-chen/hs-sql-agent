@@ -13,7 +13,7 @@ import {
 import { listDbManagements, type DbManagement } from "@/api/db-management";
 import type { AuditDailySummaryItem } from "@/api/runtime";
 import type { ChartConfig } from "@/components/ui/chart";
-import { buildSystemReadinessSteps } from "@/lib/systemReadiness";
+import { buildSystemReadinessSteps, resolveFirstRunKeyState } from "@/lib/systemReadiness";
 import {
   Card,
   CardContent,
@@ -48,6 +48,8 @@ interface McpKeyItem {
   name: string;
   keyPrefix: string;
   isActive: boolean;
+  isExpired: boolean;
+  dbManagementId?: number | null;
   isExpiringSoon: boolean;
   expiresAt?: string | null;
   createdAt?: string | null;
@@ -70,12 +72,15 @@ interface AuditItem {
   createdAt: string;
 }
 
-const loading = ref(false);
+const loading = ref(true);
+const dashboardError = ref(false);
 const { $can } = useNuxtApp();
 const canViewKeys = computed(() => $can("/runtime/mcp-keys.view"));
 const canViewAudit = computed(() => $can("/runtime/audit.view"));
 const canViewDatabases = computed(() => $can("/runtime/db-management.view"));
 const canViewOperability = computed(() => $can("/runtime/operability.view"));
+const canCreateDatabase = computed(() => $can("/runtime/db-management.create"));
+const canCreateKey = computed(() => $can("/runtime/mcp-keys.create"));
 const keys = ref<McpKeyItem[]>([]);
 const dbManagements = ref<DbManagement[]>([]);
 const recentAudits = ref<AuditItem[]>([]);
@@ -102,8 +107,8 @@ const successAuditCount = computed(
   () => recentAudits.value.length - failAuditCount.value,
 );
 const latestEventAt = computed(() => recentAudits.value[0]?.createdAt || null);
-const hasUsedActiveKey = computed(() =>
-  keys.value.some((key) => key.isActive && Boolean(key.lastUsedAt)),
+const firstRunKeyState = computed(() =>
+  resolveFirstRunKeyState(keys.value, dbManagements.value.map(db => db.id)),
 );
 const canShowReadiness = computed(
   () => canViewKeys.value && canViewDatabases.value,
@@ -113,17 +118,17 @@ const readinessSteps = computed(() =>
     includeConfiguration: canViewOperability.value,
     doctor: runtimeDoctor.value,
     databaseCount: dbManagements.value.length,
-    activeKeyCount: activeKeyCount.value,
+    singleDatabaseId: dbManagements.value.length === 1 ? dbManagements.value[0]?.id : undefined,
+    canCreateDatabase: canCreateDatabase.value,
+    canCreateKey: canCreateKey.value,
     mcpEndpoint: mcpEndpoint.value,
-    hasObservedAgentRequest: hasUsedActiveKey.value,
+    ...firstRunKeyState.value,
   }),
 );
 const readinessCompleteCount = computed(
   () => readinessSteps.value.filter((step) => step.complete).length,
 );
-const readinessComplete = computed(
-  () => readinessCompleteCount.value === readinessSteps.value.length,
-);
+const nextReadinessStep = computed(() => readinessSteps.value.find(step => !step.complete));
 
 const keyStatusChartData = computed(() => [
   {
@@ -165,6 +170,7 @@ const formatTime = (value?: string | null) => {
 
 const loadDashboard = async () => {
   loading.value = true;
+  dashboardError.value = false;
   try {
     const [
       keyResult,
@@ -200,6 +206,8 @@ const loadDashboard = async () => {
         success: item.successCount || 0,
         failed: item.failedCount || 0,
       })) || [];
+  } catch {
+    dashboardError.value = true;
   } finally {
     loading.value = false;
   }
@@ -248,45 +256,71 @@ onMounted(loadDashboard);
       <div>{{ expiringSoonKeys.map((key) => key.name).join(", ") }}</div>
     </NuxtLink>
 
-    <Card v-if="canShowReadiness && !readinessComplete" class="border-sky-200">
+    <Card v-if="dashboardError" role="alert">
+      <CardHeader>
+        <CardTitle>Dashboard unavailable</CardTitle>
+        <CardDescription>Setup status could not be loaded. Refresh before relying on these indicators.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Button variant="outline" :disabled="loading" @click="loadDashboard">Retry</Button>
+      </CardContent>
+    </Card>
+
+    <Card v-if="canShowReadiness && !loading && !dashboardError && nextReadinessStep" class="border-primary/30">
       <CardHeader class="gap-2">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <CardTitle>System Readiness</CardTitle>
-            <CardDescription>
-              Clear deployment blockers, connect a governed target, verify the public MCP endpoint,
-              issue a key, and complete the first agent request.
-            </CardDescription>
+            <CardTitle>Get started</CardTitle>
+            <CardDescription>Connect a database, issue a scoped key and connect your first MCP client.</CardDescription>
           </div>
-          <div class="rounded-full border bg-muted/40 px-3 py-1 text-sm font-medium">
-            {{ readinessCompleteCount }} / {{ readinessSteps.length }} complete
+          <div class="rounded-full border bg-muted/40 px-3 py-1 text-sm font-medium" aria-live="polite">
+            {{ readinessCompleteCount }} / {{ readinessSteps.length }} setup checks complete
           </div>
+        </div>
+        <div
+          class="h-2 overflow-hidden rounded-full bg-muted"
+          role="progressbar"
+          aria-label="Setup checks"
+          :aria-valuenow="readinessCompleteCount"
+          :aria-valuemin="0"
+          :aria-valuemax="readinessSteps.length"
+        >
+          <div class="h-full rounded-full bg-primary" :style="{ width: (100 * readinessCompleteCount / readinessSteps.length) + '%' }" />
         </div>
       </CardHeader>
-      <CardContent class="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
-        <div
-          v-for="(step, index) in readinessSteps"
-          :key="step.id"
-          class="flex h-full flex-col gap-3 rounded-lg border p-4"
-        >
-          <div class="flex items-center gap-3">
-            <div
-              class="flex size-7 shrink-0 items-center justify-center rounded-full border text-xs font-semibold"
-              :class="step.complete
-                ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
-                : 'border-slate-300 bg-slate-50 text-slate-600'"
-            >
-              {{ step.complete ? "✓" : index + 1 }}
-            </div>
-            <div class="font-medium">{{ step.title }}</div>
+      <CardContent class="space-y-4">
+        <div class="flex flex-col gap-3 rounded-lg border border-primary/30 bg-muted/30 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div class="space-y-1">
+            <p class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Next step</p>
+            <p class="font-semibold">{{ nextReadinessStep.title }}</p>
+            <p class="text-sm text-muted-foreground">{{ nextReadinessStep.description }}</p>
           </div>
-          <p class="flex-1 break-words text-sm text-muted-foreground">
-            {{ step.description }}
-          </p>
-          <Button size="sm" :variant="step.complete ? 'outline' : 'default'" as-child>
-            <NuxtLink :to="step.to">{{ step.action }}</NuxtLink>
+          <Button as-child class="shrink-0">
+            <NuxtLink :to="nextReadinessStep.to">{{ nextReadinessStep.action }}</NuxtLink>
           </Button>
         </div>
+        <div class="grid gap-2 md:grid-cols-2 xl:grid-cols-5">
+          <div
+            v-for="(step, index) in readinessSteps"
+            :key="step.id"
+            class="flex flex-col gap-2 rounded-lg border p-3"
+            :class="step.id === nextReadinessStep.id ? 'border-primary/40' : ''"
+          >
+            <div class="flex items-center gap-2">
+              <span class="flex size-7 shrink-0 items-center justify-center rounded-full border text-xs font-semibold"
+                :class="step.complete ? 'border-emerald-300 bg-emerald-50 text-emerald-700' : 'bg-muted text-muted-foreground'">
+                {{ step.complete ? "✓" : index + 1 }}
+              </span>
+              <span class="text-sm font-medium">{{ step.title }}</span>
+            </div>
+            <p class="text-xs text-muted-foreground">{{ step.complete ? "Complete" : step.id === nextReadinessStep.id ? "Next" : "Pending" }}</p>
+            <p class="flex-1 break-words text-xs text-muted-foreground">{{ step.description }}</p>
+            <Button v-if="step.id !== nextReadinessStep.id" size="sm" variant="outline" as-child>
+              <NuxtLink :to="step.to">{{ step.action }}</NuxtLink>
+            </Button>
+          </div>
+        </div>
+        <p class="text-xs text-muted-foreground">These checks track setup, not a successful SQL execution. Refresh after connecting your client.</p>
       </CardContent>
     </Card>
 

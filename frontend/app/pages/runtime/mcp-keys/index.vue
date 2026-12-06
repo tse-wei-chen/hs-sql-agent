@@ -61,6 +61,7 @@ import {
   allowedToolsRequireElicitation,
   resolveDefaultAllowedTools,
   resolveMcpAccessPosture,
+  resolveInitialDatabaseSelection,
   type McpAccessPostureLevel,
   type McpKeyDetail,
   type McpKeyRateLimitMode,
@@ -104,6 +105,11 @@ const {
   initialValues: { name: "", dbManagementId: null },
 });
 
+const route = useRoute();
+const { $can } = useNuxtApp();
+const canIssueKey = computed(() => $can("/runtime/mcp-keys.create"));
+const canViewDatabases = computed(() => $can("/runtime/db-management.view"));
+const databaseContextUnavailable = ref(false);
 const keys = ref<McpKeyItem[]>([]);
 const builtInTools = ref<AvailableMcpTool[]>([]);
 const availableTools = ref<AvailableMcpTool[]>([]);
@@ -277,6 +283,7 @@ watch(
     selectedSchema.value = undefined;
     availableTables.value = [];
     detail.value.tableWhitelist = [];
+    connectionTestResult.value = null;
 
     if (newVal) {
       const requestedDbId = newVal;
@@ -696,7 +703,17 @@ const closeOnboarding = () => {
   issuedKeyName.value = "";
 };
 
-onMounted(load);
+onMounted(async () => {
+  await load();
+  if (!canIssueKey.value || !toolCatalogReady.value) return;
+  const context = route.query.databaseId;
+  const databaseId = resolveInitialDatabaseSelection(context, dbManagements.value.map(db => db.id));
+  databaseContextUnavailable.value = context !== undefined && databaseId === null;
+  if (databaseId !== null && detail.value.dbManagementId === null) {
+    detail.value.dbManagementId = databaseId;
+    setFieldValue("dbManagementId", databaseId);
+  }
+});
 </script>
 
 <template>
@@ -711,14 +728,23 @@ onMounted(load);
       <div>{{ expiringSoonKeys.map((key) => key.name).join(", ") }}</div>
     </div>
 
-    <Card>
+    <Card v-if="canIssueKey">
       <CardHeader class="border-b">
         <CardTitle>Issue MCP Access Key</CardTitle>
         <CardDescription>
-          New keys are shown only once. Save the value immediately.
+          Select a database, test its connection, and issue a scoped key. New keys are shown only once. Save the value immediately.
         </CardDescription>
       </CardHeader>
       <CardContent>
+        <div v-if="!loading && toolCatalogReady && !dbManagements.length" class="mt-4 rounded-lg border p-4 text-sm text-muted-foreground">
+          Register a database before issuing a key.
+          <Button v-if="canViewDatabases" size="sm" variant="outline" class="ml-2" as-child>
+            <NuxtLink to="/runtime/db-management">View databases</NuxtLink>
+          </Button>
+        </div>
+        <p v-if="databaseContextUnavailable && !detail.dbManagementId" role="alert" class="mt-4 text-sm text-destructive">
+          The requested database is not available. Select the intended database explicitly.
+        </p>
         <form class="space-y-6 pt-4" @submit.prevent="onIssue">
           <FieldGroup class="grid gap-4 md:grid-cols-2">
             <FormField name="name" rules="required" label="Name">

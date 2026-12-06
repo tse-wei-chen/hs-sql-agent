@@ -8,6 +8,7 @@ import {
   allowedToolsRequireElicitation,
   resolveDefaultAllowedTools,
   resolveMcpAccessPosture,
+  resolveInitialDatabaseSelection,
 } from "./mcpKeyIssuance";
 
 const catalog = [
@@ -220,5 +221,21 @@ describe("MCP key issuance helpers", () => {
     expect(allowedToolsRequireElicitation(["archive_customer"], dmlTools)).toBe(true);
     expect(allowedToolsRequireElicitation(["execute_query_sql"], dmlTools)).toBe(false);
     expect(allowedToolsRequireElicitation(["execute_ddl_sql"], dmlTools)).toBe(false);
+  });
+});
+describe("key issuance database context", () => {
+  it("accepts an explicit registered database", () => {
+    expect(resolveInitialDatabaseSelection("42", [7, 42])).toBe(42);
+  });
+
+  it("preselects the sole database only when no explicit context exists", () => {
+    expect(resolveInitialDatabaseSelection(undefined, [42])).toBe(42);
+    expect(resolveInitialDatabaseSelection(undefined, [7, 42])).toBeNull();
+  });
+
+  it("does not silently substitute another target for an invalid or stale explicit context", () => {
+    expect(resolveInitialDatabaseSelection("99", [42])).toBeNull();
+    expect(resolveInitialDatabaseSelection(["42", "7"], [42])).toBeNull();
+    expect(resolveInitialDatabaseSelection("4.2e1", [42])).toBeNull();
   });
 });

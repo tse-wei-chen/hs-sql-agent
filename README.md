@@ -109,7 +109,7 @@ bash scripts/init-env.sh && docker compose up -d
 
 The initializer creates a private `.env` with five independently generated random keys. It preserves the rest of `.env.example`, never prints the keys, and refuses to replace an existing `.env` or initialize over the default persisted Admin Store. Back up the keys securely and reuse them across restarts. Do not run initialization to recover an existing deployment; restore the original secrets instead. For an already configured installation, use `docker compose up -d` directly. Avoid exported shell variables overriding the generated Compose settings.
 
-Open the Admin UI at <http://localhost:8080>. For network-exposed or multi-node deployments, configure appropriate access controls, TLS, and protected shared secrets before exposing the service.
+Open the Admin UI at <http://localhost:8080>. Follow **Get started** on the dashboard to register a database, configure the MCP endpoint, issue a scoped key and connect your first client. A registered database or authenticated MCP request is not proof of successful SQL execution; test the connection and run a read-only query. For network-exposed or multi-node deployments, configure appropriate access controls, TLS, and protected shared secrets before exposing the service.
 
 For production settings and deployment options, use the [Configuration Reference](https://sql-agent.net/en/docs/operations/configuration) and [Deployment Guide](https://sql-agent.net/en/docs/operations/deployment).
 
