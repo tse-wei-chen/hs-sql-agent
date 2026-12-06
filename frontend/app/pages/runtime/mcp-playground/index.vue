@@ -196,7 +196,7 @@ onBeforeUnmount(disconnect);
             </Button>
             <p v-if="dmlOutcome.kind === 'unknown'" class="text-xs text-muted-foreground">Reconciliation is an operator investigation, not a retry or approval action. Not finding a request does not prove rollback.</p>
           </div>
-          <p v-else-if="error || toolError" class="text-xs text-muted-foreground">An error or missing response does not prove that a mutation had no effect. Inspect the actual tool outcome and target evidence before retrying.</p>
+          <p v-else class="text-xs text-muted-foreground">Inspect the actual returned content. For custom tools, a response is not confirmation of a transaction commit; an error or missing response is not proof that a mutation had no effect.</p>
           <pre v-if="result" class="max-h-96 overflow-auto rounded-md border p-3 text-xs whitespace-pre-wrap">{{ result }}</pre>
           <p v-else class="text-sm text-muted-foreground">No successful response was received. Check the request error above.</p>
         </CardContent>

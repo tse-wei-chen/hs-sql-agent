@@ -16,6 +16,7 @@ import {
   dmlCommitEvidenceDescription,
   dmlWitnessStatusDescription,
   permittedDmlResolutions,
+  witnessReviewIssue,
   type DmlReconciliationForm,
 } from "@/lib/dmlReconciliation";
 import { Badge } from "@/components/ui/badge";
@@ -50,8 +51,9 @@ const inspectWitness = async (item: DmlReconciliationItem) => {
   try {
     // Independent target read; this NEVER settles an Executing approval.
     const inspection = await inspectDmlTargetWitness(item.requestId);
-    if (inspection.requestId !== item.requestId || inspection.approvalStatus !== item.status) {
-      witnessErrors.value[item.requestId] = "Approval identity or state changed. Refresh the inventory before recording an attestation.";
+    const issue = witnessReviewIssue(item, inspection, witnessResults.value[item.requestId]);
+    if (issue) {
+      witnessErrors.value[item.requestId] = issue;
       return;
     }
     witnessResults.value[item.requestId] = inspection;
