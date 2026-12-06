@@ -1200,7 +1200,17 @@ jobs:
           for project in "${projects[@]}"; do
             dotnet pack "$project" --configuration Release --output artifacts/packages
           done
-      - name: Smoke test packed Server package
+      - name: Install isolated Chromium browser smoke tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          browser_dir="$RUNNER_TEMP/hs-sql-agent-browser"
+          mkdir -p "$browser_dir"
+          cp backend/tools/HsSqlAgent.TestGovernance/Resources/MountedBrowserSmoke.mjs "$browser_dir/"
+          npm install --prefix "$browser_dir" --no-save --no-package-lock --ignore-scripts playwright@1.65.2
+          "$browser_dir/node_modules/.bin/playwright" install --with-deps chromium
+          echo "HSSQLAGENT_BROWSER_SMOKE=$browser_dir/MountedBrowserSmoke.mjs" >> "$GITHUB_ENV"
+      - name: Smoke test packed Server package and mounted browser
         shell: bash
         run: dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- package-smoke artifacts/packages
       - name: Build Docker image and verify .NET 10 application payload
