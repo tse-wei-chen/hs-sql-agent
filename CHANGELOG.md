@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Product positioning
+
+- Present hs-sql-agent as an AI database gateway with Connect, Build and Govern workflows and direct entry points for MCP client setup, SQL-backed tools, Safe DML and ASP.NET Core integration. Preserve deployment and security boundaries; no runtime behavior or public API changes.
+
 ### Guided first-run experience
 
 - Make the existing dashboard readiness checks an actionable setup guide with a single next step, progress, role-aware links, and honest distinctions between registration, endpoint configuration, authenticated requests and SQL execution. Ignore revoked, expired and orphaned keys when assessing setup. Carry registered database context directly into the existing MCP key form, preselect a sole available database on initial entry, and refuse stale/ambiguous context without selecting a replacement. Keep explicit key issuance, four default read/query tools and write opt-in unchanged.
