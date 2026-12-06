@@ -257,7 +257,7 @@ const save = async () => {
       ? await updateCustomSqlTool(editingId.value, { ...payload, id: editingId.value })
       : await createCustomSqlTool(payload);
     startEdit(saved);
-    toast.success("Draft saved. You can now test the saved definition.");
+    toast.success($can("/runtime/custom-tools.edit") ? "Draft saved. You can now test the saved definition." : "Draft saved.");
     await load();
   } catch (error: any) {
     toast.error(getErrorMessage(error, "Failed to save tool."));

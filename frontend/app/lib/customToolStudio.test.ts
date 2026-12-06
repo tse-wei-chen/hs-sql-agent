@@ -22,6 +22,7 @@ describe("custom tool studio", () => {
     expect(() => buildTestArguments(parameters, { n: "1", b: "true", z: null })).toThrow("s");
     expect(() => buildTestArguments([parameter("n", "number")], { n: "1 OR 1=1" })).toThrow("n");
     expect(() => buildTestArguments([parameter("b", "boolean")], { b: "yes" })).toThrow("b");
+    expect(buildTestArguments([parameter(" id ", "number")], { " id ": "42" })).toEqual({ id: "42" });
   });
 
   it("requires matching persisted SQL, database, operation and parameter contract before testing", () => {

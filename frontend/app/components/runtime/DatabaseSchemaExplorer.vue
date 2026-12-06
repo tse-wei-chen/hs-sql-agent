@@ -15,7 +15,6 @@ const schemaLoaded = ref(false);
 const schemaError = ref("");
 
 const loadTables = async () => {
-  
   selectedTable.value = "";
   tables.value = [];
   columns.value = [];
@@ -27,7 +26,6 @@ const loadTables = async () => {
 };
 
 const browse = async () => {
-  
   browsing.value = true;
   schemaLoaded.value = false;
   schemaError.value = "";
@@ -60,7 +58,6 @@ const changeSchema = async () => {
 };
 
 const changeTable = async () => {
-  
   columns.value = [];
   schemaError.value = "";
   if (!selectedTable.value) return;

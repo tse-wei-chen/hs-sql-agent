@@ -32,8 +32,8 @@ export function buildTestArguments(
 ): Record<string, string | boolean | null> {
   return Object.fromEntries(parameters.map(parameter => {
     const name = parameter.name.trim();
-    if (!Object.hasOwn(inputs, name)) throw new Error(`Enter a value for '${name}' or explicitly select NULL.`);
-    const value = inputs[name];
+    if (!Object.hasOwn(inputs, parameter.name)) throw new Error(`Enter a value for '${name}' or explicitly select NULL.`);
+    const value = inputs[parameter.name];
     if (value === null) return [name, null];
     if (typeof value !== "string") throw new Error(`Enter a value for '${name}'.`);
     if (parameter.type === "number") {
