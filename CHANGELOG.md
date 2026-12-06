@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Prefixed packaged Admin UI
+
+- Relocate the generated Nuxt entry shell, runtime router and asset base, API/MCP clients and mount-scoped frontend credentials for modular built-in local identity. Serve only prefixed asset and SPA surfaces; unknown API routes do not fall back to HTML. Preserve root storage and routes. Host-authorized UI, OIDC, external PathBase and browser acceptance remain separate work.
+
 ### ASP.NET Core modular mount path
 
 - Add an explicit immutable mount prefix for modular Admin API and MCP, keeping host-owned controllers, canonical permissions and machine-key authentication unchanged. Reject ambiguous/late configuration and unsupported packaged UI or built-in identity relocation. Root standalone hosting remains compatible. This is the headless embedding foundation, not full Admin UI relocation.

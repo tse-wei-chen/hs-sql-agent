@@ -5,6 +5,8 @@ using System.Reflection;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Net.Http.Json;
 using System.Linq;
 using System.Text;
 using System.Security.Cryptography;
@@ -310,6 +312,83 @@ try
 finally
 {
     await modularApp.StopAsync();
+}
+
+// Exercise the generated, embedded SPA rather than a synthetic shell alone.
+var uiBuilder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    EnvironmentName = Environments.Development
+});
+uiBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+var uiHs = uiBuilder.Services.AddHsSqlAgentCore().WithMountPath("/apps/sql-agent");
+uiHs.AddHsSqlAgentRuntime(options => ConfigureSmokeSecretProtection(options.SecretProtection));
+uiHs.AddHsSqlAgentAdminStore(options =>
+{
+    options.Provider = "Sqlite";
+    options.ConnectionString = "Data Source=mounted-ui-consumer-smoke.db";
+});
+uiHs.AddHsSqlAgentBuiltInAuth(options => options.Jwt.SecretKey = new string('U', 64));
+uiHs.AddHsSqlAgentAdminApi();
+uiHs.AddHsSqlAgentMcp(options =>
+{
+    options.PublicEndpoint = "https://example.test/apps/sql-agent/mcp";
+    options.HmacSecretKey = new string('Q', 64);
+});
+await using var uiApp = uiBuilder.Build();
+uiApp.UseHsSqlAgentAdminApi();
+uiApp.UseHsSqlAgentMcp();
+uiApp.MapControllers();
+uiApp.MapGet("/api/host-ui-probe", () => "host-ui-api");
+uiApp.UseHsSqlAgentAdminUi();
+await uiApp.StartAsync();
+try
+{
+    var address = uiApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
+        .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal) && !value.EndsWith(":0", StringComparison.Ordinal));
+    using var client = new HttpClient { BaseAddress = new Uri(address) };
+    const string prefix = "/apps/sql-agent";
+    var shell = await client.GetStringAsync(prefix + "/login");
+    if (!shell.Contains("content=\"/apps/sql-agent/\"", StringComparison.Ordinal))
+        throw new InvalidOperationException("Mounted generated shell lacks its base marker.");
+    if (await client.GetStringAsync(prefix + "/runtime/custom-tools") != shell ||
+        await client.GetStringAsync(prefix + "/") != shell)
+        throw new InvalidOperationException("Mounted UI deep links do not use the relocated shell.");
+    var assets = Regex.Matches(shell, """(?:href|src)=["'](?<url>/apps/sql-agent/_nuxt/[^"']+)["']""")
+        .Select(match => match.Groups["url"].Value).Distinct().ToArray();
+    if (assets.Length == 0 || Regex.IsMatch(shell, """(?:href|src)=["']/_nuxt/"""))
+        throw new InvalidOperationException("Mounted shell contains missing or root-relative Nuxt assets.");
+    foreach (var asset in assets)
+    {
+        using var response = await client.GetAsync(asset);
+        if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType == "text/html")
+            throw new InvalidOperationException("Mounted Nuxt asset failed: " + asset);
+    }
+    using var favicon = await client.GetAsync(prefix + "/favicon.svg");
+    if (!favicon.IsSuccessStatusCode) throw new InvalidOperationException("Mounted favicon is unavailable.");
+    if (await client.GetStringAsync("/api/host-ui-probe") != "host-ui-api")
+        throw new InvalidOperationException("Mounted UI intercepted host API.");
+    foreach (var missing in new[] { "/login", "/api/auth/first-run", prefix + "/api/no-such-endpoint", prefix + "/_nuxt/missing.js", prefix + "/index.html" })
+    {
+        using var response = await client.GetAsync(missing);
+        if (response.StatusCode != HttpStatusCode.NotFound)
+            throw new InvalidOperationException("Mounted UI exposed unexpected root alias or fallback: " + missing);
+    }
+    using var before = await client.GetAsync(prefix + "/api/runtime/client-config");
+    if (before.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Mounted built-in identity failed to protect the Admin API.");
+    using var signup = await client.PostAsJsonAsync(prefix + "/api/auth/sign-up",
+        new { email = "mounted-ui@example.test", password = "Smoke!" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24)) });
+    signup.EnsureSuccessStatusCode();
+    using var auth = JsonDocument.Parse(await signup.Content.ReadAsStringAsync());
+    var token = auth.RootElement.GetProperty("accessToken").GetString();
+    client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+    using var profile = await client.GetAsync(prefix + "/api/auth/account");
+    profile.EnsureSuccessStatusCode();
+    Console.WriteLine("Packed prefixed Admin UI shell, assets, deep links and built-in login HTTP smoke passed.");
+}
+finally
+{
+    await uiApp.StopAsync();
 }
 
 var customStore = new SmokeCustomChallengeStore();

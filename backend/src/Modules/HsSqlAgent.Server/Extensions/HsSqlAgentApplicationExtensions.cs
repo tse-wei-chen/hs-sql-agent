@@ -284,7 +284,8 @@ public static class HsSqlAgentApplicationExtensions
 
         endpoints.MapFallback(prefix + "/{*path:nonfile}", async context =>
         {
-            if (context.Request.PathBase.HasValue ||
+            if ((!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method)) ||
+                context.Request.PathBase.HasValue ||
                 context.Request.Path.StartsWithSegments(prefix + HsSqlAgentHttpPaths.AdminApi) ||
                 context.Request.Path.StartsWithSegments(prefix + HsSqlAgentHttpPaths.Mcp) ||
                 context.Request.Path.StartsWithSegments(prefix + "/_nuxt"))

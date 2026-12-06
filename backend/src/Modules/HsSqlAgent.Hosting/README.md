@@ -113,4 +113,4 @@ Then opt into only the capabilities you need with the `AddHsSqlAgent*` modular A
 
 This split keeps the library surface composable while giving Docker and batteries-included NuGet users one shared first-party composition.
 
-For develop-only headless subpath embedding with host authorization, see the modular Server README's mount-path example. The standard Hosting preset and its packaged Admin UI remain rooted at their existing paths.
+For develop-only headless subpath embedding with host authorization, see the modular Server README's mount-path example. The standard Hosting preset remains rooted at its existing paths; the modular Server also supports a prefixed packaged UI using built-in local identity (develop-only).
