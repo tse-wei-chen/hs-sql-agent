@@ -10,6 +10,9 @@ using System.Net.Http.Json;
 using System.Linq;
 using System.Text;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.IdentityModel.Tokens.Jwt;
+using Microsoft.IdentityModel.Tokens;
 using Common.Interfaces;
 using Common.Services;
 using HsSqlAgent.Approvals;
@@ -324,23 +327,36 @@ var uiBuilder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     EnvironmentName = Environments.Development
 });
-uiBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+// Secure correlation/nonce cookies must travel over actual HTTPS, not
+// through a manually copied Cookie header or relaxed cookie policies.
+using var uiTlsKey = RSA.Create(2048);
+var uiCertificateRequest = new CertificateRequest("CN=localhost", uiTlsKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+var uiCertificateNames = new SubjectAlternativeNameBuilder();
+uiCertificateNames.AddIpAddress(IPAddress.Loopback);
+uiCertificateRequest.CertificateExtensions.Add(uiCertificateNames.Build());
+using var uiCertificate = uiCertificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+uiBuilder.WebHost.ConfigureKestrel(options =>
+    options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(uiCertificate)));
+using var oidcProvider = new SmokeOidcProvider();
 ConfigureEmbeddedSmoke(uiBuilder, "mounted-ui-consumer-smoke.db", "https://example.test/gateway/apps/sql-agent/mcp");
 uiBuilder.Configuration["JwtSettings:SecretKey"] = new string('U', 64);
 uiBuilder.Configuration["EnterpriseIdentity:OidcEnabled"] = "true";
 uiBuilder.Configuration["EnterpriseIdentity:Authority"] = "https://identity.example.test";
 uiBuilder.Configuration["EnterpriseIdentity:ClientId"] = "mounted-client";
 uiBuilder.AddHsSqlAgentEmbeddedHost("/apps/sql-agent", externalPathBase: "/gateway");
-// Use static test-provider metadata to exercise the real OIDC handler without
-// external network requests or weakening token/correlation validation.
+// Deterministic provider metadata and a test-only token endpoint transport.
+// The real OIDC handler still validates issuer, audience, signature, state,
+// nonce, expiration and the normal authorization-code protocol.
 uiBuilder.Services.Configure<OpenIdConnectOptions>(HsSqlAgentAuthenticationSchemes.Oidc, options =>
 {
     options.Configuration = new OpenIdConnectConfiguration
     {
-        Issuer = "https://identity.example.test",
-        AuthorizationEndpoint = "https://identity.example.test/authorize",
-        TokenEndpoint = "https://identity.example.test/token"
+        Issuer = SmokeOidcProvider.Issuer,
+        AuthorizationEndpoint = SmokeOidcProvider.Issuer + "/authorize",
+        TokenEndpoint = SmokeOidcProvider.Issuer + "/token"
     };
+    options.Configuration.SigningKeys.Add(oidcProvider.SigningKey);
+    options.BackchannelHttpHandler = oidcProvider;
 });
 await using var uiApp = uiBuilder.Build();
 uiApp.UsePathBase("/gateway");
@@ -355,8 +371,14 @@ await uiApp.StartAsync();
 try
 {
     var address = uiApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
-        .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal) && !value.EndsWith(":0", StringComparison.Ordinal));
-    using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = new Uri(address) };
+        .Addresses.Single(value => value.StartsWith("https://127.0.0.1:", StringComparison.Ordinal) && !value.EndsWith(":0", StringComparison.Ordinal));
+    using var client = new HttpClient(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        // Trust only this ephemeral test server certificate.
+        ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+            certificate?.Thumbprint == uiCertificate.Thumbprint
+    }) { BaseAddress = new Uri(address) };
     const string prefix = "/gateway/apps/sql-agent";
     var shell = await client.GetStringAsync(prefix + "/login");
     if (!shell.Contains("content=\"/gateway/apps/sql-agent/\"", StringComparison.Ordinal))
@@ -418,7 +440,52 @@ try
     client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
     using var profile = await client.GetAsync(prefix + "/api/auth/account");
     profile.EnsureSuccessStatusCode();
-    Console.WriteLine("Packed external PathBase UI, assets, login, MCP boundary and OIDC challenge HTTP smoke passed.");
+    client.DefaultRequestHeaders.Authorization = null;
+
+    // Complete the original challenge through the actual remote handler.
+    // The fixture binds the authorization code to the challenge and checks
+    // the client's redirect_uri, client_id and S256 verifier on redemption.
+    oidcProvider.Prepare(query["nonce"].ToString(), query["code_challenge"].ToString(),
+        query["redirect_uri"].ToString());
+    using var callback = await client.PostAsync(prefix + "/api/auth/oidc/signin",
+        new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["code"] = oidcProvider.AuthorizationCode,
+            ["state"] = query["state"].ToString()
+        }));
+    if (callback.StatusCode != HttpStatusCode.Redirect || callback.Headers.Location is not { } localCallback ||
+        new Uri(client.BaseAddress!, localCallback) != new Uri(address + prefix + "/api/auth/oidc/callback") ||
+        oidcProvider.Redemptions != 1)
+        throw new InvalidOperationException("Mounted OIDC code redemption did not reach the prefixed local callback.");
+
+    using var local = await client.GetAsync(localCallback);
+    if (local.StatusCode != HttpStatusCode.Redirect || local.Headers.Location is not { } frontendCallback)
+        throw new InvalidOperationException("Verified OIDC identity did not produce a local login code.");
+    var frontend = new Uri(client.BaseAddress!, frontendCallback);
+    if (frontend.GetLeftPart(UriPartial.Path) != address + prefix + "/sso-callback")
+        throw new InvalidOperationException("OIDC callback escaped its mounted frontend.");
+    var loginCode = QueryHelpers.ParseQuery(frontend.Query)["code"].ToString();
+    if (string.IsNullOrWhiteSpace(loginCode))
+        throw new InvalidOperationException("Mounted OIDC frontend callback did not carry its one-time login code.");
+    using var exchange = await client.PostAsJsonAsync(prefix + "/api/auth/oidc/exchange", new { code = loginCode });
+    exchange.EnsureSuccessStatusCode();
+    using var externalAuth = JsonDocument.Parse(await exchange.Content.ReadAsStringAsync());
+    var externalToken = externalAuth.RootElement.GetProperty("accessToken").GetString();
+    if (string.IsNullOrWhiteSpace(externalToken) ||
+        externalAuth.RootElement.GetProperty("email").GetString() != SmokeOidcProvider.Email ||
+        externalAuth.RootElement.GetProperty("roles").GetArrayLength() != 0 ||
+        externalAuth.RootElement.GetProperty("permissions").GetArrayLength() != 0)
+        throw new InvalidOperationException("OIDC auto-provisioning did not preserve the exact unprivileged identity.");
+    using var replay = await client.PostAsJsonAsync(prefix + "/api/auth/oidc/exchange", new { code = loginCode });
+    if (replay.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Mounted OIDC login code was reusable.");
+    client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", externalToken);
+    using var externalProfile = await client.GetAsync(prefix + "/api/auth/account");
+    externalProfile.EnsureSuccessStatusCode();
+    using var forbidden = await client.GetAsync(prefix + "/api/DbManagement");
+    if (forbidden.StatusCode != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Unmapped external identity inherited administrative permissions.");
+    Console.WriteLine("Packed mounted OIDC: HTTPS cookies, PKCE redemption, signed token validation, local login, replay rejection and least privilege passed.");
 }
 finally
 {
@@ -593,6 +660,77 @@ static void ConfigureSmokeSecretProtection(SecretProtectionSettings settings)
     settings.DmlPayloads.Keys["smoke-dml-1"] =
         Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
     settings.DmlFingerprintKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+}
+
+// Provider fixture is deliberately outside the production package. It issues
+// a signed, short-lived ID token only after the real client redeems the code.
+sealed class SmokeOidcProvider : HttpMessageHandler
+{
+    public const string Issuer = "https://identity.example.test";
+    public const string Email = "external-mounted@example.test";
+    private readonly RSA _rsa = RSA.Create(2048);
+    private string _nonce = "";
+    private string _challenge = "";
+    private string _redirectUri = "";
+    public RsaSecurityKey SigningKey { get; }
+    public string AuthorizationCode { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    public int Redemptions { get; private set; }
+
+    public SmokeOidcProvider() =>
+        SigningKey = new RsaSecurityKey(_rsa) { KeyId = "smoke-oidc-signing-key" };
+
+    public void Prepare(string nonce, string challenge, string redirectUri)
+    {
+        if (string.IsNullOrWhiteSpace(nonce) || string.IsNullOrWhiteSpace(challenge))
+            throw new InvalidOperationException("Missing nonce or PKCE challenge.");
+        _nonce = nonce;
+        _challenge = challenge;
+        _redirectUri = redirectUri;
+    }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (request.Method != HttpMethod.Post || request.RequestUri?.AbsoluteUri != Issuer + "/token" || request.Content is null)
+            throw new InvalidOperationException("Unexpected OIDC backchannel request.");
+        var form = QueryHelpers.ParseQuery(await request.Content.ReadAsStringAsync(cancellationToken));
+        var verifier = form["code_verifier"].ToString();
+        if (Redemptions != 0 || form["grant_type"].ToString() != "authorization_code" ||
+            form["code"].ToString() != AuthorizationCode || form["client_id"].ToString() != "mounted-client" ||
+            form["redirect_uri"].ToString() != _redirectUri || string.IsNullOrWhiteSpace(verifier) ||
+            Base64UrlEncoder.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))) != _challenge)
+            throw new InvalidOperationException("OIDC token redemption did not preserve its authorization-code contract.");
+
+        Redemptions++;
+        var now = DateTime.UtcNow;
+        var jwt = new JwtSecurityToken(Issuer, "mounted-client",
+            new[]
+            {
+                new Claim("sub", "mounted-external-subject"),
+                new Claim("email", Email),
+                new Claim("email_verified", "true", ClaimValueTypes.Boolean),
+                new Claim("name", "Mounted external user"),
+                new Claim("nonce", _nonce),
+                new Claim("iat", new DateTimeOffset(now).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
+                new Claim("roles", "unmapped-external-role")
+            },
+            now.AddSeconds(-5), now.AddMinutes(5), new SigningCredentials(SigningKey, SecurityAlgorithms.RsaSha256));
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = JsonContent.Create(new
+            {
+                token_type = "Bearer",
+                access_token = "test-provider-access-token",
+                expires_in = 300,
+                id_token = new JwtSecurityTokenHandler().WriteToken(jwt)
+            })
+        };
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _rsa.Dispose();
+        base.Dispose(disposing);
+    }
 }
 
 sealed class SmokeHostAuthenticationHandler(
