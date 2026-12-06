@@ -87,6 +87,9 @@ const { meta, values, setValues, setFieldValue, resetForm: resetVeeForm, handleS
   },
 })
 
+const { $can } = useNuxtApp();
+const canIssueKey = computed(() => $can("/runtime/mcp-keys.view") && $can("/runtime/mcp-keys.create"));
+const newlyCreated = ref<DbManagement | null>(null);
 const dbs = ref<DbManagement[]>([]);
 const loading = ref(false);
 const saving = ref(false);
@@ -142,6 +145,7 @@ const startEdit = (db: DbManagement) => {
 
 const save = async () => {
   saving.value = true;
+  newlyCreated.value = null;
   try {
     const v = values
     const payload = {
@@ -158,7 +162,7 @@ const save = async () => {
     if (editingId.value) {
       await updateDbManagement(editingId.value, payload);
     } else {
-      await createDbManagement(payload);
+      newlyCreated.value = await createDbManagement(payload);
     }
 
     resetForm();
@@ -177,6 +181,7 @@ const remove = async (id: number) => {
 
   try {
     await deleteDbManagement(id);
+    if (newlyCreated.value?.id === id) newlyCreated.value = null;
     await load();
   } catch (error: any) {
     toast.error(error?.response?.data || "Failed to delete DB connection.");
@@ -213,6 +218,17 @@ onMounted(load);
 
 <template>
   <div class="space-y-6">
+    <Card v-if="newlyCreated && canIssueKey" class="border-primary/30">
+      <CardHeader>
+        <CardTitle>{{ newlyCreated.name }} registered</CardTitle>
+        <CardDescription>Next, issue a database-bound MCP key and test the connection before connecting your client.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Button as-child>
+          <NuxtLink :to="`/runtime/mcp-keys?databaseId=${newlyCreated.id}`">Issue MCP key</NuxtLink>
+        </Button>
+      </CardContent>
+    </Card>
     <!-- DB Connection Editor -->
     <Card>
       <CardHeader class="border-b">
@@ -539,6 +555,11 @@ onMounted(load);
               </div>
             </div>
 
+            <div v-if="canIssueKey" class="mb-3">
+              <Button size="sm" variant="outline" as-child>
+                <NuxtLink :to="`/runtime/mcp-keys?databaseId=${db.id}`">Issue MCP key</NuxtLink>
+              </Button>
+            </div>
             <div
               class="mt-auto pt-3 border-t flex items-center justify-between text-[0.65rem] text-muted-foreground"
             >

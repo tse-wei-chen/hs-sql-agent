@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Guided first-run experience
+
+- Make the existing dashboard readiness checks an actionable setup guide with a single next step, progress, role-aware links, and honest distinctions between registration, endpoint configuration, authenticated requests and SQL execution. Ignore revoked, expired and orphaned keys when assessing setup. Carry registered database context directly into the existing MCP key form, preselect a sole available database on initial entry, and refuse stale/ambiguous context without selecting a replacement. Keep explicit key issuance, four default read/query tools and write opt-in unchanged.
+
 ### Isolated local Demo Database
 
 - Add an opt-in Docker Compose trial with four fictional sales tables, private independent secrets, loopback-only port 8081, separate persisted Admin Store and read-only sample mount. Reuse secure initialization and existing Bootstrap database registration without pre-provisioning or reactivating MCP keys. Include a first Query Custom Tool example, shell/Compose contract checks and one real exact-Head Docker smoke test. No compiler, runtime or default MCP permission changes.
