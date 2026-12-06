@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Custom Tool Studio
+
+- Reuse the database schema explorer in the SQL tool editor. Provide advisory placeholder diagnostics and explicit missing-parameter import. Keep saved drafts open for testing, verify saved definitions before running, preserve decimal text and explicit NULL/empty-string inputs, show bounded query table previews with raw JSON, and review publication impact in a structured dialog. Existing server validation, canonical permissions, preview-only DML testing and revision lifecycle remain authoritative.
+
 ### Database workspace
 
 - Add a per-database workspace with connection summary, permission-aware saved connection test, on-demand physical schema/table/column inspection, and contextual links to existing Custom Tools, MCP Keys, Semantic Layer and Audit Logs. Carry database ID into draft tool creation and key issuance; filter draft bindings and issued keys without treating navigation as authorization or published revision exposure. Preserve existing routes and backend APIs, and show explicit loading, unavailable and empty states.
