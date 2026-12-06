@@ -1,16 +1,21 @@
 # hs-sql-agent
 
-> **Turn trusted SQL into governed MCP tools for AI agents.**
+> **Give AI access to your data, not unlimited access to your database.**
 
 <img width="1000" height="500" alt="coverImage" src="https://github.com/user-attachments/assets/e317cee2-7bf3-4b11-94b9-4fdeedb29689" />
 
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-green?logo=apache)](https://github.com/tse-wei-chen/hs-sql-agent/blob/main/LICENSE) [![Docker](https://github.com/tse-wei-chen/hs-sql-agent/actions/workflows/docker-publish.yml/badge.svg?event=release)](https://github.com/tse-wei-chen/hs-sql-agent/actions/workflows/docker-publish.yml) [![NuGet](https://img.shields.io/badge/NuGet-Install-0956cc?logo=nuget)](https://www.nuget.org/packages/HsSqlAgent.Hosting) [![CodeQL Advanced](https://github.com/tse-wei-chen/hs-sql-agent/actions/workflows/codeql.yml/badge.svg?event=release)](https://github.com/tse-wei-chen/hs-sql-agent/actions/workflows/codeql.yml) [![Tests](https://github.com/tse-wei-chen/hs-sql-agent/actions/workflows/test.yml/badge.svg)](https://github.com/tse-wei-chen/hs-sql-agent/actions/workflows/test.yml)
 
-`hs-sql-agent` is an open-source **SQL-to-MCP tool factory and governed SQL execution boundary**. Define parameterized SQL in the Admin UI, publish it as a typed MCP tool, and let AI agents supply only the arguments — without writing a new C# method or redeploying your MCP server for every database operation.
+`hs-sql-agent` is an open-source **AI database gateway** for MCP clients and existing applications. Connect your database, publish trusted SQL as reusable AI tools, and control what agents can read or change — without building a new MCP server for every operation.
 
-Every published tool still runs through the same fail-closed SQL compiler, per-key database/table policy, runtime limits, audit trail, and Safe DML approval controls. Raw SQL tools remain available for cases where an agent genuinely needs flexible ad-hoc querying.
+| What you want to do | Start here |
+| --- | --- |
+| **Connect** — Let an AI client explore schemas and run scoped read-only queries. | [Quick Start](#quick-start) · [MCP client setup](#use-with-an-mcp-client) |
+| **Build** — Turn an engineer-defined SQL template into a typed MCP tool with test, publish and revision management. | [Publish SQL as an MCP tool](#publish-sql-as-an-mcp-tool) |
+| **Govern** — Restrict database, table and tool access; preview and approve supported data mutations before commit. | [Security boundaries](#security-deployment-boundaries-31) · [Safe DML](https://sql-agent.net/en/docs/sql-compiler/safe-dml) |
+| **Integrate** — Embed the gateway in ASP.NET Core or run it as a standalone service. | [Use from .NET](#use-from-net) |
 
-It supports **PostgreSQL, MySQL, SQL Server, Oracle, SQLite, and Firebird** and can run as the complete first-party server with its Admin UI or be embedded into an existing ASP.NET Core application.
+Supports **PostgreSQL, MySQL, SQL Server, Oracle, SQLite, and Firebird**. Raw SQL and published tools share the fail-closed compiler, access policies, runtime limits and audit trail. New keys start with four read/query tools; writes and custom tools require explicit grants. Database-level least privilege and supported SQL semantics remain essential.
 
 > **Upgrading from v2.x?** See the [documentation website](https://sql-agent.net/en/docs/) for breaking approval-store contracts, Redis key changes, Pending approvals and safe deployment requirements.
 
