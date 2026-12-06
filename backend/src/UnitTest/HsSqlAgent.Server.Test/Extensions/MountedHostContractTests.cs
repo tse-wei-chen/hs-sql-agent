@@ -112,13 +112,13 @@ public sealed class MountedHostContractTests
     }
 
     [Fact]
-    public void MountPath_RejectsLateConfigurationAndUnsupportedBuiltInIdentity()
+    public void MountPath_RejectsLateConfigurationAndUnsupportedOidc()
     {
         var registered = new ServiceCollection().AddHsSqlAgentCore(Options(":memory:")).AddHsSqlAgentAdminApi();
         Assert.Throws<InvalidOperationException>(() => registered.WithMountPath("/sql-agent"));
         var mounted = new ServiceCollection().AddHsSqlAgentCore(Options(":memory:")).WithMountPath("/sql-agent");
         Assert.Throws<InvalidOperationException>(() => mounted.WithMountPath("/other"));
-        Assert.Throws<InvalidOperationException>(() => mounted.AddHsSqlAgentBuiltInAuth());
+        Assert.Throws<InvalidOperationException>(() => mounted.AddHsSqlAgentBuiltInAuth(options => options.EnterpriseIdentity.OidcEnabled = true));
     }
 
     private static HsSqlAgentServiceOptions Options(string database) => new()

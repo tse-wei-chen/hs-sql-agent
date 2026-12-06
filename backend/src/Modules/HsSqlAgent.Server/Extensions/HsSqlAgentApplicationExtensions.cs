@@ -143,12 +143,11 @@ public static class HsSqlAgentApplicationExtensions
     }
 
     /// <summary>
-    /// Serves the packaged administration SPA at the root path. Arbitrary sub-path mounting is intentionally
-    /// rejected until the frontend asset/router/API base contract is relocatable end-to-end.
+    /// Serves the packaged administration SPA at the root or configured mount prefix with built-in identity.
+    /// A prefixed mount requires the matching relocatable frontend shell.
     /// </summary>
     public static IApplicationBuilder UseHsSqlAgentAdminUi(this IApplicationBuilder app, string rootPath = "wwwroot")
     {
-        RequireRootMount(app);
         if (app.Properties.ContainsKey(AdminUiMappedKey)) return app;
 
         var options = new HsSqlAgentPipelineOptions
@@ -157,8 +156,16 @@ public static class HsSqlAgentApplicationExtensions
             AdminUiRequestPath = HsSqlAgentHttpPaths.AdminUi,
             AdminUiRootPath = rootPath
         };
-        TryServeAdminUi(app, options);
-        RegisterAdminUiFallback(app, options);
+        var prefix = MountPrefix(app);
+        if (prefix.Length == 0)
+        {
+            TryServeAdminUi(app, options);
+            RegisterAdminUiFallback(app, options);
+        }
+        else
+        {
+            RegisterMountedAdminUi(app, options, prefix);
+        }
         app.Properties[AdminUiMappedKey] = true;
         return app;
     }
@@ -245,6 +252,50 @@ public static class HsSqlAgentApplicationExtensions
         }
 
         return app;
+    }
+
+    private static void RegisterMountedAdminUi(IApplicationBuilder app, HsSqlAgentPipelineOptions options, string prefix)
+    {
+        if (app is not IEndpointRouteBuilder endpoints)
+            throw new InvalidOperationException("Mounted Admin UI requires ASP.NET Core endpoint routing.");
+        var features = app.ApplicationServices.GetServices<HsSqlAgentRegisteredFeature>().Select(feature => feature.Name).ToHashSet(StringComparer.Ordinal);
+        if (!features.Contains("built-in-auth") || !features.Contains("admin-api"))
+            throw new InvalidOperationException("Mounted Admin UI currently requires built-in identity and Admin API registration. Host authorization remains API-only.");
+        var fileProvider = ResolveUiFileProvider(options)
+            ?? throw new InvalidOperationException("Packaged Admin UI assets are missing.");
+        var index = fileProvider.GetFileInfo("index.html");
+        if (!index.Exists)
+            throw new InvalidOperationException("Packaged Admin UI index.html is missing.");
+        using var reader = new StreamReader(index.CreateReadStream());
+        var shell = MountedAdminShell.Relocate(reader.ReadToEnd(), prefix);
+
+        // Never serve raw generated HTML for a prefixed mount. All SPA routes
+        // use the relocated shell, while only known asset surfaces serve files.
+        app.UseWhen(context =>
+            !context.Request.PathBase.HasValue &&
+            (context.Request.Path.StartsWithSegments(prefix + "/_nuxt") ||
+             context.Request.Path == prefix + "/favicon.svg" ||
+             context.Request.Path == prefix + "/hs-background.webp"),
+            branch => branch.UseStaticFiles(new StaticFileOptions
+            {
+                FileProvider = fileProvider,
+                RequestPath = prefix
+            }));
+
+        endpoints.MapFallback(prefix + "/{*path:nonfile}", async context =>
+        {
+            if (context.Request.PathBase.HasValue ||
+                context.Request.Path.StartsWithSegments(prefix + HsSqlAgentHttpPaths.AdminApi) ||
+                context.Request.Path.StartsWithSegments(prefix + HsSqlAgentHttpPaths.Mcp) ||
+                context.Request.Path.StartsWithSegments(prefix + "/_nuxt"))
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.ContentType = "text/html; charset=utf-8";
+            await context.Response.WriteAsync(shell, context.RequestAborted);
+        }).AllowAnonymous();
     }
 
     private static void RegisterAdminUiFallback(IApplicationBuilder app, HsSqlAgentPipelineOptions options)
@@ -356,7 +407,7 @@ public static class HsSqlAgentApplicationExtensions
     private static void RequireRootMount(IApplicationBuilder app)
     {
         if (MountPrefix(app).Length != 0)
-            throw new InvalidOperationException("A prefixed HsSqlAgent host must use the modular Admin API and MCP methods. Packaged Admin UI and legacy root mapping are not relocatable yet.");
+            throw new InvalidOperationException("A prefixed HsSqlAgent host must use the modular Admin API and MCP methods. Use UseHsSqlAgentAdminUi() for the prefixed packaged UI; legacy root mapping is not relocatable.");
     }
 
     private static void RequireFixedEndpoint(string value, string expected, string surface)

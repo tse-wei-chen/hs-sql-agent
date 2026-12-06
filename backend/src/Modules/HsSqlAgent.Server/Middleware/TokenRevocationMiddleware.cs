@@ -4,6 +4,7 @@ using Auth.Service.Interfaces;
 using Auth.Service.Models;
 using Auth.Service.Services;
 using HsSqlAgent.Server.Authorization;
+using HsSqlAgent.Server.Extensions;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
 
@@ -129,12 +130,13 @@ public class TokenRevocationMiddleware(RequestDelegate next)
                 }
             }
 
+            var prefix = (context.RequestServices?.GetService(typeof(HsSqlAgentRegistrationState)) as HsSqlAgentRegistrationState)?.MountPrefix ?? string.Empty;
             var passwordChangeRequired = context.User.FindFirst(AuthService.PasswordChangeRequiredClaim)?.Value;
-            var passwordChangePath = context.Request.Path.Equals("/api/auth/account/password", StringComparison.OrdinalIgnoreCase);
+            var passwordChangePath = context.Request.Path.Equals(prefix + "/api/auth/account/password", StringComparison.OrdinalIgnoreCase);
             var accountReadPath = HttpMethods.IsGet(context.Request.Method) &&
-                                  context.Request.Path.Equals("/api/auth/account", StringComparison.OrdinalIgnoreCase);
-            var signOutPath = context.Request.Path.Equals("/api/auth/sign-out", StringComparison.OrdinalIgnoreCase);
-            var mfaPath = context.Request.Path.StartsWithSegments("/api/auth/mfa");
+                                  context.Request.Path.Equals(prefix + "/api/auth/account", StringComparison.OrdinalIgnoreCase);
+            var signOutPath = context.Request.Path.Equals(prefix + "/api/auth/sign-out", StringComparison.OrdinalIgnoreCase);
+            var mfaPath = context.Request.Path.StartsWithSegments(prefix + "/api/auth/mfa");
             if (string.Equals(passwordChangeRequired, "true", StringComparison.OrdinalIgnoreCase) &&
                 !passwordChangePath && !accountReadPath && !mfaPath && !signOutPath)
             {
