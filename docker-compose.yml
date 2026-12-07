@@ -1,122 +1,26 @@
+name: hs-sql-agent
 services:
   hs-sql-agent:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: hs-sql-agent
+    image: ${HSSQLAGENT_IMAGE:-hs-sql-agent:local}
     ports:
-      - "8080:8080"
-    expose:
-      - "9000"
+      - "127.0.0.1:8080:8080"
     volumes:
+      - type: bind
+        source: ./appsettings.json
+        target: /app/appsettings.json
+        read_only: true
+        bind:
+          create_host_path: false
       - ./data:/app/data
+    env_file:
+      - .env
     environment:
-      - ASPNETCORE_URLS=${ASPNETCORE_URLS:-http://+:8080}
-      - AllowedHosts=${ALLOWED_HOSTS:-*}
-      - AdminDatabase__Provider=${ADMIN_DATABASE_PROVIDER:-Sqlite}
-      - AdminDatabase__ConnectionString=${ADMIN_DATABASE_CONNECTION_STRING:-Data Source=/app/data/hsqlagent.db}
-      - CacheConfig__Provider=${CACHE_PROVIDER:-Memory}
-      - CacheConfig__ConnectionString=${CACHE_CONNECTION_STRING:-}
-      - CacheConfig__KeyPrefix=${CACHE_KEY_PREFIX:-hsqlagent:cache:}
-      - McpKeySettings__HmacSecretKey=${HMAC_KEY}
-      - SecretProtection__DatabasePasswords__ActiveKeyId=${DB_ENCRYPTION_KEY_ID:-db-1}
-      - SecretProtection__DatabasePasswords__Keys__${DB_ENCRYPTION_KEY_ID:-db-1}=${DB_ENCRYPTION_KEY}
-      - SecretProtection__DmlPayloads__ActiveKeyId=${DML_ENCRYPTION_KEY_ID:-dml-1}
-      - SecretProtection__DmlPayloads__Keys__${DML_ENCRYPTION_KEY_ID:-dml-1}=${DML_ENCRYPTION_KEY}
-      - SecretProtection__DmlFingerprintKey=${DML_FINGERPRINT_KEY}
-      - Mcp__PublicEndpoint=${MCP_PUBLIC_ENDPOINT:-http://localhost:8080/mcp}
-      - DmlApproval__Provider=${DML_APPROVAL_PROVIDER:-McpElicitation}
-      - DmlApproval__Webhook__Endpoint=${DML_APPROVAL_WEBHOOK_ENDPOINT:-}
-      - DmlApproval__Webhook__CallbackUrl=${DML_APPROVAL_WEBHOOK_CALLBACK_URL:-}
-      - DmlApproval__Webhook__SigningSecret=${DML_APPROVAL_WEBHOOK_SIGNING_SECRET:-}
-      - Bootstrap__Enabled=${BOOTSTRAP_ENABLED:-false}
-      - Bootstrap__Databases__0__BootstrapId=${BOOTSTRAP_DB_ID:-default-db}
-      - Bootstrap__Databases__0__Name=${BOOTSTRAP_DB_NAME:-Default DB}
-      - Bootstrap__Databases__0__Provider=${BOOTSTRAP_DB_PROVIDER:-}
-      - Bootstrap__Databases__0__Host=${BOOTSTRAP_DB_HOST:-}
-      - Bootstrap__Databases__0__Port=${BOOTSTRAP_DB_PORT:-}
-      - Bootstrap__Databases__0__Database=${BOOTSTRAP_DB_DATABASE:-}
-      - Bootstrap__Databases__0__Username=${BOOTSTRAP_DB_USERNAME:-}
-      - Bootstrap__Databases__0__Password=${BOOTSTRAP_DB_PASSWORD:-}
-      - Bootstrap__Databases__0__ExtraSettings=${BOOTSTRAP_DB_EXTRA_SETTINGS:-}
-      - Bootstrap__Databases__0__McpKeys__0__BootstrapId=${BOOTSTRAP_MCP_KEY_ID:-default-key}
-      - Bootstrap__Databases__0__McpKeys__0__Name=${BOOTSTRAP_MCP_KEY_NAME:-Default MCP Key}
-      - Bootstrap__Databases__0__McpKeys__0__Key=${BOOTSTRAP_MCP_KEY:-}
-      - Bootstrap__Databases__0__McpKeys__0__AllowedTools=${BOOTSTRAP_MCP_ALLOWED_TOOLS:-}
-      - JwtSettings__SecretKey=${JWT_KEY}
-      - JwtSettings__Issuer=${JWT_ISS}
-      - JwtSettings__Audience=${JWT_AUD}
-      - JwtSettings__AccessTokenExpirationMinutes=${JWT_ACCESS_TOKEN_EXPIRATION_MINUTES}
-      - JwtSettings__RefreshTokenExpirationDays=${JWT_REFRESH_TOKEN_EXPIRATION_DAYS}
-      - Authentication__LockoutThreshold=${AUTH_LOCKOUT_THRESHOLD}
-      - Authentication__LockoutMinutes=${AUTH_LOCKOUT_MINUTES}
-      - PasswordReset__BaseUrl=${PASSWORD_RESET_BASE_URL}
-      - PasswordReset__ExpirationMinutes=${PASSWORD_RESET_EXPIRATION_MINUTES}
-      - PasswordReset__SmtpHost=${SMTP_HOST}
-      - PasswordReset__SmtpPort=${SMTP_PORT}
-      - PasswordReset__SmtpEnableSsl=${SMTP_ENABLE_SSL}
-      - PasswordReset__SmtpUsername=${SMTP_USERNAME}
-      - PasswordReset__SmtpPassword=${SMTP_PASSWORD}
-      - PasswordReset__SmtpFrom=${SMTP_FROM}
-      - EnterpriseIdentity__OidcEnabled=${OIDC_ENABLED}
-      - EnterpriseIdentity__Authority=${OIDC_AUTHORITY}
-      - EnterpriseIdentity__ClientId=${OIDC_CLIENT_ID}
-      - EnterpriseIdentity__ClientSecret=${OIDC_CLIENT_SECRET}
-      - EnterpriseIdentity__RequireHttpsMetadata=${OIDC_REQUIRE_HTTPS_METADATA}
-      - EnterpriseIdentity__EmailClaim=${OIDC_EMAIL_CLAIM:-email}
-      - EnterpriseIdentity__NameClaim=${OIDC_NAME_CLAIM:-name}
-      - EnterpriseIdentity__RoleClaim=${OIDC_ROLE_CLAIM:-roles}
-      - EnterpriseIdentity__EmailVerifiedClaim=${OIDC_EMAIL_VERIFIED_CLAIM:-email_verified}
-      - EnterpriseIdentity__RequireVerifiedEmail=${OIDC_REQUIRE_VERIFIED_EMAIL:-true}
-      - EnterpriseIdentity__Scopes__0=${OIDC_SCOPE_0:-openid}
-      - EnterpriseIdentity__Scopes__1=${OIDC_SCOPE_1:-profile}
-      - EnterpriseIdentity__Scopes__2=${OIDC_SCOPE_2:-email}
-      - EnterpriseIdentity__RoleMappings__sql-admins=${OIDC_ROLE_MAPPING_SQL_ADMINS:-SuperUser}
-      - EnterpriseIdentity__AutoProvision=${OIDC_AUTO_PROVISION:-true}
-      - EnterpriseIdentity__FrontendCallbackUrl=${OIDC_FRONTEND_CALLBACK_URL:-/sso-callback}
-      - EnterpriseIdentity__LoginCodeExpirationMinutes=${OIDC_LOGIN_CODE_EXPIRATION_MINUTES:-2}
-      - EnterpriseIdentity__TotpIssuer=${OIDC_TOTP_ISSUER:-HS SQL Agent}
-      - EnterpriseIdentity__DataProtectionKeyPath=${DATA_PROTECTION_KEY_PATH}
-      - Operability__HealthProbeEnabled=${HEALTH_PROBE_ENABLED}
-      - Operability__HealthProbeIntervalSeconds=${HEALTH_PROBE_INTERVAL_SECONDS}
-      - Operability__HealthProbeTimeoutSeconds=${HEALTH_PROBE_TIMEOUT_SECONDS}
-      - Operability__HealthProbeMaxConcurrency=${HEALTH_PROBE_MAX_CONCURRENCY:-4}
-      - Operability__SlowQueryThresholdMs=${SLOW_QUERY_THRESHOLD_MS}
-      - Operability__AlertWebhookUrl=${ALERT_WEBHOOK_URL}
-      - Operability__AlertWebhookSecret=${ALERT_WEBHOOK_SECRET}
-      - Operability__SiemWebhookUrl=${SIEM_WEBHOOK_URL}
-      - Operability__SiemWebhookSecret=${SIEM_WEBHOOK_SECRET}
-      - Operability__DeliveryMaxAttempts=${DELIVERY_MAX_ATTEMPTS}
-      - Operability__DeliveryMaxConcurrency=${DELIVERY_MAX_CONCURRENCY:-4}
-      - Operability__AuditRetentionDays=${AUDIT_RETENTION_DAYS}
-      - Operability__AuditRetentionMode=${AUDIT_RETENTION_MODE}
-      - Operability__AuditArchivePath=${AUDIT_ARCHIVE_PATH}
-      - Operability__AuditFallbackPath=${AUDIT_FALLBACK_PATH:-/app/data/audit-fallback.jsonl}
-      - Operability__AuditRetentionRunHourUtc=${AUDIT_RETENTION_RUN_HOUR_UTC}
-      - RateLimiting__PermitLimit=${RATE_LIMITING_PERMIT_LIMIT}
-      - RateLimiting__WindowSeconds=${RATE_LIMITING_WINDOW_SECONDS}
-      - RateLimiter__Provider=${RATE_LIMITER_PROVIDER:-Memory}
-      - RateLimiter__ConnectionString=${RATE_LIMITER_CONNECTION_STRING:-}
-      - RateLimiter__FailureMode=${RATE_LIMITER_FAILURE_MODE:-FailClosed}
-      - RateLimiter__KeyPrefix=${RATE_LIMITER_KEY_PREFIX:-hsqlagent:ratelimit:}
-      - SecurityPolicySync__Provider=${SECURITY_POLICY_SYNC_PROVIDER:-Memory}
-      - SecurityPolicySync__ConnectionString=${SECURITY_POLICY_SYNC_CONNECTION_STRING:-}
-      - SecurityPolicySync__KeyPrefix=${SECURITY_POLICY_SYNC_KEY_PREFIX:-hsqlagent:security-policy:}
-      - SecurityPolicySync__RefreshIntervalSeconds=${SECURITY_POLICY_SYNC_REFRESH_INTERVAL_SECONDS:-30}
-      - OutboundDeliverySync__Provider=${OUTBOUND_DELIVERY_SYNC_PROVIDER:-Memory}
-      - OutboundDeliverySync__ConnectionString=${OUTBOUND_DELIVERY_SYNC_CONNECTION_STRING:-}
-      - OutboundDeliverySync__KeyPrefix=${OUTBOUND_DELIVERY_SYNC_KEY_PREFIX:-hsqlagent:outbound-delivery:}
-      - Logging__LogLevel__Microsoft.EntityFrameworkCore.Database.Command=${LOGGING_EFCORE_COMMAND_LOGLEVEL:-Warning}
-      - Logging__LogLevel__Default=${LOGGING_DEFAULT_LOGLEVEL:-Information}
-      - Logging__LogLevel__Microsoft.AspNetCore=${LOGGING_ASPNETCORE_LOGLEVEL:-Warning}
-      - SqlConcurrency__Provider=${SQL_CONCURRENCY_PROVIDER:-Memory}
-      - SqlConcurrency__ConnectionString=${SQL_CONCURRENCY_CONNECTION_STRING:-}
-      - SqlConcurrency__FailureMode=${SQL_CONCURRENCY_FAILURE_MODE:-FailClosed}
-      - SqlConcurrency__Key=${SQL_CONCURRENCY_KEY:-hsqlagent:sql-concurrency}
-      - SqlConcurrency__LeaseSeconds=${SQL_CONCURRENCY_LEASE_SECONDS:-30}
-      - Telemetry__PrometheusEnabled=${PROMETHEUS_ENABLED:-true}
-      - Telemetry__PrometheusHost=${PROMETHEUS_HOST:-0.0.0.0}
-      - Telemetry__PrometheusPort=${PROMETHEUS_PORT:-9000}
-      - Telemetry__OtlpEndpoint=${OTLP_ENDPOINT:-}
-      - Telemetry__ServiceName=${OTEL_SERVICE_NAME:-hs-sql-agent}
+      # Fail before startup if an old short-name .env is supplied.
+      McpKeySettings__HmacSecretKey: ${McpKeySettings__HmacSecretKey:?Initialize the new secret-only env file; see deploy/README.md}
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "http://127.0.0.1:8080/api/Auth/first-run"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+      start_period: 20s
     restart: unless-stopped

@@ -507,3 +507,7 @@ dist
 
 # Isolated local demo state and credentials
 /.demo/
+
+# Local distributed configuration and secret mounts
+/appsettings.distributed.json
+/secrets/
