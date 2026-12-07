@@ -1274,6 +1274,8 @@ jobs:
         working-directory: frontend
       - run: pnpm test
         working-directory: frontend
+      - name: Verify Custom Tool GitOps CLI
+        run: node --test scripts/test-custom-tool-gitops.mjs
       - name: Verify static frontend output
         run: pnpm generate
         working-directory: frontend

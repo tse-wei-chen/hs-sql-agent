@@ -41,6 +41,8 @@ public static class AdminOpenApiProof
             ("POST", "/api/CustomSqlTool/{id}/publish"),
             ("GET", "/api/CustomSqlTool/{id}/export"),
             ("GET", "/api/CustomSqlTool/templates"),
+            ("POST", "/api/CustomSqlTool/{id}/gitops/plan"),
+            ("POST", "/api/CustomSqlTool/{id}/gitops/apply"),
             ("POST", "/api/CustomSqlTool/import"),
             ("POST", "/api/runtime/mcp-keys"),
             ("POST", "/api/runtime/security/sql-explain"),
@@ -55,6 +57,8 @@ public static class AdminOpenApiProof
             ("POST", "/api/runtime/mcp-keys"),
             ("POST", "/api/CustomSqlTool"),
             ("POST", "/api/CustomSqlTool/import"),
+            ("POST", "/api/CustomSqlTool/{id}/gitops/plan"),
+            ("POST", "/api/CustomSqlTool/{id}/gitops/apply"),
         ];
         foreach (var key in typed)
         {
@@ -83,7 +87,7 @@ public static class AdminOpenApiProof
             "Custom SQL tool ManagementApiKey protection is missing");
         Require(Requires(operations[("POST", "/api/CustomSqlTool")], "AdminBearer"),
             "Custom SQL tool AdminBearer protection is missing");
-        foreach (var key in new[] { ("POST", "/api/CustomSqlTool/import"), ("GET", "/api/CustomSqlTool/{id}/export"), ("GET", "/api/CustomSqlTool/templates") })
+        foreach (var key in new[] { ("POST", "/api/CustomSqlTool/import"), ("GET", "/api/CustomSqlTool/{id}/export"), ("GET", "/api/CustomSqlTool/templates"), ("POST", "/api/CustomSqlTool/{id}/gitops/plan"), ("POST", "/api/CustomSqlTool/{id}/gitops/apply") })
         {
             Require(Requires(operations[key], "ManagementApiKey") && Requires(operations[key], "AdminBearer"),
                 $"Portable custom tool authorization metadata is missing: {key}");

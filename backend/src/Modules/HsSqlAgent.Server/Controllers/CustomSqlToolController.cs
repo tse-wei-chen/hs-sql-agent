@@ -1,7 +1,9 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Admin.Service.Data;
 using Admin.Service.Data.Entites;
 using Admin.Service.Interfaces;
 using Admin.Service.Models;
@@ -112,6 +114,113 @@ public class CustomSqlToolController(
         await auditService.WriteLogAsync("tool.custom.imported", created.Id.ToString(), "success",
             $"Name: {created.Name}; DB: {created.DbManagementId}");
         return CreatedAtAction(nameof(GetTool), new { id = created.Id }, created);
+    }
+
+    [HttpPost("{id:int}/gitops/plan")]
+    [RequestSizeLimit(2 * 1024 * 1024)]
+    [ProducesResponseType(typeof(CustomToolGitOpsPlan), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [HasPermission("/runtime/custom-tools", "view")]
+    public Task<IActionResult> PlanGitOps(
+        int id, [FromBody] CustomToolGitOpsRequest request,
+        [FromServices] IAdminContext context,
+        [FromServices] ISecurityPolicyRuntimeState policy,
+        [FromServices] IDbManagementService databases,
+        CancellationToken cancellationToken)
+        => ReconcileDraftAsync(id, request, context, policy, databases, false, cancellationToken);
+
+    [HttpPost("{id:int}/gitops/apply")]
+    [RequestSizeLimit(2 * 1024 * 1024)]
+    [ProducesResponseType(typeof(CustomToolGitOpsPlan), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [HasPermission("/runtime/custom-tools", "edit")]
+    public Task<IActionResult> ApplyGitOps(
+        int id, [FromBody] CustomToolGitOpsRequest request,
+        [FromServices] IAdminContext context,
+        [FromServices] ISecurityPolicyRuntimeState policy,
+        [FromServices] IDbManagementService databases,
+        CancellationToken cancellationToken)
+        => ReconcileDraftAsync(id, request, context, policy, databases, true, cancellationToken);
+
+    private async Task<IActionResult> ReconcileDraftAsync(
+        int id, CustomToolGitOpsRequest request, IAdminContext context,
+        ISecurityPolicyRuntimeState policy, IDbManagementService databases,
+        bool apply, CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (request.DbManagementId <= 0 || request.Definition == null ||
+            (apply && (request.PlanToken == null || request.PlanToken.Length != 64)))
+            return BadRequest(new { error = "An explicit destination, definition and (for apply) reviewed plan token are required." });
+
+        var current = await context.CustomSqlTools.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        if (current == null) return NotFound();
+        if (current.DbManagementId != request.DbManagementId ||
+            !string.Equals(current.Name, request.Definition.Name, StringComparison.Ordinal))
+            return Conflict(new { error = "The existing tool name or database binding does not match the manifest." });
+
+        PortableCustomToolDefinition before;
+        PortableCustomToolDefinition desired;
+        CustomSqlTool draft;
+        try
+        {
+            before = PortableCustomToolDefinition.FromTool(current);
+            desired = PortableCustomToolDefinition.FromTool(request.Definition.ToDraft(request.DbManagementId));
+            draft = desired.ToDraft(request.DbManagementId);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JsonException or ArgumentException)
+        {
+            return BadRequest(new { error = "The current or desired definition is not portable format version 1." });
+        }
+
+        var validationError = await ValidateDefinitionAsync(draft, policy.GetCurrent(), databases,
+            compileEvidenceObserver, cancellationToken);
+        if (validationError != null) return BadRequest(validationError);
+
+        var beforeJson = JsonSerializer.Serialize(before);
+        var desiredJson = JsonSerializer.Serialize(desired);
+        // Include raw persisted fields as well as the desired definition. The
+        // token is an optimistic concurrency fingerprint, not a credential.
+        var token = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            current.Id, current.DbManagementId, current.Name, current.Description, current.Type,
+            current.SqlTemplate, current.ParametersJson, current.Status, current.PublishedRevisionId,
+            current.PublishedIdentity, current.CreatedAt, current.LastModifiedAt, Desired = desiredJson
+        })));
+        var plan = new CustomToolGitOpsPlan(id, request.DbManagementId,
+            beforeJson == desiredJson ? "NoChange" : "UpdateDraft", token, before, desired,
+            current.Status, current.PublishedRevisionId);
+        if (!apply) return Ok(plan);
+        if (!string.Equals(token, request.PlanToken, StringComparison.Ordinal))
+            return Conflict(new { error = "The reviewed plan is stale or the desired definition changed. Plan again." });
+        if (plan.Action == "NoChange") return Ok(plan);
+
+        // A single conditional relational UPDATE closes the read/write gap;
+        // no tracked entity update, revision pointer, grant or lifecycle write.
+        var updated = await context.CustomSqlTools.Where(x =>
+                x.Id == current.Id && x.DbManagementId == current.DbManagementId &&
+                x.Name == current.Name && x.Description == current.Description &&
+                x.Type == current.Type && x.SqlTemplate == current.SqlTemplate &&
+                x.ParametersJson == current.ParametersJson && x.Status == current.Status &&
+                x.PublishedRevisionId == current.PublishedRevisionId &&
+                x.PublishedIdentity == current.PublishedIdentity &&
+                x.CreatedAt == current.CreatedAt && x.LastModifiedAt == current.LastModifiedAt)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(x => x.Description, draft.Description)
+                .SetProperty(x => x.Type, draft.Type)
+                .SetProperty(x => x.SqlTemplate, draft.SqlTemplate)
+                .SetProperty(x => x.ParametersJson, draft.ParametersJson)
+                .SetProperty(x => x.LastModifiedAt, (DateTime?)DateTime.UtcNow), cancellationToken);
+        if (updated != 1)
+            return Conflict(new { error = "The draft changed concurrently. Plan again." });
+
+        await auditService.WriteLogAsync("tool.custom.gitops-applied", id.ToString(), "success",
+            $"Name: {current.Name}; DB: {current.DbManagementId}", cancellationToken);
+        return Ok(plan);
     }
 
     [HttpPost]
