@@ -31,11 +31,21 @@ mkdir -m 755 mounted-secrets/..fixture
 ln -s ..fixture mounted-secrets/..data
 # Match Kubernetes atomic-writer layout: key names are symlinks to a
 # timestamped directory. The runtime only receives mounted secret files.
-while IFS='=' read -r key value; do
-  [[ "$key" != '#'* && -n "$key" ]] || continue
+# Split at the first '=' only. Bash read with IFS='=' drops a single
+# trailing delimiter, corrupting the padding of a 32-byte Base64 key.
+while IFS= read -r line || [[ -n "$line" ]]; do
+  [[ "$line" != '#'* && "$line" == *=* ]] || continue
+  key="${line%%=*}"
+  value="${line#*=}"
+  [[ "$value" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "Malformed fixture key: $key" >&2; exit 1; }
   printf '%s' "$value" > "mounted-secrets/..fixture/$key"
   chmod 440 "mounted-secrets/..fixture/$key"
   ln -s "..data/$key" "mounted-secrets/$key"
+  # Verify the projected file against the original unmodified env entry.
+  if ! cmp -s <(printf '%s' "${line#*=}") "mounted-secrets/$key"; then
+    echo "Projected fixture changed bytes: $key" >&2
+    exit 1
+  fi
 done < .env
 # Use the container's numeric identity, regardless of runner user/group.
 docker run --rm --user 0 --entrypoint sh -v "$work:/work" "$image" \
@@ -63,8 +73,10 @@ docker run --rm "${restricted[@]}" --entrypoint sh "$image" -ec '
 
 # All credentials are disposable, locally generated fixtures. Mask them
 # before emitting diagnostics from a failing container; never dump env.
-while IFS='=' read -r key value; do
-  [[ "$key" != '#'* && -n "$key" && -n "$value" ]] || continue
+while IFS= read -r line || [[ -n "$line" ]]; do
+  [[ "$line" != '#'* && "$line" == *=* ]] || continue
+  value="${line#*=}"
+  [[ -n "$value" ]] || continue
   if [[ "${GITHUB_ACTIONS:-}" == true ]]; then printf '::add-mask::%s\n' "$value"; fi
 done < .env
 
