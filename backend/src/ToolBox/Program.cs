@@ -27,6 +27,12 @@ if (args.Length > 0 && args[0] == "config")
 var builder = CreateHostBuilder(args);
 builder.AddHsSqlAgentStandardHost();
 
+// The standalone process owns its lifetime. Embedded hosts do not inherit
+// these endpoints or shutdown settings from the Hosting package.
+builder.Services.AddSingleton<DeploymentReadiness>();
+builder.Services.AddHostedService<DeploymentReadiness>(services => services.GetRequiredService<DeploymentReadiness>());
+builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(45));
+
 builder.WebHost.UseUrls(builder.Configuration["urls"]
     ?? builder.Configuration["ASPNETCORE_URLS"]
     ?? "http://localhost:8080");
@@ -38,6 +44,16 @@ builder.Logging.AddConsole(consoleLogOptions =>
 
 var app = builder.Build();
 app.UseHsSqlAgentStandardHost();
+app.MapGet("/health/live", (HttpContext context) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    return Results.StatusCode(StatusCodes.Status200OK);
+}).AllowAnonymous();
+app.MapGet("/health/ready", (HttpContext context, DeploymentReadiness readiness) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    return Results.StatusCode(readiness.IsReady ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable);
+}).AllowAnonymous();
 await app.RunAsync();
 return 0;
 

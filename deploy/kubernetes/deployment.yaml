@@ -1,0 +1,101 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hs-sql-agent
+spec:
+  # SQLite + stateful MCP sessions: do not scale this reference deployment.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hs-sql-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: hs-sql-agent
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        fsGroup: 1654
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: hs-sql-agent
+          # Replace with a compatible, immutable published image tag/digest.
+          image: ghcr.io/tse-wei-chen/hs-sql-agent:REPLACE_WITH_COMPATIBLE_TAG
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: localhost
+            periodSeconds: 5
+            failureThreshold: 60
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: localhost
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: localhost
+            periodSeconds: 5
+            failureThreshold: 1
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: configuration
+              mountPath: /app/appsettings.json
+              subPath: appsettings.json
+              readOnly: true
+            - name: credentials
+              mountPath: /run/secrets
+              readOnly: true
+            - name: data
+              mountPath: /app/data
+            - name: temporary
+              mountPath: /tmp
+      volumes:
+        - name: configuration
+          configMap:
+            name: hs-sql-agent-config
+        - name: credentials
+          secret:
+            secretName: hs-sql-agent-secrets
+            defaultMode: 0440
+        - name: data
+          persistentVolumeClaim:
+            claimName: hs-sql-agent-data
+        - name: temporary
+          emptyDir:
+            sizeLimit: 256Mi

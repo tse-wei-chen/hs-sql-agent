@@ -17,8 +17,9 @@ services:
       - ./.demo/sample:/app/demo:ro
     env_file:
       - ./.demo/.env
+    stop_grace_period: 60s
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "http://127.0.0.1:8080/api/Auth/first-run"]
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "http://127.0.0.1:8080/health/ready"]
       interval: 5s
       timeout: 4s
       retries: 24

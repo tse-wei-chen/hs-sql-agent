@@ -28,6 +28,7 @@ jobs:
         # Pin the reviewed release by full commit SHA (not a mutable tag).
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          trivy-config: .github/trivy.yaml
           scan-type: fs
           scan-ref: .
           scanners: vuln,misconfig,secret
@@ -56,3 +57,8 @@ jobs:
           path: trivy-results.sarif
           if-no-files-found: error
           retention-days: 14
+
+      # Keep the historical repository-wide reporting baseline, but make the
+      # new Kubernetes registry boundary a blocking, independently tested gate.
+      - name: Enforce Kubernetes image trust policy
+        run: bash scripts/test-kubernetes-image-policy.sh
