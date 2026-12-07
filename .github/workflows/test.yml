@@ -1223,6 +1223,9 @@ jobs:
       - name: Verify deployed configuration provider precedence
         shell: bash
         run: bash scripts/test-configuration-precedence.sh hs-sql-agent:ci
+      - name: Smoke test standalone and distributed Compose deployment templates
+        shell: bash
+        run: bash scripts/test-deployment-templates.sh hs-sql-agent:ci
 
 
   admin-api-openapi:

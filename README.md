@@ -106,13 +106,16 @@ not just the immediately preceding commit; passing develop CI never publishes a 
 
 ## Quick Start
 
-For a **fresh standalone Docker installation**, run from the repository root (Bash and OpenSSL required):
+For a **fresh standalone Docker installation** of this unreleased develop source (Bash, OpenSSL and Docker Compose required), run from the repository root:
 
 ```bash
-bash scripts/init-env.sh && docker compose up -d
+bash scripts/init-env.sh
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
-The initializer creates a private `.env` with five independently generated random keys. It preserves the rest of `.env.example`, never prints the keys, and refuses to replace an existing `.env` or initialize over the default persisted Admin Store. Back up the keys securely and reuse them across restarts. Do not run initialization to recover an existing deployment; restore the original secrets instead. For an already configured installation, use `docker compose up -d` directly. Avoid exported shell variables overriding the generated Compose settings.
+Ordinary settings live in the generated `appsettings.json`; the private `.env` contains only five independent secrets. For a compatible released image, set `HSSQLAGENT_IMAGE` to its explicit versioned tag and run `docker compose up -d` without the build overlay. Older published images do not support this named configuration contract.
+
+Back up keys and reuse them across restarts. Initialization refuses to overwrite existing configuration or create secrets over the default persisted Admin Store. **Existing legacy deployments must not rerun initialization or replace their configuration blindly.** See [deployment and migration instructions](deploy/README.md) for legacy Compose compatibility, distributed installation, and secret handling.
 
 Open the Admin UI at <http://localhost:8080>. Follow **Get started** on the dashboard to register a database, configure the MCP endpoint, issue a scoped key and connect your first client. A registered database or authenticated MCP request is not proof of successful SQL execution; test the connection and run a read-only query. For network-exposed or multi-node deployments, configure appropriate access controls, TLS, and protected shared secrets before exposing the service.
 
