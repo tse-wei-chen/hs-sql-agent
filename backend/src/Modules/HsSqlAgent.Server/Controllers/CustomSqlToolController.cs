@@ -41,6 +41,12 @@ public class CustomSqlToolController(
         return tool == null ? NotFound() : Ok(tool);
     }
 
+    [HttpGet("templates")]
+    [ProducesResponseType(typeof(IReadOnlyList<CustomToolTemplateDefinition>), StatusCodes.Status200OK)]
+    [HasPermission("/runtime/custom-tools", "view")]
+    public IActionResult GetTemplates()
+        => Ok(CustomToolTemplateDefinition.GetCatalog());
+
     [HttpGet("{id:int}/export")]
     [ProducesResponseType(typeof(PortableCustomToolDefinition), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
