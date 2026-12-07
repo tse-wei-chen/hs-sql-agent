@@ -142,3 +142,14 @@ export const importCustomSqlTool = async (
   const response = await xiorInstanceToken.post("/CustomSqlTool/import", { dbManagementId, definition });
   return response.data;
 };
+
+export interface CustomToolTemplateDefinition {
+  title: string;
+  requiredSchema: string;
+  definition: PortableCustomToolDefinition;
+}
+
+export const listCustomToolTemplates = async (): Promise<CustomToolTemplateDefinition[]> => {
+  const response = await xiorInstanceToken.get("/CustomSqlTool/templates");
+  return response.data;
+};

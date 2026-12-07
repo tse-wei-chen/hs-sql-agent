@@ -40,6 +40,7 @@ public static class AdminOpenApiProof
             ("POST", "/api/CustomSqlTool"),
             ("POST", "/api/CustomSqlTool/{id}/publish"),
             ("GET", "/api/CustomSqlTool/{id}/export"),
+            ("GET", "/api/CustomSqlTool/templates"),
             ("POST", "/api/CustomSqlTool/import"),
             ("POST", "/api/runtime/mcp-keys"),
             ("POST", "/api/runtime/security/sql-explain"),
@@ -82,14 +83,15 @@ public static class AdminOpenApiProof
             "Custom SQL tool ManagementApiKey protection is missing");
         Require(Requires(operations[("POST", "/api/CustomSqlTool")], "AdminBearer"),
             "Custom SQL tool AdminBearer protection is missing");
-        foreach (var key in new[] { ("POST", "/api/CustomSqlTool/import"), ("GET", "/api/CustomSqlTool/{id}/export") })
+        foreach (var key in new[] { ("POST", "/api/CustomSqlTool/import"), ("GET", "/api/CustomSqlTool/{id}/export"), ("GET", "/api/CustomSqlTool/templates") })
         {
             Require(Requires(operations[key], "ManagementApiKey") && Requires(operations[key], "AdminBearer"),
                 $"Portable custom tool authorization metadata is missing: {key}");
         }
-        Require(RequireObject(operations[("GET", "/api/CustomSqlTool/{id}/export")], "responses")
-                .EnumerateObject().Any(response => response.Name == "200" && response.Value.TryGetProperty("content", out _)),
-            "Portable custom tool export response schema is missing");
+        foreach (var path in new[] { "/api/CustomSqlTool/{id}/export", "/api/CustomSqlTool/templates" })
+            Require(RequireObject(operations[("GET", path)], "responses")
+                    .EnumerateObject().Any(response => response.Name == "200" && response.Value.TryGetProperty("content", out _)),
+                $"Portable custom tool response schema is missing: {path}");
         Require(Requires(operations[("POST", "/api/runtime/management-api-keys")], "AdminBearer"),
             "Management key issuing endpoint requires bearer authorization");
         Require(!Requires(operations[("POST", "/api/runtime/management-api-keys")], "ManagementApiKey"),

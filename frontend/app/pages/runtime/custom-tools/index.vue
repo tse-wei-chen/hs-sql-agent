@@ -48,6 +48,8 @@ import {
   getCustomSqlToolImpact,
   exportCustomSqlTool,
   importCustomSqlTool,
+  listCustomToolTemplates,
+  type CustomToolTemplateDefinition,
   type CustomSqlTool,
   type CustomSqlToolRevision,
   type TestExecuteResult,
@@ -347,6 +349,32 @@ const importing = ref(false);
 const importText = ref("");
 const importDbId = ref<number | null>(null);
 let importReadGeneration = 0;
+const templates = ref<CustomToolTemplateDefinition[]>([]);
+const loadingTemplates = ref(false);
+const templateLoadFailed = ref(false);
+const selectedTemplateName = ref("");
+const selectedTemplate = computed(() => templates.value.find(
+  template => template.definition.name === selectedTemplateName.value,
+));
+const loadTemplates = async () => {
+  if (loadingTemplates.value || templates.value.length) return;
+  loadingTemplates.value = true;
+  templateLoadFailed.value = false;
+  try {
+    templates.value = await listCustomToolTemplates();
+  } catch {
+    templateLoadFailed.value = true;
+  } finally {
+    loadingTemplates.value = false;
+  }
+};
+const useTemplate = () => {
+  const template = selectedTemplate.value;
+  if (!template || importing.value) return;
+  if (importText.value.trim() && !confirm("Replace the current import text with this template?")) return;
+  importReadGeneration++;
+  importText.value = JSON.stringify(template.definition, null, 2);
+};
 const importDefinition = computed<Record<string, unknown> | null>(() => {
   if (!importText.value || new TextEncoder().encode(importText.value).length > 2 * 1024 * 1024 - 128) return null;
   try {
@@ -361,7 +389,9 @@ const openImport = () => {
   importReadGeneration++;
   importText.value = "";
   importDbId.value = null;
+  selectedTemplateName.value = "";
   importOpen.value = true;
+  void loadTemplates();
 };
 const chooseImportFile = async (event: Event) => {
   const input = event.target as HTMLInputElement;
@@ -661,7 +691,7 @@ onMounted(async () => {
       <CardHeader class="border-b">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <CardTitle>Registered Custom Tools</CardTitle>
-          <Button v-if="$can('/runtime/custom-tools.create')" variant="outline" @click="openImport">Import definition</Button>
+          <Button v-if="$can('/runtime/custom-tools.create')" variant="outline" @click="openImport">Import or use template</Button>
         </div>
       </CardHeader>
       <CardContent class="pt-6">
@@ -824,10 +854,31 @@ onMounted(async () => {
     <Dialog v-model:open="importOpen">
       <DialogContent class="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Import portable definition</DialogTitle>
+          <DialogTitle>Import or use a template</DialogTitle>
           <DialogDescription>Choose a destination database. Import creates a new draft only; it never overwrites, publishes, executes SQL or changes key grants. SQL and descriptions may contain sensitive content.</DialogDescription>
         </DialogHeader>
         <FieldGroup>
+          <Field>
+            <FieldLabel for="tool-template">Starter template (optional)</FieldLabel>
+            <p v-if="loadingTemplates" class="text-sm text-muted-foreground">Loading templates...</p>
+            <div v-else-if="templateLoadFailed" class="flex flex-wrap items-center gap-2">
+              <p class="text-sm text-muted-foreground">Templates unavailable. You can still import a definition.</p>
+              <Button variant="outline" size="sm" :disabled="importing" @click="loadTemplates">Retry</Button>
+            </div>
+            <Select v-else :modelValue="selectedTemplateName" :disabled="importing" @update:modelValue="(v: unknown) => selectedTemplateName = String(v ?? '')">
+              <SelectTrigger id="tool-template"><SelectValue placeholder="Choose a starter template" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="template in templates" :key="template.definition.name" :value="template.definition.name">{{ template.title }} · {{ template.definition.type }}</SelectItem>
+              </SelectContent>
+            </Select>
+            <div v-if="selectedTemplate" class="space-y-2 rounded-md border p-3 text-sm">
+              <p>{{ selectedTemplate.definition.description }}</p>
+              <p class="text-muted-foreground">Assumed schema: {{ selectedTemplate.requiredSchema }}</p>
+              <pre class="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 text-xs">{{ selectedTemplate.definition.sqlTemplate }}</pre>
+              <p class="text-xs text-muted-foreground">Adapt the table and column names in the JSON below. These assumptions are not verified against your live database. Test the saved draft before publishing.</p>
+              <Button variant="outline" size="sm" :disabled="importing" @click="useTemplate">Use this template</Button>
+            </div>
+          </Field>
           <Field>
             <FieldLabel for="import-file">JSON file</FieldLabel>
             <input id="import-file" type="file" accept=".json,application/json" class="w-full rounded-md border p-2 text-sm" :disabled="importing" @change="chooseImportFile" />
