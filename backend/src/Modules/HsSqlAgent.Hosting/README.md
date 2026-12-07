@@ -33,6 +33,16 @@ await app.RunAsync();
 
 The standard host owns HsSqlAgent's built-in runtime, Admin Store, built-in identity, MCP endpoint, Admin API/UI, telemetry, exception handling, and DML approval provider selection. URL binding and logging remain normal host-owned ASP.NET Core concerns.
 
+### Configuration binding (develop)
+
+Standard and embedded hosting consume the host's existing ASP.NET Core configuration, without adding providers or replacing their order. ToolBox uses the default configuration pipeline: base JSON, environment-specific JSON, development user secrets, environment variables, then command-line arguments (highest precedence). Configure ordinary settings in JSON and inject secrets through the host's protected providers. Existing environment variables remain accepted.
+
+Selected HsSqlAgent-owned sections use typed binding and reject unknown properties or invalid types rather than silently using defaults. Diagnostics identify the owning section (or exact legacy scalar key) without exposing conversion exception values. An embedded host's unselected identity and telemetry options are not validated. Restart after changing runtime configuration; this is not a live configuration reload contract.
+
+`RateLimiter:PermitLimit` and `RateLimiter:WindowSeconds` are the canonical names; the existing `RateLimiting` keys remain fallback aliases. Existing Redis connection fallback order is unchanged. Explicit `DmlApprovalStore` settings are now bound to the existing runtime store options; the default remains Memory. This does not automatically enable distributed approvals or change Redis consistency guarantees.
+
+The standalone URL setting uses the standard `urls` key first, with the existing `ASPNETCORE_URLS` configuration key retained as a fallback. No public NuGet options types or Bootstrap identifiers change in this step.
+
 ### Required secret protection configuration
 
 Before calling `AddHsSqlAgentStandardHost()`, configure three **independent** randomly generated 32-byte Base64 secrets through the `SecretProtection` configuration section. Missing or invalid keys fail startup. Generate each key separately with `openssl rand -base64 32`, keep them stable across restarts, and use the same configuration on every node:

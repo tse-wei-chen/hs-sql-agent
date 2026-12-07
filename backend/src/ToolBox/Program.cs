@@ -6,13 +6,14 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     ContentRootPath = AppContext.BaseDirectory
 });
 
-builder.Configuration
-    .AddJsonFile("appsettings.json", optional: true, reloadOnChange: true)
-    .AddEnvironmentVariables();
-
+// CreateBuilder already loads appsettings.json, environment-specific JSON,
+// development user secrets, environment variables and command-line arguments.
+// Do not append duplicate providers after command-line configuration.
 builder.AddHsSqlAgentStandardHost();
 
-builder.WebHost.UseUrls(builder.Configuration["ASPNETCORE_URLS"] ?? "http://localhost:8080");
+builder.WebHost.UseUrls(builder.Configuration["urls"]
+    ?? builder.Configuration["ASPNETCORE_URLS"] // legacy appsettings alias
+    ?? "http://localhost:8080");
 
 builder.Logging.AddConsole(consoleLogOptions =>
 {
