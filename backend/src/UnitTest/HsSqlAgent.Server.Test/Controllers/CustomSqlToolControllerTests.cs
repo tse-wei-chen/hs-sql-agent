@@ -86,7 +86,7 @@ public class CustomSqlToolControllerTests
         Assert.Equal(CustomSqlToolStatuses.Draft, created.Status);
         Assert.Null(created.PublishedRevisionId);
         Assert.Null(created.PublishedIdentity);
-        Assert.Equal("44", created.Id.ToString());
+        Assert.Equal(44, created.Id);
         _toolServiceMock.Verify(s => s.CreateToolAsync(It.IsAny<CustomSqlTool>()), Times.Once);
         _toolServiceMock.Verify(s => s.UpdateToolAsync(It.IsAny<CustomSqlTool>()), Times.Never);
         _toolServiceMock.Verify(s => s.PublishAsync(It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);

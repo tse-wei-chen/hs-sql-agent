@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Admin.Service.Data.Entites;
 using Common.Models;
 using HsSqlAgent.Server.Services;
@@ -39,7 +40,7 @@ public sealed class PortableCustomToolDefinition
     internal CustomSqlTool ToDraft(int dbManagementId)
     {
         if (Format != "hs-sql-agent.custom-tool" || SchemaVersion != 1 ||
-            string.IsNullOrWhiteSpace(Name) || Name.Length > 100 || McpBuiltInTools.Names.Contains(Name) ||
+            string.IsNullOrWhiteSpace(Name) || !Regex.IsMatch(Name, @"\A[A-Za-z][A-Za-z0-9_-]{0,99}\z") || McpBuiltInTools.Names.Contains(Name) ||
             Description == null || Description.Length > 500 ||
             Type is not ("Query" or "DML") ||
             string.IsNullOrWhiteSpace(SqlTemplate) || SqlTemplate.Length > 128 * 1024 ||

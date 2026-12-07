@@ -346,6 +346,7 @@ const importOpen = ref(false);
 const importing = ref(false);
 const importText = ref("");
 const importDbId = ref<number | null>(null);
+let importReadGeneration = 0;
 const importDefinition = computed<Record<string, unknown> | null>(() => {
   if (!importText.value || new TextEncoder().encode(importText.value).length > 2 * 1024 * 1024 - 128) return null;
   try {
@@ -357,6 +358,7 @@ const importDefinition = computed<Record<string, unknown> | null>(() => {
   }
 });
 const openImport = () => {
+  importReadGeneration++;
   importText.value = "";
   importDbId.value = null;
   importOpen.value = true;
@@ -366,13 +368,15 @@ const chooseImportFile = async (event: Event) => {
   const file = input.files?.[0];
   if (!file) return;
   input.value = "";
+  const generation = ++importReadGeneration;
   importText.value = "";
   if (file.size > 2 * 1024 * 1024 - 128) {
     toast.error("The portable definition exceeds the import size limit.");
     return;
   }
   try {
-    importText.value = await file.text();
+    const text = await file.text();
+    if (generation === importReadGeneration && importOpen.value && !importing.value) importText.value = text;
   } catch {
     toast.error("Could not read the selected file.");
   }
@@ -382,6 +386,7 @@ const confirmImport = async () => {
   const dbId = importDbId.value;
   if (!definition || !dbId || importing.value || !$can("/runtime/custom-tools.create")) return;
   importing.value = true;
+  importReadGeneration++;
   try {
     const draft = await importCustomSqlTool(dbId, definition);
     importOpen.value = false;
@@ -825,7 +830,7 @@ onMounted(async () => {
         <FieldGroup>
           <Field>
             <FieldLabel for="import-file">JSON file</FieldLabel>
-            <Input id="import-file" type="file" accept=".json,application/json" :disabled="importing" @change="chooseImportFile" />
+            <input id="import-file" type="file" accept=".json,application/json" class="w-full rounded-md border p-2 text-sm" :disabled="importing" @change="chooseImportFile" />
           </Field>
           <Field>
             <FieldLabel for="import-json">Definition JSON</FieldLabel>
