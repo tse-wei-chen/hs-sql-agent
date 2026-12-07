@@ -41,16 +41,45 @@ done < .env
 docker run --rm --user 0 --entrypoint sh -v "$work:/work" "$image" \
   -c 'chown 1654:1654 /work/data && chgrp 1654 /work/mounted-secrets/..fixture/*'
 
-container="$(docker run -d --user 1654:1654 --read-only --cap-drop ALL \
-  --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,size=256m \
-  --mount "type=bind,source=$work/appsettings.json,target=/app/appsettings.json,readonly" \
-  --mount "type=bind,source=$work/mounted-secrets,target=/run/secrets,readonly" \
-  --mount "type=bind,source=$work/data,target=/app/data" \
-  -p 127.0.0.1::8080 "$image")"
+# Verify the exact runtime identity and mounts before trying to initialize
+# the database. Keep all restrictions identical for preflight and startup.
+restricted=(--user 1654:1654 --read-only --cap-drop ALL
+  --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=256m
+  --mount "type=bind,source=$work/appsettings.json,target=/app/appsettings.json,readonly"
+  --mount "type=bind,source=$work/mounted-secrets,target=/run/secrets,readonly"
+  --mount "type=bind,source=$work/data,target=/app/data")
+
+docker run --rm "${restricted[@]}" --entrypoint sh "$image" -ec '
+  test "$(id -u)" = 1654
+  test -r /app/appsettings.json || { echo "Configuration mount unreadable"; exit 1; }
+  for key in McpKeySettings__HmacSecretKey JwtSettings__SecretKey SecretProtection__DatabasePasswords__Keys__db-1 SecretProtection__DmlPayloads__Keys__dml-1 SecretProtection__DmlFingerprintKey; do
+    test -L "/run/secrets/$key" && test -s "/run/secrets/$key" && test -r "/run/secrets/$key" || { echo "Projected secret unreadable: $key"; exit 1; }
+  done
+  touch /tmp/write-probe && rm /tmp/write-probe
+  touch /app/data/write-probe && rm /app/data/write-probe
+  exec dotnet ToolBox.dll config validate
+'
+[[ ! -e data/hsqlagent.db && ! -e data/data-protection-keys ]]
+
+# All credentials are disposable, locally generated fixtures. Mask them
+# before emitting diagnostics from a failing container; never dump env.
+while IFS='=' read -r key value; do
+  [[ "$key" != '#'* && -n "$key" && -n "$value" ]] || continue
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then printf '::add-mask::%s\n' "$value"; fi
+done < .env
+
+show_failure() {
+  docker inspect --format 'Restricted container state: exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$container" >&2
+  # Only this isolated test container is logged; fixture keys are masked.
+  docker logs --tail 80 "$container" >&2
+}
+
+container="$(docker run -d "${restricted[@]}" -p 127.0.0.1::8080 "$image")"
 address="$(docker port "$container" 8080/tcp)"
 for attempt in {1..60}; do
   if [[ "$(docker inspect --format '{{.State.Running}}' "$container")" != true ]]; then
     echo "Restricted deployment exited before readiness." >&2
+    show_failure
     exit 1
   fi
   if [[ "$(curl --silent --max-time 3 -H 'Host: localhost' --output /dev/null --write-out '%{http_code}' "http://$address/health/ready" || true)" == 200 ]]; then
@@ -64,4 +93,5 @@ for attempt in {1..60}; do
   sleep 2
 done
 echo "Restricted deployment never became ready." >&2
+show_failure
 exit 1
