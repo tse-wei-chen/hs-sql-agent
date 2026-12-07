@@ -5,15 +5,48 @@ const [mode, origin, prefix] = process.argv.slice(2);
 assert.ok(["builtin", "host"].includes(mode));
 assert.equal(new URL(origin).hostname, "127.0.0.1");
 const browser = await chromium.launch({ headless: true });
+let page;
+let stage = "browser startup";
+const escaped = [];
+const pageErrors = [];
+const browserErrors = [];
+const failedRequests = [];
+// The fixture uses generated credentials; never log request/response bodies,
+// headers, URL queries, browser storage values or form input values.
+const safePath = value => {
+  const url = new URL(value);
+  return url.origin === origin ? url.pathname : url.origin + url.pathname;
+};
+const safeError = value => String(value)
+  .replace(/https?:\/\/[^\s"'<>]+/g, value => {
+    try { return safePath(value); } catch { return "[url]"; }
+  })
+  .replace(/(?:Bearer\s+)?[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[token]")
+  .replace(/Smoke![0-9A-F]+/g, "[fixture password]")
+  .slice(0, 500);
 try {
   // Only the loopback fixture uses a generated self-signed TLS certificate.
   const context = await browser.newContext({ ignoreHTTPSErrors: mode === "builtin",
     viewport: { width: 1440, height: 1000 } });
-  const page = await context.newPage();
+  page = await context.newPage();
   page.setDefaultTimeout(20000);
-  const escaped = [];
-  const pageErrors = [];
-  page.on("pageerror", error => pageErrors.push(error.message));
+  page.on("pageerror", error => {
+    const message = safeError(error.message);
+    pageErrors.push(message);
+    console.error("Browser page error: " + message);
+  });
+  page.on("console", message => {
+    if (message.type() === "error" || message.type() === "warning")
+      browserErrors.push(safeError(message.text()));
+  });
+  page.on("requestfailed", request => {
+    failedRequests.push(request.method() + " " + safePath(request.url()) + " " +
+      (request.failure()?.errorText ?? "failed"));
+  });
+  page.on("response", response => {
+    if (response.status() >= 400)
+      failedRequests.push(response.status() + " " + response.request().method() + " " + safePath(response.url()));
+  });
   page.on("request", request => {
     const url = new URL(request.url());
     if (url.origin === origin && /^\/(api|_nuxt)(\/|$)/i.test(url.pathname))
@@ -41,14 +74,17 @@ try {
   if (mode === "builtin") {
     const password = process.env.HSSQLAGENT_SMOKE_PASSWORD;
     assert.ok(password, "fixture password required");
+    stage = "anonymous built-in deep link and login rendering";
     await page.goto(at(databases));
     await page.waitForURL(at("/login"));
     await visible(page.getByRole("heading", { name: "HS Admin Panel" }));
-    await page.locator("#email").fill("mounted-ui@example.test");
-    await page.locator("#password").fill(password);
+    stage = "built-in form login";
+    await page.locator("input#email").fill("mounted-ui@example.test");
+    await page.locator("input#password").fill(password);
     await page.getByRole("button", { name: "Login", exact: true }).click();
     await page.waitForURL(at("/home"));
     await visible(nav.getByRole("link", { name: "Databases", exact: true }));
+    stage = "built-in database navigation and reload";
     const response = dbResponse();
     await nav.getByRole("link", { name: "Databases", exact: true }).click();
     await checkDatabasePage(response);
@@ -60,10 +96,12 @@ try {
     await page.reload();
     await checkDatabasePage(reload);
   } else {
+    stage = "anonymous host deep link";
     await page.goto(at(databases));
     await page.waitForURL(at("/403"));
     await visible(page.getByRole("heading", { name: "403" }));
     assert.equal((await context.request.post(origin + "/test-only/sign-in/reader")).status(), 204);
+    stage = "host reader navigation and permissions";
     const reader = dbResponse();
     await page.goto(at("/"));
     await checkDatabasePage(reader);
@@ -75,13 +113,14 @@ try {
     await visible(page.getByRole("heading", { name: "403" }));
 
     assert.equal((await context.request.post(origin + "/test-only/sign-in/writer")).status(), 204);
+    stage = "host writer database creation and reload";
     const writer = dbResponse();
     await page.goto(at(databases));
     await checkDatabasePage(writer);
     await page.locator("#name").fill("Browser mounted database");
     await page.getByRole("combobox").click();
     await page.getByRole("option", { name: "SQLite", exact: true }).click();
-    await page.locator("#database").fill("browser-target.db");
+    await page.locator("input#database").fill("browser-target.db");
     const mutation = dbResponse("POST");
     await page.getByRole("button", { name: "Create Connection", exact: true }).click();
     const saved = await mutation;
@@ -101,6 +140,18 @@ try {
   assert.deepEqual(escaped, [], "browser requested root API or Nuxt assets");
   assert.deepEqual(pageErrors, [], "uncaught browser errors");
   console.log("Mounted Chromium browser smoke passed: " + mode);
+} catch (error) {
+  console.error("Mounted Chromium failure (" + mode + "): " + stage);
+  if (page) {
+    console.error("Current path: " + safePath(page.url()));
+    console.error("Visible page text: " + safeError(await page.locator("body").innerText({ timeout: 2000 }).catch(() => "")));
+    console.error("Document base marker: " + await page.locator('meta[name="hs-sql-agent-base"]').getAttribute("content", { timeout: 2000 }).catch(() => "[missing]"));
+  }
+  console.error("Root requests:", escaped);
+  console.error("Failed requests:", failedRequests.slice(-30));
+  console.error("Browser console:", browserErrors.slice(-20));
+  console.error("Uncaught page errors:", pageErrors.slice(-20));
+  throw error;
 } finally {
   await browser.close();
 }
