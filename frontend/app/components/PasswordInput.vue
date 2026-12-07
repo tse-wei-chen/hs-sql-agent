@@ -9,6 +9,10 @@ import {
   InputGroupInput,
 } from "@/components/ui/input-group";
 
+// Attributes such as id, name and validation listeners belong only to the
+// actual input, not both the input and its wrapping group.
+defineOptions({ inheritAttrs: false });
+
 interface Props {
   modelValue?: string | number;
   value?: string | number;

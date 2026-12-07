@@ -9,7 +9,14 @@ export default defineNuxtConfig({
       link: [{ rel: "icon", href: "/favicon.svg" }],
     },
   },
-  experimental: { appManifest: false, payloadExtraction: false },
+  experimental: {
+    appManifest: false,
+    payloadExtraction: false,
+    // The packed SPA is relocated to a host-selected path after generation.
+    // Nuxt's entry import map embeds an absolute build-time /_nuxt URL;
+    // normal module-relative imports keep lazy chunks portable.
+    entryImportMap: false,
+  },
 
   compatibilityDate: "2025-07-15",
   devtools: { enabled: true },

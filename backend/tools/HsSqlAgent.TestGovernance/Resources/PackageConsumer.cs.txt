@@ -381,6 +381,8 @@ try
     }) { BaseAddress = new Uri(address) };
     const string prefix = "/gateway/apps/sql-agent";
     var shell = await client.GetStringAsync(prefix + "/login");
+    if (Regex.IsMatch(shell, """<script\b[^>]*\btype=["']importmap["']""", RegexOptions.IgnoreCase))
+        throw new InvalidOperationException("Mounted Nuxt shell contains a build-time import map; the packed SPA must use relocatable module imports.");
     if (!shell.Contains("content=\"/gateway/apps/sql-agent/\"", StringComparison.Ordinal))
         throw new InvalidOperationException("Mounted generated shell lacks its base marker.");
     if (await client.GetStringAsync(prefix + "/runtime/custom-tools") != shell ||
@@ -432,8 +434,9 @@ try
     using var before = await client.GetAsync(prefix + "/api/runtime/client-config");
     if (before.StatusCode != HttpStatusCode.Unauthorized)
         throw new InvalidOperationException("Mounted built-in identity failed to protect the Admin API.");
+    var browserPassword = "Smoke!" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
     using var signup = await client.PostAsJsonAsync(prefix + "/api/auth/sign-up",
-        new { email = "mounted-ui@example.test", password = "Smoke!" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24)) });
+        new { email = "mounted-ui@example.test", password = browserPassword });
     signup.EnsureSuccessStatusCode();
     using var auth = JsonDocument.Parse(await signup.Content.ReadAsStringAsync());
     var token = auth.RootElement.GetProperty("accessToken").GetString();
@@ -495,6 +498,7 @@ try
     if (forbidden.StatusCode != HttpStatusCode.Forbidden)
         throw new InvalidOperationException("Unmapped external identity inherited administrative permissions.");
     Console.WriteLine("Packed mounted OIDC: HTTPS cookies, PKCE redemption, signed token validation, local login, replay rejection and least privilege passed.");
+    await RunMountedBrowserAsync("builtin", address, prefix, browserPassword);
 }
 finally
 {
@@ -631,6 +635,7 @@ try
             throw new InvalidOperationException("Mounted callback exposed a root or missing-PathBase alias.");
     }
     Console.WriteLine("Packed host-cookie UI and signed mounted webhook: canonical grants, CSRF, MCP and callback isolation passed.");
+    await RunMountedBrowserAsync("host", address, "/gateway/embedded");
 }
 finally
 {
@@ -642,6 +647,38 @@ _ = customStore.TryPromoteAsync(Array.Empty<DmlApprovalChallenge>(),
     new DmlApprovalChallenge("plan", null, 0, "policy", "context",
         DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), "aggregate"));
 Console.WriteLine("Packed modular HsSqlAgent.Server host and v3 custom approval store smoke passed.");
+
+static async Task RunMountedBrowserAsync(string mode, string address, string prefix, string? password = null)
+{
+    var script = Environment.GetEnvironmentVariable("HSSQLAGENT_BROWSER_SMOKE");
+    if (string.IsNullOrWhiteSpace(script))
+    {
+        Console.WriteLine("Optional local browser smoke not configured; CI sets HSSQLAGENT_BROWSER_SMOKE.");
+        return;
+    }
+
+    var info = new System.Diagnostics.ProcessStartInfo("node")
+    {
+        UseShellExecute = false
+    };
+    foreach (var value in new[] { script, mode, address, prefix })
+        info.ArgumentList.Add(value);
+    if (password is not null) info.Environment["HSSQLAGENT_SMOKE_PASSWORD"] = password;
+    using var process = System.Diagnostics.Process.Start(info)
+        ?? throw new InvalidOperationException("Could not start mounted browser smoke.");
+    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+    try
+    {
+        await process.WaitForExitAsync(timeout.Token);
+    }
+    catch (OperationCanceledException)
+    {
+        if (!process.HasExited) process.Kill(entireProcessTree: true);
+        throw new TimeoutException("Mounted browser smoke exceeded its time budget.");
+    }
+    if (process.ExitCode != 0)
+        throw new InvalidOperationException($"Mounted browser smoke ({mode}) failed with exit code {process.ExitCode}.");
+}
 
 static void ConfigureEmbeddedSmoke(WebApplicationBuilder builder, string databaseFile, string publicEndpoint)
 {
