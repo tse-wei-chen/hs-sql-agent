@@ -381,6 +381,8 @@ try
     }) { BaseAddress = new Uri(address) };
     const string prefix = "/gateway/apps/sql-agent";
     var shell = await client.GetStringAsync(prefix + "/login");
+    if (Regex.IsMatch(shell, """<script\b[^>]*\btype=["']importmap["']""", RegexOptions.IgnoreCase))
+        throw new InvalidOperationException("Mounted Nuxt shell contains a build-time import map; the packed SPA must use relocatable module imports.");
     if (!shell.Contains("content=\"/gateway/apps/sql-agent/\"", StringComparison.Ordinal))
         throw new InvalidOperationException("Mounted generated shell lacks its base marker.");
     if (await client.GetStringAsync(prefix + "/runtime/custom-tools") != shell ||

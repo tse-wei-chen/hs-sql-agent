@@ -66,6 +66,10 @@ try {
     assert.equal(response.status(), 200, "database API response");
     await page.waitForURL(at(databases));
     await visible(page.getByText("Registered Database Connections", { exact: true }));
+    assert.equal(await page.locator('meta[name="hs-sql-agent-base"]').getAttribute("content"), prefix + "/",
+      "hydrated database page must retain the public mount marker");
+    if (mode === "host")
+      assert.equal(await page.locator('meta[name="hs-sql-agent-auth"]').getAttribute("content"), "host");
     assert.equal(await nav.getByRole("link", { name: "Databases", exact: true }).getAttribute("href"),
       prefix + databases);
     return response;
@@ -78,6 +82,8 @@ try {
     await page.goto(at(databases));
     await page.waitForURL(at("/login"));
     await visible(page.getByRole("heading", { name: "HS Admin Panel" }));
+    assert.equal(await page.locator('meta[name="hs-sql-agent-base"]').getAttribute("content"), prefix + "/",
+      "hydrated login must retain the public mount marker");
     stage = "built-in form login";
     await page.locator("input#email").fill("mounted-ui@example.test");
     await page.locator("input#password").fill(password);
