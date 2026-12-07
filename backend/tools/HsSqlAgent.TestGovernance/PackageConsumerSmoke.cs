@@ -49,6 +49,11 @@ public static class PackageConsumerSmoke
             CommandProcess.Run("dotnet", ["restore", directory, "--configfile", configPath, "--no-cache"], echo: true);
             CommandProcess.Run("dotnet", ["build", directory, "--configuration", "Release", "--no-restore"], echo: true);
             CommandProcess.Run("dotnet", ["run", "--project", directory, "--configuration", "Release", "--no-build"], echo: true);
+            // Compile the exact checked-in sample against the already restored packed
+            // consumer, not a project reference or a duplicated documentation snippet.
+            var sample = Path.Combine(root, "backend", "samples", "EmbeddedHost");
+            File.Copy(Path.Combine(sample, "Program.cs"), Path.Combine(directory, "Program.cs"), overwrite: true);
+            CommandProcess.Run("dotnet", ["build", directory, "--configuration", "Release", "--no-restore"], echo: true);
             PackageCompatibility.VerifyApi(root, packageSource, version);
         }
         finally { temporary.Delete(recursive: true); }
