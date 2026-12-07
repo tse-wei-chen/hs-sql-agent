@@ -21,3 +21,5 @@ miscellaneous/
 !**/appsettings.Sample.json
 /data/
 /secrets/
+
+**/.migration/

@@ -69,6 +69,31 @@ Set JWT, HMAC and protection keys only in the secret file; optional secrets use 
 
 The previous Compose mappings are preserved in `docker-compose.legacy.yml` and `docker-compose.distributed.legacy.yml`; legacy examples are in `deploy/legacy/`. These are temporary migration references, not recommended for fresh installs. Keep the original checkout and image tag available for rollback; pin the existing compatible image explicitly for distributed legacy deployment. Standalone legacy Compose retains its original source-build behavior. Do not combine legacy and new services in one Compose project.
 
-Before migrating, stop the old deployment, drain outstanding DML approvals where applicable, back up the Admin Store and all original secrets, and inventory the effective settings. Move ordinary settings into the matching JSON template and copy the **original** secrets into canonical configuration paths (e.g. HMAC_KEY → McpKeySettings__HmacSecretKey). Preserve all previous key IDs, passwords, HMAC hashes and BootstrapId values; don't recreate the database. For distributed installations preserve the original database name/user/password and data volume; the fresh defaults are not a migration recipe. In particular, the postgres image does not change its existing user or password just because its environment changes. Remove stale indexed and inline connection overrides. Do not switch approval-store implementations while any approval is outstanding. Do not expose the service until its settings and connection checks have been verified. An automated conversion and comprehensive upgrade gate are planned separately; do not assume this manual checklist is a complete migration tool.
+Before migrating, stop the old deployment, drain outstanding DML approvals where applicable, back up the Admin Store and all original secrets, and inventory the effective settings. Move ordinary settings into the matching JSON template and copy the **original** secrets into canonical configuration paths (e.g. HMAC_KEY → McpKeySettings__HmacSecretKey). Preserve all previous key IDs, passwords, HMAC hashes and BootstrapId values; don't recreate the database. For distributed installations preserve the original database name/user/password and data volume; the fresh defaults are not a migration recipe. In particular, the postgres image does not change its existing user or password just because its environment changes. Remove stale indexed and inline connection overrides. Do not switch approval-store implementations while any approval is outstanding. Do not expose the service until its settings and connection checks have been verified. The migration utility below stages the shipped legacy mapping; custom deployments and actual release/schema upgrades still require review.
 
 See [Hosting configuration](../backend/src/Modules/HsSqlAgent.Hosting/README.md) for named resources, references and key-per-file precedence.
+
+### Stage the shipped legacy Compose configuration
+
+Requires Node.js 22 and Docker Compose. From the new checkout, specify the original deployment directory, original env file and a compatible image (use the exact built image for unreleased develop):
+
+```bash
+node scripts/migrate-deployment.mjs standalone /path/to/old-deployment /path/to/old-deployment/.env hs-sql-agent:local
+```
+
+Use `distributed` and the original env-file path for distributed mode. Docker Compose resolves the archived legacy mappings with the supplied env file and current shell environment; run with the same interpolation overrides as the old deployment, and compare privately with the actual deployed settings. The tool refuses Compose warnings rather than guessing at missing settings. It does not inspect arbitrary custom Compose files, live container overrides, extra key-ring entries, external secret providers or database contents.
+
+The utility creates a new private `.migration/` directory with a named appsettings file, mounted secret files, and a separate Compose JSON reference. It does not change the original files, rotate keys, start containers, or write the database. Complete legacy connection strings (including password and TLS options) are retained as secret files; identical Redis strings are deduplicated. Original PostgreSQL database, user, password and bind mount are retained separately. Noncanonical Bootstrap IDs or noncanonical CSV grants retain their legacy indexed representation rather than being renamed. DML approval storage is not automatically switched to Redis. Review bootstrap behavior before starting: existing bootstrap declarations may reactivate a managed key, as before. A legacy declaration with an omitted grant continues to preserve the stored grant.
+
+After backing up the old store and keys, stopping old workers, draining approvals and reconciling uncertain outcomes, review the staged configuration and run:
+
+```bash
+cd /path/to/old-deployment
+docker compose -f .migration/compose.json run --rm --no-deps hs-sql-agent config validate
+docker compose -f .migration/compose.json up -d --wait
+docker compose -f .migration/compose.json exec hs-sql-agent dotnet ToolBox.dll config doctor
+```
+
+The new reference deliberately binds the application to loopback and does not publish PostgreSQL/Redis ports. Review proxy/host routing, custom listener settings (not automatically supported), external networks, metrics routing, and any externally used ports before cutover. The new Redis reference uses a persistent directory; it cannot transfer an old container's in-memory state. Drain work and verify all applicable state before replacing Redis. The original data directory must already exist. Do not run the old and new application concurrently or delete the data directory. The migration output is private (directory mode 700, files 600); do not commit or export it. Invalid or missing original protection keys are rejected before publishing any output. A second invocation refuses to overwrite it. If a new attempt is required, move the old staged output securely first.
+
+CI tests the old and new configuration shapes against the same compatible image and a persisted Admin Store; this is a configuration cutover test, not evidence that arbitrary historical images or schema versions can be upgraded directly. Follow the release-specific database migration/approval drain contract separately.

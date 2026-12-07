@@ -511,3 +511,6 @@ dist
 # Local distributed configuration and secret mounts
 /appsettings.distributed.json
 /secrets/
+
+# Private staged migration output
+**/.migration/
