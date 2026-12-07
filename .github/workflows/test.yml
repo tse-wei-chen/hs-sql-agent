@@ -1226,6 +1226,9 @@ jobs:
       - name: Smoke test standalone and distributed Compose deployment templates
         shell: bash
         run: bash scripts/test-deployment-templates.sh hs-sql-agent:ci
+      - name: Verify Kubernetes manifest rendering and restricted runtime
+        shell: bash
+        run: bash scripts/test-restricted-deployment.sh hs-sql-agent:ci
 
 
   admin-api-openapi:

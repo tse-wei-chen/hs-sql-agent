@@ -30,7 +30,7 @@ builder.AddHsSqlAgentStandardHost();
 // The standalone process owns its lifetime. Embedded hosts do not inherit
 // these endpoints or shutdown settings from the Hosting package.
 builder.Services.AddSingleton<DeploymentReadiness>();
-builder.Services.AddHostedService(services => services.GetRequiredService<DeploymentReadiness>());
+builder.Services.AddHostedService<DeploymentReadiness>(services => services.GetRequiredService<DeploymentReadiness>());
 builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(45));
 
 builder.WebHost.UseUrls(builder.Configuration["urls"]
