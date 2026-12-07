@@ -43,6 +43,51 @@ Selected HsSqlAgent-owned sections use typed binding and reject unknown properti
 
 The standalone URL setting uses the standard `urls` key first, with the existing `ASPNETCORE_URLS` configuration key retained as a fallback. No public NuGet options types or Bootstrap identifiers change in this step.
 
+### Named bootstrap resources (develop)
+
+Prefer named objects for new deployments. The object name is the existing persisted `BootstrapId`; do not repeat it or rename it when migrating a live resource.
+
+```json
+{
+  "Bootstrap": {
+    "Enabled": true,
+    "Databases": {
+      "sales": {
+        "Name": "Sales",
+        "Provider": "Postgres",
+        "Host": "postgres",
+        "Port": "5432",
+        "Database": "sales",
+        "Username": "readonly",
+        "McpKeys": {
+          "sales-reader": {
+            "Name": "Analytics",
+            "AllowedTools": ["get_schemas", "get_tables", "get_columns", "execute_query_sql"]
+          }
+        }
+      },
+      "inventory": {
+        "Provider": "Sqlite",
+        "Database": "/app/data/inventory.db"
+      }
+    }
+  }
+}
+```
+
+Supply credentials through protected configuration, using stable paths rather than positional indices:
+
+```dotenv
+Bootstrap__Databases__sales__Password=
+Bootstrap__Databases__sales__McpKeys__sales-reader__Key=
+```
+
+The empty values above are placeholders, not usable credentials. New keys require an explicit secret; existing keys retain the stored hash when no new secret is provided. Omitted or empty tool selection preserves existing grants on an existing key and defaults to the four read-only tools on a new key. DML is opt-in. Specify the four read-only tools explicitly to restrict a historical wildcard key. Named tool selections are arrays of individual tool names; the legacy indexed format continues to accept CSV.
+
+Resource names start with a lowercase ASCII letter, then lowercase letters/digits separated optionally by single hyphens or underscores, up to 100 characters. MCP key names must be globally unique across all bootstrap databases (not just within each database). Keep existing identifiers exactly, including case; existing identifiers outside this naming convention must stay on the legacy indexed format until an explicit identity migration is supported. Do not move a key between databases as part of format migration. Mixed named/indexed resources and stale indexed overrides fail instead of being silently merged. An optional explicit `BootstrapId` must equal the resource name. The public modular Server List options remain unchanged.
+
+Convert all database and key paths together, remove old indexed environment overrides, keep the same Admin Store and protection/HMAC keys, and restart. Removing an entry does not delete existing resources. The new named shape is a configuration adapter, not a reconciliation or deletion engine.
+
 ### Required secret protection configuration
 
 Before calling `AddHsSqlAgentStandardHost()`, configure three **independent** randomly generated 32-byte Base64 secrets through the `SecretProtection` configuration section. Missing or invalid keys fail startup. Generate each key separately with `openssl rand -base64 32`, keep them stable across restarts, and use the same configuration on every node:

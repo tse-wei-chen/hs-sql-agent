@@ -24,7 +24,10 @@ cat > "$work/appsettings.json" <<'JSON'
   "JwtSettings": {"AccessTokenExpirationMinutes":"invalid-base"},
   "Operability": {"HealthProbeEnabled":false},
   "Telemetry": {"PrometheusEnabled":false},
-  "Bootstrap": {"Enabled":false},
+  "Bootstrap": {"Enabled":true,"Databases":{
+    "sales":{"Name":"Sales","Provider":"Sqlite","Database":"/tmp/sales.db","McpKeys":{"sales-reader":{"AllowedTools":["get_tables","execute_query_sql"]}}},
+    "inventory":{"Name":"Inventory","Provider":"Sqlite","Database":"/tmp/inventory.db","McpKeys":{"inventory-reader":{}}}
+  }},
   "Logging": {"LogLevel":{"Default":"Warning"}}
 }
 JSON
@@ -47,6 +50,8 @@ chmod 644 "$work/appsettings.json" "$work/appsettings.Production.json"
   printf 'SecretProtection__DmlFingerprintKey=%s\n' "$(openssl rand -base64 32)"
   printf 'McpKeySettings__HmacSecretKey=%s\n' "$(openssl rand -hex 32)"
   printf 'JwtSettings__SecretKey=%s\n' "$(openssl rand -hex 32)"
+  printf 'Bootstrap__Databases__sales__McpKeys__sales-reader__Key=%s\n' "$(openssl rand -hex 32)"
+  printf 'Bootstrap__Databases__inventory__McpKeys__inventory-reader__Key=%s\n' "$(openssl rand -hex 32)"
 } > "$work/secrets.env"
 
 container="$(docker run -d --env-file "$work/secrets.env" \
@@ -64,6 +69,39 @@ for ((attempt=0; attempt<60; attempt++)); do
   if curl --fail --silent --max-time 2 "http://$address/api/Auth/first-run" > "$work/response" &&
       [[ "$(cat "$work/response")" == true ]]; then
     echo "Docker configuration precedence verified."
+    docker stop --time 15 "$container" >/dev/null
+    docker cp "$container:/tmp/config-smoke.db" "$work/admin.db"
+    # A graceful SQLite shutdown normally checkpoints the WAL. If present,
+    # copy it as well so inspection sees the complete committed state.
+    docker cp "$container:/tmp/config-smoke.db-wal" "$work/admin.db-wal" 2>/dev/null || true
+    python3 - "$work/admin.db" "$work/secrets.env" <<'PY'
+import base64
+import hashlib
+import hmac
+import sqlite3
+import sys
+
+with open(sys.argv[2], encoding="utf-8") as file:
+    secrets = dict(line.rstrip("\n").split("=", 1) for line in file)
+with sqlite3.connect(sys.argv[1]) as db:
+    rows = db.execute("""
+        SELECT d.BootstrapId, k.BootstrapId, k.KeyHash, k.AllowedTools
+        FROM McpAccessKeys k JOIN DbManagement d ON d.Id = k.DbManagementId
+        ORDER BY d.BootstrapId
+    """).fetchall()
+assert len(rows) == 2, "Expected two independently provisioned named keys"
+expected = {
+    "inventory": ("inventory-reader", "get_schemas,get_tables,get_columns,execute_query_sql"),
+    "sales": ("sales-reader", "get_tables,execute_query_sql"),
+}
+for database, key, stored_hash, tools in rows:
+    expected_key, expected_tools = expected[database]
+    assert key == expected_key and tools == expected_tools, "Resource or grant mismatch"
+    raw = secrets[f"Bootstrap__Databases__{database}__McpKeys__{key}__Key"]
+    digest = hmac.new(secrets["McpKeySettings__HmacSecretKey"].encode(), raw.encode(), hashlib.sha256).digest()
+    assert hmac.compare_digest(stored_hash, base64.b64encode(digest).decode()), "Named secret binding mismatch"
+print("Named Docker bootstrap secret binding and read-only grants verified.")
+PY
     exit 0
   fi
   sleep 1

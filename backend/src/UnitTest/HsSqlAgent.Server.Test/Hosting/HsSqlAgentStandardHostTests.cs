@@ -1,4 +1,6 @@
+using Admin.Service.Data;
 using HsSqlAgent.Approvals;
+using HsSqlAgent.Server.Models;
 using HsSqlAgent.Approvals.Webhook;
 using HsSqlAgent.Hosting;
 using HsSqlAgent.Server.Extensions;
@@ -264,6 +266,149 @@ public sealed class HsSqlAgentStandardHostTests
         var auth = services.GetRequiredService<HsSqlAgent.Server.Models.HsSqlAgentBuiltInAuthOptions>();
         Assert.Equal(27, auth.Jwt.AccessTokenExpirationMinutes);
         Assert.Equal(new[] { "openid", "custom-profile" }, auth.EnterpriseIdentity.Scopes);
+    }
+
+    [Fact]
+    public void NamedBootstrap_BindsSecretsByResourceNameAndDefaults()
+    {
+        var builder = CreateBuilder();
+        using var json = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(
+            """
+            {"Bootstrap":{"Enabled":true,"Databases":{
+              "sales":{"Provider":"Postgres","McpKeys":{"sales-reader":{"AllowedTools":["get_tables","execute_query_sql"]}}},
+              "inventory":{"Provider":"Sqlite","McpKeys":{"inventory-reader":{}}}
+            }}}
+            """));
+        builder.Configuration.AddJsonStream(json);
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Bootstrap:Databases:sales:Password"] = "fixture-db-password",
+            ["Bootstrap:Databases:sales:McpKeys:sales-reader:Key"] = "fixture-sales-key",
+            ["Bootstrap:Databases:inventory:McpKeys:inventory-reader:Key"] = "fixture-inventory-key"
+        });
+
+        builder.AddHsSqlAgentStandardHost();
+
+        using var services = builder.Services.BuildServiceProvider();
+        var resources = services.GetRequiredService<IOptions<BootstrapOptions>>().Value.Databases;
+        var sales = Assert.Single(resources, database => database.BootstrapId == "sales");
+        var inventory = Assert.Single(resources, database => database.BootstrapId == "inventory");
+        Assert.Equal("fixture-db-password", sales.Password);
+        Assert.Equal("sales-reader", Assert.Single(sales.McpKeys).BootstrapId);
+        Assert.Equal("fixture-sales-key", Assert.Single(sales.McpKeys).Key);
+        Assert.Equal("get_tables,execute_query_sql", Assert.Single(sales.McpKeys).AllowedTools);
+        Assert.Equal("fixture-inventory-key", Assert.Single(inventory.McpKeys).Key);
+        Assert.Null(Assert.Single(inventory.McpKeys).AllowedTools);
+    }
+
+    [Theory]
+    [InlineData("Bootstrap:Databases:0:Password", "Databases")]
+    [InlineData("Bootstrap:Databases:sales:McpKeys:0:Key", "McpKeys")]
+    [InlineData("Bootstrap:Databases:sales:BootstrapId", "BootstrapId")]
+    [InlineData("Bootstrap:Databases:sales:McpKeys:sales-reader:AllowedTools:bad", "AllowedTools")]
+    [InlineData("Bootstrap:Databases:sales:Typo", "Bootstrap")]
+    public void NamedBootstrap_RejectsAmbiguousOrInvalidConfiguration(string path, string expected)
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["Bootstrap:Databases:sales:Provider"] = "Postgres";
+        builder.Configuration["Bootstrap:Databases:sales:McpKeys:sales-reader:Key"] = "fixture-key";
+        builder.Configuration[path] = "invalid-sensitive-test-value";
+
+        var error = Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentStandardHost());
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("invalid-sensitive-test-value", error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NamedBootstrap_RejectsDuplicateGlobalMcpKeyId()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["Bootstrap:Databases:sales:Provider"] = "Postgres";
+        builder.Configuration["Bootstrap:Databases:inventory:Provider"] = "Sqlite";
+        builder.Configuration["Bootstrap:Databases:sales:McpKeys:reader:Key"] = "first-fixture-key";
+        builder.Configuration["Bootstrap:Databases:inventory:McpKeys:reader:Key"] = "second-fixture-key";
+
+        var error = Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentStandardHost());
+        Assert.Contains("duplicate global MCP key identifier", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LegacyBootstrap_RejectsNamedKeysInIndexedDatabase()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["Bootstrap:Databases:0:BootstrapId"] = "sales";
+        builder.Configuration["Bootstrap:Databases:0:Provider"] = "Postgres";
+        builder.Configuration["Bootstrap:Databases:0:McpKeys:sales-reader:Key"] = "fixture-key";
+
+        var error = Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentStandardHost());
+        Assert.Contains("McpKeys", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NamedBootstrap_UpgradeFromIndexedPreservesPersistedIdentityAndAuthorization()
+    {
+        var directory = Directory.CreateTempSubdirectory("hsa-bootstrap-");
+        try
+        {
+            var legacy = CreateBuilder();
+            var connection = "Data Source=" + Path.Combine(directory.FullName, "admin.db");
+            legacy.Configuration["AdminDatabase:ConnectionString"] = connection;
+            legacy.Configuration["Bootstrap:Enabled"] = "true";
+            legacy.Configuration["Bootstrap:Databases:0:BootstrapId"] = "sales";
+            legacy.Configuration["Bootstrap:Databases:0:Provider"] = "Sqlite";
+            legacy.Configuration["Bootstrap:Databases:0:Database"] = "sales.db";
+            legacy.Configuration["Bootstrap:Databases:0:McpKeys:0:BootstrapId"] = "sales-reader";
+            legacy.Configuration["Bootstrap:Databases:0:McpKeys:0:Key"] = "fixture-sales-key";
+            legacy.AddHsSqlAgentStandardHost();
+
+            int databaseId, keyId;
+            string keyHash;
+            using (var app = legacy.Build())
+            {
+                app.InitializeHsSqlAgent();
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<AdminContext>();
+                databaseId = db.DbManagement.Single().Id;
+                var key = db.McpAccessKeys.Single();
+                keyId = key.Id;
+                keyHash = key.KeyHash!;
+                Assert.Equal("get_schemas,get_tables,get_columns,execute_query_sql", key.AllowedTools);
+            }
+
+            var named = CreateBuilder();
+            named.Configuration["AdminDatabase:ConnectionString"] = connection;
+            named.Configuration["Bootstrap:Enabled"] = "true";
+            named.Configuration["Bootstrap:Databases:inventory:Provider"] = "Sqlite";
+            named.Configuration["Bootstrap:Databases:inventory:Database"] = "inventory.db";
+            named.Configuration["Bootstrap:Databases:sales:Provider"] = "Sqlite";
+            named.Configuration["Bootstrap:Databases:sales:Database"] = "sales.db";
+            named.Configuration["Bootstrap:Databases:sales:Name"] = "Renamed Sales";
+            // No raw key: the existing persisted hash and grant must survive.
+            named.Configuration["Bootstrap:Databases:sales:McpKeys:sales-reader:Name"] = "Renamed Reader";
+            named.AddHsSqlAgentStandardHost();
+            using (var app = named.Build())
+            {
+                app.InitializeHsSqlAgent();
+                app.InitializeHsSqlAgent();
+                using var scope = app.Services.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<AdminContext>();
+                Assert.Equal(2, db.DbManagement.Count());
+                var sales = db.DbManagement.Single(item => item.BootstrapId == "sales");
+                Assert.Equal(databaseId, sales.Id);
+                Assert.Equal("Renamed Sales", sales.Name);
+                var key = db.McpAccessKeys.Single();
+                Assert.Equal(keyId, key.Id);
+                Assert.Equal(databaseId, key.DbManagementId);
+                Assert.Equal(keyHash, key.KeyHash);
+                Assert.Equal("get_schemas,get_tables,get_columns,execute_query_sql", key.AllowedTools);
+                Assert.Equal("Renamed Reader", key.Name);
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            directory.Delete(recursive: true);
+        }
     }
 
     private static WebApplicationBuilder CreateBuilder()

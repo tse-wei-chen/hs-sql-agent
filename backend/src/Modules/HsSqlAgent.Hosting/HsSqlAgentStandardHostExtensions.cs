@@ -207,7 +207,7 @@ public static class HsSqlAgentStandardHostExtensions
     private static void ConfigureRuntime(HsSqlAgentRuntimeOptions options, IConfiguration configuration)
     {
         BindSection(configuration, "SecretProtection", options.SecretProtection);
-        BindSection(configuration, "Bootstrap", options.Bootstrap);
+        BootstrapConfiguration.Bind(configuration, options.Bootstrap);
         BindSection(configuration, "Operability", options.Operability);
         BindSection(configuration, "CacheConfig", options.Cache);
         BindSection(configuration, "RateLimiter", options.RateLimiter);
