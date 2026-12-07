@@ -23,6 +23,15 @@ esac
 [[ $# -le 1 ]] || fail "Too many arguments."
 [[ ! -e "$env_file" && ! -L "$env_file" ]] || fail "Existing $env_file: refusing to overwrite. Keep your current keys."
 [[ ! -e "$settings" && ! -L "$settings" ]] || fail "Existing $settings: refusing to overwrite."
+# Do not accidentally initialize another profile over a legacy or existing
+# installation; both regular profiles share the data root.
+if [[ "$profile" == distributed ]]; then
+  [[ ! -e .env && ! -L .env && ! -e appsettings.json && ! -L appsettings.json ]] ||
+    fail "Existing standalone or legacy configuration: migrate explicitly."
+elif [[ "$profile" == standalone ]]; then
+  [[ ! -e .env.distributed && ! -L .env.distributed && ! -e appsettings.distributed.json && ! -L appsettings.distributed.json ]] ||
+    fail "Existing distributed configuration: migrate explicitly."
+fi
 # Both normal profiles share the data root; an existing store must be migrated.
 # The isolated demo invokes this initializer from its own working directory.
 [[ ! -e data/hsqlagent.db && ! -L data/hsqlagent.db &&

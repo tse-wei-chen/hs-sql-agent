@@ -5,7 +5,12 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
-      - ./appsettings.json:/app/appsettings.json:ro
+      - type: bind
+        source: ./appsettings.json
+        target: /app/appsettings.json
+        read_only: true
+        bind:
+          create_host_path: false
       - ./data:/app/data
     env_file:
       - .env

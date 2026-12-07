@@ -86,4 +86,12 @@ mkdir -p "$work/postgres/data/postgres"
 if initialize postgres; then fail "Existing PostgreSQL store should be refused"; fi
 [[ ! -e "$work/postgres/.env" ]] || fail "New secrets created over PostgreSQL data"
 
+mkdir "$work/legacy"
+cp "$root/.env.distributed.example" "$work/legacy/.env.distributed.example"
+printf 'HMAC_KEY=existing-secret\n' > "$work/legacy/.env"
+if (cd "$work/legacy" && bash "$root/scripts/init-env.sh" --distributed) >/dev/null 2>&1; then
+  fail "Legacy deployment must not be reinitialized as distributed"
+fi
+[[ ! -e "$work/legacy/.env.distributed" && ! -e "$work/legacy/appsettings.distributed.json" ]] || fail "Created new credentials over legacy deployment"
+
 echo "Secure initialization contracts passed."

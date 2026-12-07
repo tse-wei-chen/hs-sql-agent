@@ -9,6 +9,12 @@ project="hsa-deploy-smoke-$$"
 active=()
 cleanup() {
   if ((${#active[@]})); then "${active[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true; fi
+  # PostgreSQL's bind-mounted directory is private and owned by its
+  # container UID. Remove only this test's isolated data using the CI image.
+  if [[ -d "$work/distributed/data" ]]; then
+    docker run --rm --user 0 --entrypoint sh -v "$work:/work" "$HSSQLAGENT_IMAGE" \
+      -c 'rm -rf /work/distributed/data /work/data' >/dev/null 2>&1 || true
+  fi
   rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -43,8 +49,10 @@ active=(docker compose --env-file .env.distributed -p "$project" -f docker-compo
 [[ ! -e data/hsqlagent.db ]]
 [[ "$("${active[@]}" exec -T postgres psql -U hsqlagent -d hsqlagent -tAc 'SELECT count(*) FROM "__AdminMigrationsHistory";')" =~ ^[1-9][0-9]*$ ]]
 [[ "$("${active[@]}" exec -T redis redis-cli ping)" == PONG ]]
-[[ -z "$("${active[@]}" port postgres 5432 2>/dev/null || true)" ]]
-[[ -z "$("${active[@]}" port redis 6379 2>/dev/null || true)" ]]
+for service in postgres redis; do
+  bindings="$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$("${active[@]}" ps -q "$service")")"
+  [[ "$bindings" == '{}' || "$bindings" == null ]]
+done
 "${active[@]}" restart hs-sql-agent
 for attempt in {1..45}; do
   if [[ "$(curl --fail --silent --max-time 2 http://127.0.0.1:8080/api/Auth/first-run || true)" == true ]]; then
