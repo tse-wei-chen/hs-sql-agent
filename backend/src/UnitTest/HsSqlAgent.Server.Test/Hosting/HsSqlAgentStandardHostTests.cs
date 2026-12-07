@@ -411,6 +411,117 @@ public sealed class HsSqlAgentStandardHostTests
         }
     }
 
+    [Fact]
+    public void NamedConnections_ShareRedisConfigurationWithoutChangingConsumerPolicies()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["Connections:redis-main:Provider"] = "Redis";
+        builder.Configuration["Connections:redis-main:ConnectionString"] = "redis.example.test:6379";
+        builder.Configuration["Connections:redis-main:Password"] = "fixture-redis-password";
+        foreach (var section in new[] { "CacheConfig", "RateLimiter", "SecurityPolicySync", "OutboundDeliverySync", "SqlConcurrency", "DmlApprovalStore" })
+            builder.Configuration[section + ":Connection"] = "redis-main";
+        builder.Configuration["RateLimiter:KeyPrefix"] = "test:limits:";
+        builder.Configuration["SqlConcurrency:LeaseSeconds"] = "45";
+
+        builder.AddHsSqlAgentStandardHost();
+
+        using var services = builder.Services.BuildServiceProvider();
+        var runtime = services.GetRequiredService<HsSqlAgentRuntimeOptions>();
+        Assert.Equal("Redis", runtime.Cache.Provider);
+        Assert.Equal("Redis", runtime.RateLimiter.Provider);
+        Assert.Equal("Redis", runtime.SecurityPolicySync.Provider);
+        Assert.Equal("Redis", runtime.OutboundDeliverySync.Provider);
+        Assert.Equal("Redis", runtime.SqlConcurrency.Provider);
+        Assert.Equal("Redis", runtime.DmlApprovalStore.Provider);
+        var resolved = runtime.Cache.ConnectionString;
+        Assert.Equal("fixture-redis-password", StackExchange.Redis.ConfigurationOptions.Parse(resolved).Password);
+        Assert.All(new[] { runtime.RateLimiter.ConnectionString, runtime.SecurityPolicySync.ConnectionString,
+            runtime.OutboundDeliverySync.ConnectionString, runtime.SqlConcurrency.ConnectionString,
+            runtime.DmlApprovalStore.ConnectionString }, value => Assert.Equal(resolved, value));
+        Assert.Equal("test:limits:", runtime.RateLimiter.KeyPrefix);
+        Assert.Equal("FailClosed", runtime.SqlConcurrency.FailureMode);
+        Assert.Equal(45, runtime.SqlConcurrency.LeaseSeconds);
+    }
+
+    [Fact]
+    public void NamedConnections_AdminPostgresSeparatesPasswordAndPreservesDriverOptions()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["AdminDatabase:Provider"] = null;
+        builder.Configuration["AdminDatabase:ConnectionString"] = null;
+        builder.Configuration["AdminDatabase:Connection"] = "admin";
+        builder.Configuration["Connections:admin:Provider"] = "Postgres";
+        builder.Configuration["Connections:admin:ConnectionString"] =
+            "Host=postgres;Database=agent;Username=agent;SSL Mode=Require";
+        builder.Configuration["Connections:admin:Password"] = "fixture;password=with-delimiters";
+
+        builder.AddHsSqlAgentStandardHost();
+
+        using var services = builder.Services.BuildServiceProvider();
+        var admin = services.GetRequiredService<HsSqlAgentAdminStoreOptions>();
+        var connection = new Npgsql.NpgsqlConnectionStringBuilder(admin.ConnectionString);
+        Assert.Equal("Postgres", admin.Provider);
+        Assert.Equal("postgres", connection.Host);
+        Assert.Equal("fixture;password=with-delimiters", connection.Password);
+        Assert.Equal(Npgsql.SslMode.Require, connection.SslMode);
+    }
+
+    [Theory]
+    [InlineData("CacheConfig:Connection", "missing", "missing named connection")]
+    [InlineData("CacheConfig:Provider", "Memory", "cannot combine")]
+    [InlineData("Connections:redis-main:Provider", "Sqlite", "compatible Provider")]
+    [InlineData("Connections:redis-main:ConnectionString", "redis:6379,password=embedded", "invalid ConnectionString")]
+    [InlineData("Connections:redis-main:Password", "sensitive,abortConnect=false", "invalid ConnectionString")]
+    public void NamedConnections_RejectInvalidOrAmbiguousReferencesWithoutExposingCredentials(
+        string key, string value, string expected)
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["CacheConfig:Connection"] = "redis-main";
+        builder.Configuration["Connections:redis-main:Provider"] = "Redis";
+        builder.Configuration["Connections:redis-main:ConnectionString"] = "redis:6379";
+        builder.Configuration["Connections:redis-main:Password"] = "fixture-password";
+        builder.Configuration[key] = value;
+
+        var error = Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentStandardHost());
+        Assert.Contains(expected, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("fixture-password", error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("password=embedded", error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("sensitive,abortConnect", error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NamedConnections_DoNotImplicitlyEnableOrSupplyOtherCapabilities()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["CacheConfig:Connection"] = "redis-main";
+        builder.Configuration["Connections:redis-main:Provider"] = "Redis";
+        builder.Configuration["Connections:redis-main:ConnectionString"] = "redis:6379";
+        // Unreferenced definitions are inert; only selected connections bind.
+        builder.Configuration["Connections:unused:Provider"] = "invalid";
+
+        builder.AddHsSqlAgentStandardHost();
+
+        using var services = builder.Services.BuildServiceProvider();
+        var runtime = services.GetRequiredService<HsSqlAgentRuntimeOptions>();
+        Assert.Equal("Memory", runtime.RateLimiter.Provider);
+        Assert.Equal(string.Empty, runtime.RateLimiter.ConnectionString);
+        Assert.Equal("Memory", runtime.DmlApprovalStore.Provider);
+        Assert.Equal("Memory", runtime.SqlConcurrency.Provider);
+    }
+
+    [Fact]
+    public void NamedConnections_DoNotBypassSqlConcurrencyFailClosedContract()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["Connections:redis-main:Provider"] = "Redis";
+        builder.Configuration["Connections:redis-main:ConnectionString"] = "redis:6379";
+        builder.Configuration["SqlConcurrency:Connection"] = "redis-main";
+        builder.Configuration["SqlConcurrency:FailureMode"] = "FailOpen";
+
+        var error = Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentStandardHost());
+        Assert.Contains("requires FailClosed", error.Message, StringComparison.Ordinal);
+    }
+
     private static WebApplicationBuilder CreateBuilder()
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions

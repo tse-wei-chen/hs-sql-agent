@@ -86,7 +86,8 @@ public static class HsSqlAgentStandardHostExtensions
 
         hs.AddHsSqlAgentAdminStore(options =>
         {
-            BindSection(configuration, "AdminDatabase", options);
+            if (NamedConnectionConfiguration.Bind(configuration, "AdminDatabase", options, admin: true))
+                return;
             options.ConnectionString = configuration["AdminDatabase:ConnectionString"]
                 ?? configuration["AppConnectionString"]
                 ?? throw new InvalidOperationException("Missing AdminDatabase:ConnectionString or AppConnectionString in configuration.");
@@ -209,12 +210,12 @@ public static class HsSqlAgentStandardHostExtensions
         BindSection(configuration, "SecretProtection", options.SecretProtection);
         BootstrapConfiguration.Bind(configuration, options.Bootstrap);
         BindSection(configuration, "Operability", options.Operability);
-        BindSection(configuration, "CacheConfig", options.Cache);
-        BindSection(configuration, "RateLimiter", options.RateLimiter);
-        BindSection(configuration, "SecurityPolicySync", options.SecurityPolicySync);
-        BindSection(configuration, "OutboundDeliverySync", options.OutboundDeliverySync);
-        BindSection(configuration, "SqlConcurrency", options.SqlConcurrency);
-        BindSection(configuration, "DmlApprovalStore", options.DmlApprovalStore);
+        NamedConnectionConfiguration.Bind(configuration, "CacheConfig", options.Cache);
+        var namedRateLimiter = NamedConnectionConfiguration.Bind(configuration, "RateLimiter", options.RateLimiter);
+        var namedPolicySync = NamedConnectionConfiguration.Bind(configuration, "SecurityPolicySync", options.SecurityPolicySync);
+        var namedDeliverySync = NamedConnectionConfiguration.Bind(configuration, "OutboundDeliverySync", options.OutboundDeliverySync);
+        var namedConcurrency = NamedConnectionConfiguration.Bind(configuration, "SqlConcurrency", options.SqlConcurrency);
+        NamedConnectionConfiguration.Bind(configuration, "DmlApprovalStore", options.DmlApprovalStore);
 
         // Preserve existing aliases and connection fallback order. A canonical
         // RateLimiter value takes precedence over its historical RateLimiting key.
@@ -225,20 +226,24 @@ public static class HsSqlAgentStandardHostExtensions
             options.RateLimiter.WindowSeconds = ReadSetting(configuration,
                 "RateLimiting:WindowSeconds", options.RateLimiter.WindowSeconds);
 
-        options.RateLimiter.ConnectionString = configuration["RateLimiter:ConnectionString"]
-            ?? options.Cache.ConnectionString;
-        options.SecurityPolicySync.ConnectionString = configuration["SecurityPolicySync:ConnectionString"]
-            ?? options.RateLimiter.ConnectionString;
-        options.OutboundDeliverySync.ConnectionString = configuration["OutboundDeliverySync:ConnectionString"]
-            ?? options.RateLimiter.ConnectionString;
-        options.SqlConcurrency.ConnectionString = configuration["SqlConcurrency:ConnectionString"]
-            ?? options.RateLimiter.ConnectionString;
+        // Legacy fallback only consumes legacy inline strings. A named
+        // connection is deliberately not inherited by an unrelated consumer.
+        var legacyCache = configuration["CacheConfig:ConnectionString"] ?? string.Empty;
+        var legacyLimiter = configuration["RateLimiter:ConnectionString"] ?? legacyCache;
+        if (!namedRateLimiter)
+            options.RateLimiter.ConnectionString = legacyLimiter;
+        if (!namedPolicySync)
+            options.SecurityPolicySync.ConnectionString = configuration["SecurityPolicySync:ConnectionString"] ?? legacyLimiter;
+        if (!namedDeliverySync)
+            options.OutboundDeliverySync.ConnectionString = configuration["OutboundDeliverySync:ConnectionString"] ?? legacyLimiter;
+        if (!namedConcurrency)
+            options.SqlConcurrency.ConnectionString = configuration["SqlConcurrency:ConnectionString"] ?? legacyLimiter;
     }
 
     // Use the framework's typed binder for owned sections only. Do not scan
     // unrelated host configuration or forward conversion exceptions: their
     // inner exceptions can include credentials supplied as malformed values.
-    private static void BindSection(IConfiguration configuration, string path, object options)
+    internal static void BindSection(IConfiguration configuration, string path, object options)
     {
         try
         {
