@@ -23,3 +23,6 @@ miscellaneous/
 /secrets/
 
 **/.migration/
+
+# Private reviewed GitOps plans (may contain operator-authored SQL)
+**/*.gitops-plan.json

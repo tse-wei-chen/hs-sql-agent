@@ -41,13 +41,30 @@ public class CustomToolGitOpsTests
         Assert.Equal(current.LastModifiedAt, (await fixture.ReadAsync()).LastModifiedAt);
     }
 
-    [Fact]
-    public async Task Apply_RejectsStalePlanAfterInteractiveDraftEdit()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Apply_RejectsStalePlanAfterInteractiveDraftEdit(bool duringValidation)
     {
         await using var fixture = await Fixture.CreateAsync();
         var plan = await fixture.PlanAsync("SELECT name FROM customers WHERE id = {{id}}");
-        await fixture.Context.CustomSqlTools.Where(x => x.Id == fixture.ToolId)
-            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Description, "Interactive edit"), TestContext.Current.CancellationToken);
+        if (duringValidation)
+        {
+            // The controller has already read the row when it asks for destination
+            // metadata. A concurrent writer at this point must lose neither edit.
+            fixture.Database.Setup(x => x.GetDbByIdAsync(1, false, It.IsAny<CancellationToken>()))
+                .Returns(async () =>
+                {
+                    await fixture.Context.CustomSqlTools.Where(x => x.Id == fixture.ToolId)
+                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.Description, "Interactive edit"), TestContext.Current.CancellationToken);
+                    return new DbManagementVM { Id = 1, SqlProvider = "Postgres" };
+                });
+        }
+        else
+        {
+            await fixture.Context.CustomSqlTools.Where(x => x.Id == fixture.ToolId)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Description, "Interactive edit"), TestContext.Current.CancellationToken);
+        }
         Assert.IsType<ConflictObjectResult>(await fixture.ApplyAsync(plan.Desired, plan.PlanToken));
         Assert.Equal("Interactive edit", (await fixture.ReadAsync()).Description);
         fixture.Audit.VerifyNoOtherCalls();
