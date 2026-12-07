@@ -56,8 +56,15 @@ grep -q '^FAIL AdminDatabase:' "$work/uninitialized.log"
 "${active[@]}" up -d --wait --wait-timeout 180 --no-build
 [[ "$(curl --fail --silent --max-time 5 http://127.0.0.1:8080/api/Auth/first-run)" == true ]]
 [[ -s data/hsqlagent.db ]]
+[[ "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/health/live)" == 200 ]]
+[[ "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/health/ready)" == 200 ]]
 "${active[@]}" exec -T hs-sql-agent dotnet ToolBox.dll config doctor > "$work/sqlite-doctor.log"
 grep -q '^PASS AdminDatabase:' "$work/sqlite-doctor.log"
+# SIGTERM must produce a normal host exit, not a timeout/SIGKILL.
+standalone_id="$("${active[@]}" ps -q hs-sql-agent)"
+"${active[@]}" stop hs-sql-agent
+[[ "$(docker inspect --format '{{.State.ExitCode}}' "$standalone_id")" == 0 ]]
+[[ -s data/hsqlagent.db ]]
 "${active[@]}" down --remove-orphans
 active=()
 # Separate fresh directories; never reuse real deployment data.
@@ -87,13 +94,36 @@ for service in postgres redis; do
   bindings="$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$("${active[@]}" ps -q "$service")")"
   [[ "$bindings" == '{}' || "$bindings" == null ]]
 done
+wait_for_status() {
+  local path="$1" expected="$2"
+  for attempt in {1..45}; do
+    if [[ "$(curl --silent --max-time 3 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:8080$path" || true)" == "$expected" ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "Expected HTTP $expected at $path." >&2
+  return 1
+}
+
+# A real dependency outage must remove readiness without restarting the host.
+app_id="$("${active[@]}" ps -q hs-sql-agent)"
+"${active[@]}" stop redis
+wait_for_status /health/ready 503
+wait_for_status /health/live 200
+[[ "$(docker inspect --format '{{.State.Running}}' "$app_id")" == true ]]
+"${active[@]}" start redis
+wait_for_status /health/ready 200
+# Independently prove Admin Store loss is also reflected in readiness.
+"${active[@]}" stop postgres
+wait_for_status /health/ready 503
+wait_for_status /health/live 200
+"${active[@]}" start postgres
+wait_for_status /health/ready 200
+[[ "$("${active[@]}" ps -q hs-sql-agent)" == "$app_id" ]]
+[[ "$(docker inspect --format '{{.RestartCount}}' "$app_id")" == 0 ]]
+
 "${active[@]}" restart hs-sql-agent
-for attempt in {1..45}; do
-  if [[ "$(curl --fail --silent --max-time 2 http://127.0.0.1:8080/api/Auth/first-run || true)" == true ]]; then
-    echo "Standalone and distributed Compose deployment contracts passed."
-    exit 0
-  fi
-  sleep 2
-done
-echo "Distributed service did not recover after restart." >&2
-exit 1
+wait_for_status /health/ready 200
+[[ "$(curl --fail --silent --max-time 5 http://127.0.0.1:8080/api/Auth/first-run)" == true ]]
+echo "Standalone and distributed Compose lifecycle contracts passed."

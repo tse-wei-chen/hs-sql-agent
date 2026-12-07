@@ -20,7 +20,7 @@ docker compose --env-file .env.distributed -f docker-compose.distributed.yml -f 
 
 For a compatible published image, set `HSSQLAGENT_IMAGE` and omit the build overlay. This creates `appsettings.distributed.json` and `.env.distributed` with six secrets: the five protection/signing keys and one PostgreSQL password shared by the database container and the named Admin Store connection. PostgreSQL and Redis have health checks, persistent storage, and no published host ports. All six distributed capabilities explicitly reference the single Redis primary. This is a single-host reference deployment, not a highly available cluster or quorum-fenced Redis. Redis is isolated on the project network, with no password by default; for external or shared networks configure authentication and TLS separately. Both normal profiles share the host port and data root: do not run them simultaneously. Do not use a fresh initialization to migrate an existing Admin Store.
 
-The application listener is loopback-only by default (8080); the demo uses 8081. For external access, configure the public URL, AllowedHosts, trusted reverse proxy/TLS and port mapping deliberately before exposing first-run signup. Use a least-privileged target database identity. Health checks use the existing anonymous first-run endpoint to confirm HTTP and Admin Store access; they are not full target-database, Redis or DML readiness proofs.
+The application listener is loopback-only by default (8080); the demo uses 8081. For external access, configure the public URL, AllowedHosts, trusted reverse proxy/TLS and port mapping deliberately before exposing first-run signup. Use a least-privileged target database identity. Health checks use the dedicated readiness endpoint, not first-run login state. See the lifecycle contract below.
 
 ## Demo
 
@@ -30,6 +30,19 @@ docker compose -f docker-compose.demo.yml up -d --build
 ```
 
 Isolated private `.demo/.env`, `.demo/appsettings.json`, read-only sample DB and independent Admin Store. No automatic MCP key is issued.
+
+## Production lifecycle
+
+| Endpoint | Contract |
+| --- | --- |
+| GET /health/live | 200 while the HTTP process can serve requests, independent of dependencies. |
+| GET /health/ready | 200 after a successful initialized Admin Store and selected Redis check; 503 before success, after failure/staleness, or while stopping. |
+
+Both are standalone ToolBox endpoints, anonymous and empty-bodied, with no credentials or dependency details. Embedded hosts retain their own lifecycle and health endpoints. Readiness checks run every 10 seconds, in parallel for distinct connections, and expire after 25 seconds; no connection is opened for an individual HTTP probe. Redis connectivity is required for readiness even for a consumer configured to permit degraded operation. A readiness response is not an authorization, full schema audit, SQL-target or DML consistency proof. The SQL runtime's existing fail-closed boundaries are unchanged.
+
+Compose uses readiness for its health check and grants a 60-second stop grace period for the standalone process's 45-second ASP.NET Core shutdown timeout. Termination stops readiness and permits bounded normal request shutdown; it does not guarantee all outstanding MCP sessions, background telemetry or mutations complete. Quiesce work, drain approvals and reconcile uncertain outcomes before planned maintenance.
+
+See the [single-instance Kubernetes reference](kubernetes/README.md) for ConfigMap, mounted Secrets, non-root read-only runtime, PVC and native startup/liveness/readiness probes. This is not a multi-replica/HA guarantee.
 
 ## Validate configuration and diagnose dependencies
 
