@@ -336,7 +336,7 @@ public class CustomSqlToolController(
             compileEvidenceObserver?.Observe(queryCommand.CompileEvidence);
             return null;
         }
-        catch (Exception ex) when (ex is SqlParseException or ArgumentException or InvalidOperationException or JsonException or NotSupportedException)
+        catch (Exception ex) when (ex is SqlParseException or ArgumentException or InvalidOperationException or JsonException or NotSupportedException or UnauthorizedAccessException)
         {
             compileEvidenceObserver?.Observe(ex);
             return new { error = "SQL template validation failed.", detail = ex.Message };
