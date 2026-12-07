@@ -103,6 +103,8 @@ before using any develop-only analysis fields.
 
 ## Embed in an existing ASP.NET Core application (develop)
 
+See the [runnable Embedded Host sample](https://github.com/tse-wei-chen/hs-sql-agent/tree/develop/backend/samples/EmbeddedHost) for a complete .NET 10 project, safe local configuration and host-policy example. The sample and API are unreleased develop functionality.
+
 Reuse the same protected configuration as the standard host, with a dedicated Admin Store and an explicit public MCP endpoint, for example `Mcp:PublicEndpoint=https://example.com/sql-agent/mcp`:
 
 ```csharp

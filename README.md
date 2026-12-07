@@ -187,7 +187,9 @@ app.UseHsSqlAgentStandardHost();
 await app.RunAsync();
 ```
 
-Use `HsSqlAgent.Server` directly only when you need custom authentication, middleware ordering, approval providers, UI, or capability composition.
+On unreleased `develop`, use `AddHsSqlAgentEmbeddedHost` to mount the complete Admin UI, API and MCP beneath an existing application, with built-in identity or a host-owned canonical permission policy. See the [runnable Embedded Host sample](backend/samples/EmbeddedHost/README.md) for configuration and middleware ordering.
+
+Use `HsSqlAgent.Server` directly when you need custom approval providers, UI, or individual capability composition.
 
 See the [ASP.NET Core Integration Guide](https://sql-agent.net/en/docs/integration/aspnet-core) and the [`HsSqlAgent.Hosting` package README](backend/src/Modules/HsSqlAgent.Hosting/README.md) for the full integration contract.
 
