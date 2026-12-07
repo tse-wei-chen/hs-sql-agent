@@ -39,6 +39,8 @@ public static class AdminOpenApiProof
             ("GET", "/api/CustomSqlTool"),
             ("POST", "/api/CustomSqlTool"),
             ("POST", "/api/CustomSqlTool/{id}/publish"),
+            ("GET", "/api/CustomSqlTool/{id}/export"),
+            ("POST", "/api/CustomSqlTool/import"),
             ("POST", "/api/runtime/mcp-keys"),
             ("POST", "/api/runtime/security/sql-explain"),
             ("GET", "/api/runtime/operability/doctor"),
@@ -51,6 +53,7 @@ public static class AdminOpenApiProof
             ("POST", "/api/runtime/management-api-keys"),
             ("POST", "/api/runtime/mcp-keys"),
             ("POST", "/api/CustomSqlTool"),
+            ("POST", "/api/CustomSqlTool/import"),
         ];
         foreach (var key in typed)
         {
@@ -79,6 +82,14 @@ public static class AdminOpenApiProof
             "Custom SQL tool ManagementApiKey protection is missing");
         Require(Requires(operations[("POST", "/api/CustomSqlTool")], "AdminBearer"),
             "Custom SQL tool AdminBearer protection is missing");
+        foreach (var key in new[] { ("POST", "/api/CustomSqlTool/import"), ("GET", "/api/CustomSqlTool/{id}/export") })
+        {
+            Require(Requires(operations[key], "ManagementApiKey") && Requires(operations[key], "AdminBearer"),
+                $"Portable custom tool authorization metadata is missing: {key}");
+        }
+        Require(RequireObject(operations[("GET", "/api/CustomSqlTool/{id}/export")], "responses")
+                .EnumerateObject().Any(response => response.Name == "200" && response.Value.TryGetProperty("content", out _)),
+            "Portable custom tool export response schema is missing");
         Require(Requires(operations[("POST", "/api/runtime/management-api-keys")], "AdminBearer"),
             "Management key issuing endpoint requires bearer authorization");
         Require(!Requires(operations[("POST", "/api/runtime/management-api-keys")], "ManagementApiKey"),
