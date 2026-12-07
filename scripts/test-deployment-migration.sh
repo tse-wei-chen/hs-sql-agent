@@ -20,6 +20,8 @@ cleanup() {
 }
 trap cleanup EXIT
 export HSSQLAGENT_IMAGE="$image"
+# Syntax failures must never be counted as expected migration refusals.
+node --check "$root/scripts/migrate-deployment.mjs"
 wait_ready() {
   for attempt in {1..60}; do
     if [[ "$(curl --silent --max-time 3 --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/health/ready || true)" == 200 ]]; then return 0; fi
@@ -37,16 +39,19 @@ snapshot() {
     compose exec -T postgres psql -U original_owner -d original_control -Atc "$query" > "$directory/$1"
     [[ "$(compose exec -T postgres psql -U original_owner -d original_control -Atc 'SELECT "QueryMaxRows" FROM "SecurityPolicySettings" WHERE "Id"=1;')" == 777 ]]
   else
-    python3 - "$directory/data/hsqlagent.db" "$query" "$directory/$1" "$1" <<'PY'
+    # The exact Docker image owns this isolated fixture's SQLite/WAL
+    # files. Inspect with the CI runner's root privilege, without chmod,
+    # chown, or changing production container identities or permissions.
+    # The unprivileged shell owns the private snapshot via redirection.
+    sudo -n python3 - "$directory/data/hsqlagent.db" "$query" "$1" > "$directory/$1" <<'PY'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
-    if sys.argv[4] == 'before':
+    if sys.argv[3] == 'before':
         db.execute('UPDATE SecurityPolicySettings SET QueryMaxRows=777 WHERE Id=1')
     assert db.execute('SELECT QueryMaxRows FROM SecurityPolicySettings WHERE Id=1').fetchone() == (777,)
     rows = db.execute(sys.argv[2]).fetchall()
     assert len(rows) == 1
-    with open(sys.argv[3], 'w') as out:
-        out.write('|'.join(map(str, rows[0])) + '\n')
+    print('|'.join(map(str, rows[0])))
 PY
   fi
   [[ "$(wc -l < "$directory/$1")" == 1 ]]
@@ -96,7 +101,11 @@ JS
     exit 1
   fi
   [[ ! -e "$directory/.migration" ]]
-  ! grep -q 'invalid-fixture' "$directory/refused.log"
+  grep -Fxq 'Migration refused: Legacy encryption/fingerprint keys are missing, invalid or reused. Restore the original keys.' "$directory/refused.log"
+  if grep -q 'invalid-fixture' "$directory/refused.log"; then
+    echo "Migration diagnostic leaked fixture secret." >&2
+    exit 1
+  fi
   cp "$directory/.env" "$directory/source-copy"
   printf 'services:\n  hs-sql-agent:\n    image: %s\n' "$image" > "$directory/legacy-image.yml"
   project="hsa-migration-$profile-$$"
@@ -140,12 +149,13 @@ if(profile==='distributed'){
   assert.equal(JSON.parse(compose).services.postgres.environment.POSTGRES_USER,'original_owner');
 }
 JS
-  if node "$root/scripts/migrate-deployment.mjs" "$profile" "$directory" "$directory/.env" "$image" >/dev/null 2>&1; then
+  if node "$root/scripts/migrate-deployment.mjs" "$profile" "$directory" "$directory/.env" "$image" > "$directory/repeated.log" 2>&1; then
     echo "Migration overwrote existing staged output." >&2
     exit 1
   fi
+  grep -Fxq 'Migration refused: Migration output already exists or cannot be created. No source files were changed.' "$directory/repeated.log"
   phase=new
-  compose run --rm --no-deps hs-sql-agent config validate >/dev/null
+  compose run --rm --no-deps hs-sql-agent config validate
   compose up -d --wait --wait-timeout 180 --no-build >/dev/null
   wait_ready
   compose exec -T hs-sql-agent dotnet ToolBox.dll config doctor >/dev/null

@@ -209,7 +209,7 @@ function validateSecrets(config, secrets) {
 
 // Escape Compose interpolation in generated literal strings; secret contents
 // are never serialized into the Compose document.
-const literal = value => String(value).replaceAll(';
+const literal = value => String(value).split('$').join('$$');
 const bind = (source, target, readOnly = false) => ({
   type: 'bind', source: literal(source), target, read_only: readOnly, bind: { create_host_path: false }
 });
@@ -294,90 +294,5 @@ try {
   // Filesystem/driver errors may contain arbitrary values or filenames.
   console.error('Migration refused: ' + (error instanceof MigrationError ? error.message
     : 'invalid input or filesystem operation; inspect source configuration privately.'));
-  process.exitCode = 1;
-}
-, () => '$');
-const bind = (source, target, readOnly = false) => ({
-  type: 'bind', source: literal(source), target, read_only: readOnly, bind: { create_host_path: false }
-});
-
-function composeFor(profile, directory, rendered, image) {
-  const data = path.join(directory, 'data');
-  const original = rendered.services?.['hs-sql-agent'];
-  if (!original?.volumes?.some(volume => volume.type === 'bind' && volume.source === data && volume.target === '/app/data'))
-    fail('Unexpected legacy data mount; migrate custom storage manually.');
-  const app = {
-    image, ports: ['127.0.0.1:8080:8080'],
-    volumes: [bind('./appsettings.json', '/app/appsettings.json', true),
-      bind('./secrets', '/run/secrets', true), bind(data, '/app/data')],
-    stop_grace_period: '60s', restart: 'unless-stopped',
-    healthcheck: { test: ['CMD', 'curl', '--fail', '--silent', '--max-time', '3', 'http://127.0.0.1:8080/health/ready'],
-      interval: '5s', timeout: '4s', retries: 24, start_period: '20s' }
-  };
-  const result = { name: 'hs-sql-agent-migrated', services: { 'hs-sql-agent': app } };
-  if (profile === 'standalone') return { result };
-  const postgres = rendered.services.postgres;
-  const pg = postgres?.environment;
-  if (!pg?.POSTGRES_DB || !pg.POSTGRES_USER || !pg.POSTGRES_PASSWORD || /[\0\r\n]/.test(pg.POSTGRES_PASSWORD) ||
-      !postgres.volumes?.some(volume => volume.type === 'bind' && volume.source === path.join(data, 'postgres') &&
-        volume.target === '/var/lib/postgresql/data'))
-    fail('Legacy PostgreSQL credentials or data mount require manual migration.');
-  result.services.postgres = {
-    image: postgres.image, environment: { POSTGRES_DB: literal(pg.POSTGRES_DB), POSTGRES_USER: literal(pg.POSTGRES_USER),
-      POSTGRES_PASSWORD_FILE: '/run/secrets/postgres-password' },
-    volumes: [bind(path.join(data, 'postgres'), '/var/lib/postgresql/data'), bind('./postgres-password', '/run/secrets/postgres-password', true)],
-    healthcheck: { test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'], interval: '5s', timeout: '3s', retries: 20 },
-    restart: 'unless-stopped'
-  };
-  result.services.redis = { image: rendered.services.redis.image, command: ['redis-server', '--appendonly', 'yes'],
-    volumes: [bind(path.join(data, 'redis'), '/data')],
-    healthcheck: { test: ['CMD', 'redis-cli', 'ping'], interval: '5s', timeout: '3s', retries: 20 }, restart: 'unless-stopped' };
-  // Redis persistence did not exist in the old shipped template; a new
-  // directory may be created by Compose, never by the migration command.
-  result.services.redis.volumes[0].bind.create_host_path = true;
-  app.depends_on = { postgres: { condition: 'service_healthy' }, redis: { condition: 'service_healthy' } };
-  return { result, postgresPassword: pg.POSTGRES_PASSWORD };
-}
-
-function writeOutput(directory, config, secrets, compose, postgresPassword) {
-  const destination = path.join(directory, '.migration');
-  // mkdir is exclusive: no existing folder, symlink or partially completed
-  // migration can be silently overwritten.
-  try { fs.mkdirSync(destination, { mode: 0o700 }); }
-  catch { fail('Migration output already exists or cannot be created. No source files were changed.'); }
-  try {
-    const write = (file, value) => fs.writeFileSync(path.join(destination, file), value, { mode: 0o600, flag: 'wx' });
-    write('appsettings.json', JSON.stringify(config, null, 2) + '\n');
-    write('appsettings.schema.json', JSON.stringify(schema, null, 2) + '\n');
-    write('compose.json', JSON.stringify(compose, null, 2) + '\n');
-    fs.mkdirSync(path.join(destination, 'secrets'), { mode: 0o700 });
-    for (const [key, value] of secrets) write(path.join('secrets', key), value);
-    if (postgresPassword !== undefined) write('postgres-password', postgresPassword);
-  } catch {
-    fs.rmSync(destination, { recursive: true, force: true });
-    fail('Could not publish private migration output. No source configuration was changed.');
-  }
-}
-
-try {
-  const [profile, source, envFile, image] = process.argv.slice(2);
-  if (process.argv.length !== 6 || !['standalone', 'distributed'].includes(profile) ||
-      !source || !envFile || !image || !/^[A-Za-z0-9./_:-]+(?:@sha256:[a-f0-9]{64})?$/.test(image) ||
-      (!image.includes(':') && !image.includes('@')))
-    fail('Usage: node scripts/migrate-deployment.mjs standalone|distributed OLD_DIRECTORY OLD_ENV_FILE COMPATIBLE_IMAGE_TAG_OR_DIGEST');
-  const directory = fs.realpathSync(source);
-  const input = fs.realpathSync(envFile);
-  if (!fs.statSync(directory).isDirectory() || !fs.statSync(input).isFile()) fail('Invalid legacy source directory or env file.');
-  const rendered = renderLegacy(profile, directory, input, image);
-  const { config, secrets } = convert(rendered.services['hs-sql-agent'].environment);
-  const { result, postgresPassword } = composeFor(profile, directory, rendered, image);
-  writeOutput(directory, config, secrets, result, postgresPassword);
-  console.log('Created private .migration/ configuration and Compose reference. Original files, data and keys were not changed.');
-  console.log('Review the output privately; stop old workers, drain approvals, back up data and run config validate before starting.');
-} catch (error) {
-  // Only messages from explicit validation errors are suitable for display.
-  // Filesystem/driver errors may contain arbitrary values or filenames.
-  console.error('Migration refused: ' + (error.code || error instanceof TypeError || error instanceof SyntaxError
-    ? 'invalid input or filesystem operation; inspect source configuration privately.' : error.message));
   process.exitCode = 1;
 }
