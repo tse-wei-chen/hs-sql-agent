@@ -1,8 +1,5 @@
-using System.Data.Common;
 using HsSqlAgent.Hosting;
 using HsSqlAgent.Server.Models;
-using Microsoft.Data.Sqlite;
-using Npgsql;
 using StackExchange.Redis;
 
 internal static class ConfigurationCommand
@@ -27,7 +24,7 @@ internal static class ConfigurationCommand
 
         try
         {
-            using var connection = CreateAdminProbe(admin);
+            using var connection = DeploymentDependencyProbes.CreateAdminProbe(admin);
         }
         catch (Exception)
         {
@@ -35,18 +32,7 @@ internal static class ConfigurationCommand
             return 1;
         }
 
-        var redis = new[]
-        {
-            (runtime.Cache.Provider, runtime.Cache.ConnectionString, "CacheConfig"),
-            (runtime.RateLimiter.Provider, runtime.RateLimiter.ConnectionString, "RateLimiter"),
-            (runtime.SecurityPolicySync.Provider, runtime.SecurityPolicySync.ConnectionString, "SecurityPolicySync"),
-            (runtime.OutboundDeliverySync.Provider, runtime.OutboundDeliverySync.ConnectionString, "OutboundDeliverySync"),
-            (runtime.SqlConcurrency.Provider, runtime.SqlConcurrency.ConnectionString, "SqlConcurrency"),
-            (runtime.DmlApprovalStore.Provider, runtime.DmlApprovalStore.ConnectionString, "DmlApprovalStore")
-        }.Where(item => item.Provider.Equals("Redis", StringComparison.OrdinalIgnoreCase))
-         .GroupBy(item => item.ConnectionString, StringComparer.Ordinal)
-         .Select(group => (ConnectionString: group.Key, Area: string.Join(", ", group.Select(item => item.Item3))))
-         .ToArray();
+        var redis = DeploymentDependencyProbes.RedisTargets(runtime);
 
         foreach (var target in redis)
         {
@@ -68,13 +54,7 @@ internal static class ConfigurationCommand
         var success = true;
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await using var connection = CreateAdminProbe(admin);
-            await connection.OpenAsync(timeout.Token);
-            await using var command = connection.CreateCommand();
-            command.CommandText = "SELECT 1";
-            command.CommandTimeout = 3;
-            _ = await command.ExecuteScalarAsync(timeout.Token);
+            await DeploymentDependencyProbes.ProbeAdminAsync(admin, requireInitialized: false, CancellationToken.None);
             Console.WriteLine("PASS AdminDatabase: connection and read-only probe.");
         }
         catch (Exception)
@@ -87,15 +67,7 @@ internal static class ConfigurationCommand
         {
             try
             {
-                var options = ConfigurationOptions.Parse(target.ConnectionString);
-                options.AbortOnConnectFail = true;
-                options.ConnectRetry = 0;
-                options.ConnectTimeout = 3000;
-                options.AsyncTimeout = 3000;
-                options.SyncTimeout = 3000;
-                using var connection = await ConnectionMultiplexer.ConnectAsync(options)
-                    .WaitAsync(TimeSpan.FromSeconds(5));
-                await connection.GetDatabase().PingAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                await DeploymentDependencyProbes.ProbeRedisAsync(target.ConnectionString, CancellationToken.None);
                 Console.WriteLine($"PASS Redis ({target.Area}): connection and PING.");
             }
             catch (Exception)
@@ -111,28 +83,6 @@ internal static class ConfigurationCommand
 
     private static T Options<T>(IServiceCollection services) where T : class =>
         (T)services.Single(descriptor => descriptor.ServiceType == typeof(T)).ImplementationInstance!;
-
-    private static DbConnection CreateAdminProbe(HsSqlAgentAdminStoreOptions admin)
-    {
-        if (admin.Provider.Equals("Sqlite", StringComparison.OrdinalIgnoreCase))
-        {
-            var options = new SqliteConnectionStringBuilder(admin.ConnectionString)
-            {
-                Mode = SqliteOpenMode.ReadOnly,
-                Pooling = false,
-                DefaultTimeout = 3
-            };
-            return new SqliteConnection(options.ConnectionString);
-        }
-
-        var postgres = new NpgsqlConnectionStringBuilder(admin.ConnectionString)
-        {
-            Pooling = false,
-            Timeout = 3,
-            CommandTimeout = 3
-        };
-        return new NpgsqlConnection(postgres.ConnectionString);
-    }
 
     // Return only code-owned names. Existing lower-level messages can contain
     // caller input (including a malformed secret placed in a provider field).
