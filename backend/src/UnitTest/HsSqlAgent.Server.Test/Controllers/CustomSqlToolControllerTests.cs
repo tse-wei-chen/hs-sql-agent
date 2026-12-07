@@ -37,6 +37,96 @@ public class CustomSqlToolControllerTests
     }
 
     [Fact]
+    public async Task Export_UsesRequestedRevisionWithoutPortableBindingOrLifecycleMetadata()
+    {
+        var controller = CreateController();
+        _toolServiceMock.Setup(s => s.GetToolByIdAsync(7)).ReturnsAsync(new CustomSqlTool
+        {
+            Id = 7, Name = "draft_name", Description = "Draft", SqlTemplate = "SELECT 2",
+            DbManagementId = 12, PublishedRevisionId = 8, Status = CustomSqlToolStatuses.Published
+        });
+        _toolServiceMock.Setup(s => s.GetRevisionsAsync(7, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new CustomSqlToolRevision
+            {
+                Id = 8, CustomSqlToolId = 7, DbManagementId = 99, Name = "published_name",
+                Description = "Published", Type = "Query", SqlTemplate = "SELECT 1"
+            }]);
+        var result = Assert.IsType<OkObjectResult>(await controller.Export(7, 8, TestContext.Current.CancellationToken));
+        var definition = Assert.IsType<PortableCustomToolDefinition>(result.Value);
+        Assert.Equal("published_name", definition.Name);
+        Assert.Equal("SELECT 1", definition.SqlTemplate);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(definition));
+        Assert.Equal(7, json.RootElement.EnumerateObject().Count());
+        Assert.Equal(1, definition.SchemaVersion);
+        Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());
+    }
+
+    [Fact]
+    public async Task Export_UnknownRevisionDoesNotFallBackToDraft()
+    {
+        var controller = CreateController();
+        _toolServiceMock.Setup(s => s.GetToolByIdAsync(7)).ReturnsAsync(new CustomSqlTool { Id = 7 });
+        _toolServiceMock.Setup(s => s.GetRevisionsAsync(7, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        Assert.IsType<NotFoundResult>(await controller.Export(7, 8, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Import_ValidDefinitionCreatesOnlyANewDestinationDraft()
+    {
+        var controller = CreateController();
+        var db = CreateDbService(3);
+        _toolServiceMock.Setup(s => s.CreateToolAsync(It.IsAny<CustomSqlTool>()))
+            .ReturnsAsync((CustomSqlTool draft) => { draft.Id = 44; return draft; });
+        var result = await controller.Import(new ImportCustomToolRequest
+        {
+            DbManagementId = 3, Definition = PortableDefinition("SELECT id FROM users WHERE id = {{id}}")
+        }, new Admin.Service.Services.SecurityPolicyRuntimeState(), db.Object, TestContext.Current.CancellationToken);
+        var created = Assert.IsType<CustomSqlTool>(Assert.IsType<CreatedAtActionResult>(result).Value);
+        Assert.Equal(3, created.DbManagementId);
+        Assert.Equal(CustomSqlToolStatuses.Draft, created.Status);
+        Assert.Null(created.PublishedRevisionId);
+        Assert.Null(created.PublishedIdentity);
+        Assert.Equal("44", created.Id.ToString());
+        _toolServiceMock.Verify(s => s.CreateToolAsync(It.IsAny<CustomSqlTool>()), Times.Once);
+        _toolServiceMock.Verify(s => s.UpdateToolAsync(It.IsAny<CustomSqlTool>()), Times.Never);
+        _toolServiceMock.Verify(s => s.PublishAsync(It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        db.Verify(s => s.GetDbByIdAsync(3, true, It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(2, "SELECT id FROM users WHERE id = {{id}}")]
+    [InlineData(1, "SELECT TOP 1 id FROM users WHERE id = {{id}}")]
+    [InlineData(1, "SELECT id FROM users WHERE id = {{missing}}")]
+    public async Task Import_UnsupportedVersionDialectOrParameterDoesNotPersist(int version, string sql)
+    {
+        var controller = CreateController();
+        var result = await controller.Import(new ImportCustomToolRequest
+        {
+            DbManagementId = 3, Definition = PortableDefinition(sql, version)
+        }, new Admin.Service.Services.SecurityPolicyRuntimeState(), CreateDbService(3).Object, TestContext.Current.CancellationToken);
+        Assert.IsType<BadRequestObjectResult>(result);
+        _toolServiceMock.Verify(s => s.CreateToolAsync(It.IsAny<CustomSqlTool>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData("status", "\"Published\"")]
+    [InlineData("publishedRevisionId", "123")]
+    [InlineData("dbManagementId", "99")]
+    public void ImportContract_RejectsForeignLifecycleAndDatabaseFields(string field, string value)
+    {
+        var json = JsonSerializer.Serialize(PortableDefinition("SELECT id FROM users WHERE id = {{id}}"));
+        var injected = json[..^1] + ",\"" + field + "\":" + value + "}";
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<PortableCustomToolDefinition>(injected));
+    }
+
+    private static PortableCustomToolDefinition PortableDefinition(string sql, int version = 1) => new()
+    {
+        Format = "hs-sql-agent.custom-tool", SchemaVersion = version, Name = "find_user",
+        Description = "Find one user", Type = "Query", SqlTemplate = sql,
+        Parameters = [new PortableCustomToolParameter { Name = "id", Type = "number" }]
+    };
+
+    [Fact]
     public async Task Publish_ShouldRejectSqlThatRuntimeParserCannotAccept()
     {
         var controller = CreateController();

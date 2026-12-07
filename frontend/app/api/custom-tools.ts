@@ -115,3 +115,30 @@ export const testExecuteCustomSqlTool = async (
   );
   return response.data;
 };
+
+export interface PortableCustomToolDefinition {
+  format: "hs-sql-agent.custom-tool";
+  schemaVersion: 1;
+  name: string;
+  description: string;
+  type: "Query" | "DML";
+  sqlTemplate: string;
+  parameters: Array<{ name: string; type: "string" | "number" | "boolean"; description?: string | null }>;
+}
+
+export const exportCustomSqlTool = async (
+  id: number,
+  revisionId?: number,
+): Promise<PortableCustomToolDefinition> => {
+  const suffix = revisionId === undefined ? "" : `?revisionId=${revisionId}`;
+  const response = await xiorInstanceToken.get(`/CustomSqlTool/${id}/export${suffix}`);
+  return response.data;
+};
+
+export const importCustomSqlTool = async (
+  dbManagementId: number,
+  definition: Record<string, unknown>,
+): Promise<CustomSqlTool> => {
+  const response = await xiorInstanceToken.post("/CustomSqlTool/import", { dbManagementId, definition });
+  return response.data;
+};

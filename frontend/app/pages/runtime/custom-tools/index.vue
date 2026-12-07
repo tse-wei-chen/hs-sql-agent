@@ -33,7 +33,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { CircleAlert, CircleCheck, Plus, Trash2, Edit2, Save, X, Play, Upload, Ban, History } from "@lucide/vue";
+import { CircleAlert, CircleCheck, Plus, Trash2, Edit2, Save, X, Play, Upload, Ban, History, Download } from "@lucide/vue";
 import {
   listCustomSqlTools,
   getCustomSqlTool,
@@ -46,6 +46,8 @@ import {
   listCustomSqlToolRevisions,
   rollbackCustomSqlTool,
   getCustomSqlToolImpact,
+  exportCustomSqlTool,
+  importCustomSqlTool,
   type CustomSqlTool,
   type CustomSqlToolRevision,
   type TestExecuteResult,
@@ -340,6 +342,76 @@ const disable = async (tool: CustomSqlTool) => {
   }
 };
 
+const importOpen = ref(false);
+const importing = ref(false);
+const importText = ref("");
+const importDbId = ref<number | null>(null);
+const importDefinition = computed<Record<string, unknown> | null>(() => {
+  if (!importText.value || new TextEncoder().encode(importText.value).length > 2 * 1024 * 1024 - 128) return null;
+  try {
+    const value: unknown = JSON.parse(importText.value);
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? value as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+});
+const openImport = () => {
+  importText.value = "";
+  importDbId.value = null;
+  importOpen.value = true;
+};
+const chooseImportFile = async (event: Event) => {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  input.value = "";
+  importText.value = "";
+  if (file.size > 2 * 1024 * 1024 - 128) {
+    toast.error("The portable definition exceeds the import size limit.");
+    return;
+  }
+  try {
+    importText.value = await file.text();
+  } catch {
+    toast.error("Could not read the selected file.");
+  }
+};
+const confirmImport = async () => {
+  const definition = importDefinition.value;
+  const dbId = importDbId.value;
+  if (!definition || !dbId || importing.value || !$can("/runtime/custom-tools.create")) return;
+  importing.value = true;
+  try {
+    const draft = await importCustomSqlTool(dbId, definition);
+    importOpen.value = false;
+    importText.value = "";
+    toast.success(`Imported ${draft.name} as a new draft. Review and publish separately.`);
+    await load();
+  } catch (error: any) {
+    toast.error(getErrorMessage(error, "Import failed. No publication was requested."));
+  } finally {
+    importing.value = false;
+  }
+};
+const downloadDefinition = async (tool: CustomSqlTool, revisionId?: number) => {
+  try {
+    const definition = await exportCustomSqlTool(tool.id, revisionId);
+    const file = new Blob([JSON.stringify(definition, null, 2) + "\n"], { type: "application/json" });
+    const url = URL.createObjectURL(file);
+    const link = document.createElement("a");
+    link.href = url;
+    const name = definition.name.replace(/[^A-Za-z0-9_-]/g, "_");
+    link.download = `${name}${revisionId === undefined ? "-draft" : "-revision-" + revisionId}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error: any) {
+    toast.error(getErrorMessage(error, "Failed to export the saved definition."));
+  }
+};
+
 const openHistory = async (tool: CustomSqlTool) => {
   historyTool.value = tool;
   revisions.value = await listCustomSqlToolRevisions(tool.id);
@@ -582,7 +654,10 @@ onMounted(async () => {
     <!-- Tools List -->
     <Card>
       <CardHeader class="border-b">
-        <CardTitle>Registered Custom Tools</CardTitle>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle>Registered Custom Tools</CardTitle>
+          <Button v-if="$can('/runtime/custom-tools.create')" variant="outline" @click="openImport">Import definition</Button>
+        </div>
       </CardHeader>
       <CardContent class="pt-6">
         <div v-if="loading" class="py-8 text-sm text-muted-foreground text-center">
@@ -614,6 +689,9 @@ onMounted(async () => {
                 </p>
               </div>
               <div class="flex flex-wrap gap-1">
+                <Button variant="ghost" size="icon" class="h-8 w-8" title="Export saved draft" aria-label="Export saved draft" @click="downloadDefinition(tool)">
+                  <Download class="size-4" />
+                </Button>
                 <Button variant="ghost" size="icon" class="h-8 w-8" title="Revision history" @click="openHistory(tool)">
                   <History class="size-4" />
                 </Button>
@@ -738,6 +816,40 @@ onMounted(async () => {
       </DialogContent>
     </Dialog>
 
+    <Dialog v-model:open="importOpen">
+      <DialogContent class="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Import portable definition</DialogTitle>
+          <DialogDescription>Choose a destination database. Import creates a new draft only; it never overwrites, publishes, executes SQL or changes key grants. SQL and descriptions may contain sensitive content.</DialogDescription>
+        </DialogHeader>
+        <FieldGroup>
+          <Field>
+            <FieldLabel for="import-file">JSON file</FieldLabel>
+            <Input id="import-file" type="file" accept=".json,application/json" :disabled="importing" @change="chooseImportFile" />
+          </Field>
+          <Field>
+            <FieldLabel for="import-json">Definition JSON</FieldLabel>
+            <Textarea id="import-json" v-model="importText" rows="8" :disabled="importing" />
+            <p v-if="importText && !importDefinition" class="text-sm text-destructive">Enter a JSON object within the size limit.</p>
+          </Field>
+          <Field>
+            <FieldLabel for="import-database">Destination database</FieldLabel>
+            <Select :modelValue="importDbId" :disabled="importing" @update:modelValue="(v: unknown) => importDbId = Number(v)">
+              <SelectTrigger id="import-database"><SelectValue placeholder="Select destination database" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="db in dbs" :key="db.id" :value="db.id">{{ db.name }} ({{ db.sqlProvider }})</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+          <p v-if="importDefinition?.type === 'DML'" class="text-sm text-muted-foreground">DML remains subject to explicit publication, key authorization and runtime approval.</p>
+        </FieldGroup>
+        <DialogFooter>
+          <Button variant="outline" :disabled="importing" @click="importOpen = false">Cancel</Button>
+          <Button :disabled="!importDefinition || !importDbId || importing" @click="confirmImport">{{ importing ? "Importing..." : "Create imported draft" }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
     <Dialog v-model:open="isHistoryDialogOpen">
       <DialogContent class="sm:max-w-3xl max-h-[85vh] flex flex-col">
         <DialogHeader>
@@ -752,7 +864,10 @@ onMounted(async () => {
                 <strong class="text-sm">Revision {{ revision.revisionNumber }}</strong>
                 <p class="text-xs text-muted-foreground">{{ new Date(revision.publishedAt).toLocaleString() }} · {{ revision.publishedBy || 'unknown actor' }} · DB {{ dbName(revision.dbManagementId) }}</p>
               </div>
-              <Button size="sm" variant="outline" @click="rollback(revision)" v-permission="'edit'">Rollback</Button>
+              <div class="flex flex-wrap gap-2">
+                <Button v-if="historyTool" size="sm" variant="outline" @click="downloadDefinition(historyTool, revision.id)">Export revision</Button>
+                <Button size="sm" variant="outline" @click="rollback(revision)" v-permission="'edit'">Rollback</Button>
+              </div>
             </div>
             <pre class="text-xs bg-muted/30 rounded p-2 overflow-auto max-h-36 whitespace-pre-wrap">{{ revision.sqlTemplate }}</pre>
           </div>
