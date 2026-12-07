@@ -61,14 +61,15 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
 
         services.AddAuthDatabase(adminStore.Provider, adminStore.ConnectionString);
         services.AddDataProtection();
-        IDataProtectionProvider? isolatedDataProtectionProvider = null;
+        Lazy<IDataProtectionProvider>? isolatedDataProtectionProvider = null;
         if (!string.IsNullOrWhiteSpace(options.EnterpriseIdentity.DataProtectionKeyPath))
         {
             var keyPath = Path.GetFullPath(options.EnterpriseIdentity.DataProtectionKeyPath, AppContext.BaseDirectory);
-            Directory.CreateDirectory(keyPath);
-            isolatedDataProtectionProvider = DataProtectionProvider.Create(
-                new DirectoryInfo(keyPath),
-                dataProtection => dataProtection.SetApplicationName("HsSqlAgent"));
+            // Configuration-only registration must not create files or keys.
+            // Actual authentication options initialize the same isolated provider.
+            isolatedDataProtectionProvider = new Lazy<IDataProtectionProvider>(() =>
+                DataProtectionProvider.Create(Directory.CreateDirectory(keyPath),
+                    dataProtection => dataProtection.SetApplicationName("HsSqlAgent")));
         }
 
         services.AddScoped<IMemberService, MemberService>();
@@ -150,7 +151,7 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                 cookie.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
                 cookie.ExpireTimeSpan = TimeSpan.FromMinutes(10);
                 if (isolatedDataProtectionProvider is not null)
-                    cookie.DataProtectionProvider = isolatedDataProtectionProvider;
+                    cookie.DataProtectionProvider = isolatedDataProtectionProvider.Value;
             });
 
         if (options.EnterpriseIdentity.OidcEnabled)
@@ -187,7 +188,7 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                 if (isolatedDataProtectionProvider is not null)
                 {
                     oidc.StateDataFormat = new PropertiesDataFormat(
-                        isolatedDataProtectionProvider.CreateProtector("HsSqlAgent.Server", "OidcState", "v1"));
+                        isolatedDataProtectionProvider.Value.CreateProtector("HsSqlAgent.Server", "OidcState", "v1"));
                 }
             });
         }
