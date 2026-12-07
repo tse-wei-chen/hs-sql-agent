@@ -12,7 +12,7 @@ kubectl create secret generic hs-sql-agent-secrets --from-env-file=.env
 
 Use the generated appsettings.json. Its default public MCP URL is for localhost:8080 port-forwarding. For a real service URL update AllowedHosts, Mcp.PublicEndpoint and PasswordReset.BaseUrl before creating the ConfigMap. Configure trusted TLS termination and network access separately. Do not publish an uninitialized admin console to the internet. If using a private registry, configure image pull credentials separately.
 
-Edit the image placeholder in deployment.yaml to a compatible versioned tag/digest, then:
+Edit the image placeholder in deployment.yaml to a compatible versioned tag (prefer an immutable SHA-256 digest) from the project's published `ghcr.io/tse-wei-chen/hs-sql-agent` repository, then:
 
 ```bash
 kubectl apply -k deploy/kubernetes
@@ -31,3 +31,5 @@ Open http://localhost:8080 and finish the first-run setup. The mounted secret fi
 - Do not delete the PVC to upgrade or rollback. Inspect the release's database compatibility and take tested backups; restore consistent configuration, data and keys together if needed. Image rollback alone may be unsafe after migrations.
 
 The reference is structurally rendered by CI and its security/mount/health contract is exercised using the actual image under Docker; cluster-specific storage, ingress and networking are operator responsibilities.
+
+The repository's Trivy scan explicitly trusts its release registry, GHCR, using the native KSV-0125 data configuration. A separate blocking CI check restricts the rendered reference to the exact first-party image repository, and verifies that an unrelated registry and an unrelated GHCR publisher are rejected. This is a source-template policy, not cluster admission control or cryptographic image-signature verification. Operators should enforce their own registry, digest and provenance policies on deployed workloads.
