@@ -1220,6 +1220,9 @@ jobs:
           docker build --file Dockerfile --tag hs-sql-agent:ci .
           docker run --rm --entrypoint sh hs-sql-agent:ci -c \
             'test -s /app/ToolBox.dll && test -s /app/HsSqlAgent.Server.dll'
+      - name: Verify deployed configuration provider precedence
+        shell: bash
+        run: bash scripts/test-configuration-precedence.sh hs-sql-agent:ci
 
 
   admin-api-openapi:
