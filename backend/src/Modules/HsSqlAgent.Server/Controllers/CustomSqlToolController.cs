@@ -41,6 +41,73 @@ public class CustomSqlToolController(
         return tool == null ? NotFound() : Ok(tool);
     }
 
+    [HttpGet("{id:int}/export")]
+    [ProducesResponseType(typeof(PortableCustomToolDefinition), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [HasPermission("/runtime/custom-tools", "view")]
+    public async Task<IActionResult> Export(int id, [FromQuery] int? revisionId, CancellationToken cancellationToken)
+    {
+        var tool = await toolService.GetToolByIdAsync(id);
+        if (tool == null) return NotFound();
+        if (revisionId.HasValue)
+        {
+            var revision = (await toolService.GetRevisionsAsync(id, cancellationToken))
+                .FirstOrDefault(x => x.Id == revisionId.Value);
+            if (revision == null) return NotFound();
+            tool = new CustomSqlTool
+            {
+                Name = revision.Name, Description = revision.Description, Type = revision.Type,
+                SqlTemplate = revision.SqlTemplate, ParametersJson = revision.ParametersJson
+            };
+        }
+
+        try
+        {
+            var definition = PortableCustomToolDefinition.FromTool(tool);
+            Response.Headers.CacheControl = "no-store";
+            return Ok(definition);
+        }
+        catch (Exception error) when (error is InvalidOperationException or JsonException or ArgumentException)
+        {
+            return BadRequest(new { error = "The saved definition cannot be exported in portable format version 1." });
+        }
+    }
+
+    [HttpPost("import")]
+    [RequestSizeLimit(2 * 1024 * 1024)]
+    [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [HasPermission("/runtime/custom-tools", "create")]
+    public async Task<IActionResult> Import(
+        [FromBody] ImportCustomToolRequest request,
+        [FromServices] ISecurityPolicyRuntimeState securityPolicyRuntimeState,
+        [FromServices] IDbManagementService dbManagementService,
+        CancellationToken cancellationToken)
+    {
+        if (request.DbManagementId <= 0 || request.Definition == null)
+            return BadRequest(new { error = "A destination database and portable definition are required." });
+        CustomSqlTool draft;
+        try
+        {
+            draft = request.Definition.ToDraft(request.DbManagementId);
+        }
+        catch (Exception error) when (error is InvalidOperationException or JsonException or ArgumentException)
+        {
+            return BadRequest(new { error = "Invalid or unsupported portable tool definition." });
+        }
+        var validationError = await ValidateDefinitionAsync(draft, securityPolicyRuntimeState.GetCurrent(),
+            dbManagementService, compileEvidenceObserver, cancellationToken);
+        if (validationError != null) return BadRequest(validationError);
+
+        // Creating a new draft is the only mutation. No imported IDs, grants,
+        // lifecycle state, execution, or publication are accepted.
+        var created = await toolService.CreateToolAsync(draft);
+        await auditService.WriteLogAsync("tool.custom.imported", created.Id.ToString(), "success",
+            $"Name: {created.Name}; DB: {created.DbManagementId}");
+        return CreatedAtAction(nameof(GetTool), new { id = created.Id }, created);
+    }
+
     [HttpPost]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
