@@ -89,6 +89,14 @@ const values = new Map(fs.readFileSync(source, 'utf8').split('\n').filter(line =
 for (const [key,value] of Object.entries(overrides)) values.set(key,value);
 fs.writeFileSync(target, [...values].map(([key,value]) => key + '=' + value).join('\n') + '\n', {mode:0o600});
 JS
+  # Fail before writing output on a malformed legacy protection key.
+  sed 's/^DB_ENCRYPTION_KEY=.*/DB_ENCRYPTION_KEY=invalid-fixture/' "$directory/.env" > "$directory/invalid.env"
+  if node "$root/scripts/migrate-deployment.mjs" "$profile" "$directory" "$directory/invalid.env" "$image" > "$directory/refused.log" 2>&1; then
+    echo "Migration accepted an invalid legacy encryption key." >&2
+    exit 1
+  fi
+  [[ ! -e "$directory/.migration" ]]
+  ! grep -q 'invalid-fixture' "$directory/refused.log"
   cp "$directory/.env" "$directory/source-copy"
   printf 'services:\n  hs-sql-agent:\n    image: %s\n' "$image" > "$directory/legacy-image.yml"
   project="hsa-migration-$profile-$$"

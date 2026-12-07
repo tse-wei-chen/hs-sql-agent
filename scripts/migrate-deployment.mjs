@@ -281,6 +281,8 @@ try {
   const directory = fs.realpathSync(source);
   const input = fs.realpathSync(envFile);
   if (!fs.statSync(directory).isDirectory() || !fs.statSync(input).isFile()) fail('Invalid legacy source directory or env file.');
+  if (!fs.existsSync(path.join(directory, 'data')) || !fs.statSync(path.join(directory, 'data')).isDirectory())
+    fail('Original deployment data directory is missing. Do not initialize a replacement store.');
   const rendered = renderLegacy(profile, directory, input, image);
   const { config, secrets } = convert(rendered.services['hs-sql-agent'].environment);
   const { result, postgresPassword } = composeFor(profile, directory, rendered, image);
