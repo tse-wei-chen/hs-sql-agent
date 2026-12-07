@@ -1,6 +1,11 @@
 // Called only after the isolated demo smoke test proves no key was auto-issued.
 // Exercise the same TypeScript transport as the browser against the real Host.
 import { randomBytes } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { McpPlaygroundClient } from "../frontend/app/lib/mcpPlayground.ts";
 
 const origin = "http://127.0.0.1:8081";
@@ -75,3 +80,85 @@ try {
 }
 await expectDenied(issued.plaintextKey, origin, 401);
 console.log("Live MCP playground: exact tool scope, real query, origin denial and revoked key denial passed.");
+
+
+// Reuse the running demo Host and its human-admin fixture. The CLI itself must
+// use only a separately issued, short-lived Management API key.
+const definition = {
+  format: "hs-sql-agent.custom-tool", schemaVersion: 1,
+  name: "gitops_demo_orders", description: "Count demo orders",
+  type: "Query", sqlTemplate: "SELECT COUNT(*) AS order_count FROM orders", parameters: [],
+};
+const created = await admin("/CustomSqlTool/import", auth.accessToken, { dbManagementId: database.id, definition });
+const toolPath = "/CustomSqlTool/" + created.id;
+const published = await admin(toolPath + "/publish", auth.accessToken, {});
+require(Number.isInteger(published.publishedRevisionId), "GitOps fixture did not publish a revision");
+const publishedExport = await admin(toolPath + "/export?revisionId=" + published.publishedRevisionId, auth.accessToken);
+
+const management = await admin("/runtime/management-api-keys", auth.accessToken, {
+  name: "GitOps smoke", expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+  permissions: ["/runtime/custom-tools.view", "/runtime/custom-tools.edit"],
+});
+require(typeof management.plaintextKey === "string" && Number.isInteger(management.key?.id), "GitOps fixture management key was not issued");
+const directory = await mkdtemp(join(tmpdir(), "hsa-gitops-live-"));
+const manifest = join(directory, "tools.json");
+const plan = join(directory, "review.gitops-plan.json");
+const stale = join(directory, "stale.gitops-plan.json");
+const noop = join(directory, "noop.gitops-plan.json");
+const cli = fileURLToPath(new URL("./custom-tool-gitops.mjs", import.meta.url));
+const desired = { ...definition, sqlTemplate: "SELECT COUNT(*) AS customer_count FROM customers" };
+const writeManifest = value => writeFile(manifest, JSON.stringify({
+  format: "hs-sql-agent.gitops", schemaVersion: 1,
+  tools: [{ toolId: created.id, dbManagementId: database.id, definition: value }],
+}), { mode: 0o600 });
+function gitops(expected, mode, ...args) {
+  const result = spawnSync(process.execPath, [cli, mode, origin + "/api", ...args], {
+    env: { ...process.env, HSSQLAGENT_MANAGEMENT_API_KEY: management.plaintextKey },
+    encoding: "utf8", timeout: 90_000,
+  });
+  // Do not print subprocess output or errors containing arbitrary response data.
+  require(result.status === expected, "Live GitOps CLI " + mode + " returned unexpected exit status " + result.status);
+  return result.stdout + result.stderr;
+}
+const reviewed = async path => JSON.parse(await readFile(path, "utf8")).plans[0];
+try {
+  await writeManifest({ ...definition, description: "Stale competing edit" });
+  gitops(0, "plan", manifest, stale);
+  await writeManifest(desired);
+  gitops(0, "plan", manifest, plan);
+  const preview = await reviewed(plan);
+  require(preview.action === "UpdateDraft" && preview.current.sqlTemplate === definition.sqlTemplate &&
+    preview.desired.sqlTemplate === desired.sqlTemplate, "Live plan does not describe the expected draft change");
+  require((await admin(toolPath + "/export", auth.accessToken)).sqlTemplate === definition.sqlTemplate,
+    "Planning changed the saved draft");
+  gitops(0, "apply", plan);
+
+  require(gitops(1, "apply", stale).includes("Reviewed plan differs"), "CLI did not refuse the stale competing plan");
+  const old = await reviewed(stale);
+  const rejected = await fetch(origin + "/api" + toolPath + "/gitops/apply", {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+    headers: { "Content-Type": "application/json", "X-API-Key": management.plaintextKey },
+    body: JSON.stringify({ dbManagementId: database.id, definition: old.desired, planToken: old.planToken }),
+  });
+  require(rejected.status === 409, "Real API did not reject the stale plan with 409");
+
+  const saved = await admin(toolPath, auth.accessToken);
+  require(saved.sqlTemplate === desired.sqlTemplate && saved.description === definition.description &&
+    saved.status === published.status && saved.publishedRevisionId === published.publishedRevisionId,
+    "GitOps changed the wrong draft fields or published identity");
+  const revision = await admin(toolPath + "/export?revisionId=" + published.publishedRevisionId, auth.accessToken);
+  require(revision.sqlTemplate === publishedExport.sqlTemplate && revision.description === publishedExport.description,
+    "GitOps modified the published revision");
+  gitops(0, "plan", manifest, noop);
+  require((await reviewed(noop)).action === "NoChange", "Repeated reconciliation must be NoChange");
+  gitops(0, "apply", noop);
+  require((await admin(toolPath, auth.accessToken)).lastModifiedAt === saved.lastModifiedAt, "NoChange wrote the draft");
+} finally {
+  await rm(directory, { recursive: true, force: true });
+  const revoked = await fetch(origin + "/api/runtime/management-api-keys/" + management.key.id + "/revoke", {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+    headers: { Authorization: "Bearer " + auth.accessToken },
+  });
+  require(revoked.status === 204, "GitOps fixture management key revocation failed");
+}
+console.log("Live GitOps: management-key CLI, stale plan refusal, unchanged published revision and no-op passed.");
