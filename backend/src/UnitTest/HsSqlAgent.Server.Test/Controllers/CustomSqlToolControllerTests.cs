@@ -37,6 +37,113 @@ public class CustomSqlToolControllerTests
     }
 
     [Fact]
+    public void Templates_ReturnPortableDefinitionsWithExplicitSchemaAssumptions()
+    {
+        var controller = CreateController();
+        var templates = GetTemplates(controller);
+        Assert.Equal(6, templates.Count);
+        Assert.Equal(templates.Count, templates.Select(t => t.Definition.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal(4, templates.Count(t => t.Definition.Type == "Query"));
+        Assert.Equal(2, templates.Count(t => t.Definition.Type == "DML"));
+        Assert.All(templates, template =>
+        {
+            Assert.False(string.IsNullOrWhiteSpace(template.Title));
+            Assert.False(string.IsNullOrWhiteSpace(template.RequiredSchema));
+            Assert.Equal("hs-sql-agent.custom-tool", template.Definition.Format);
+            Assert.Equal(1, template.Definition.SchemaVersion);
+            Assert.NotEmpty(template.Definition.Parameters);
+        });
+        _toolServiceMock.VerifyNoOtherCalls();
+        _auditServiceMock.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("Postgres")]
+    [InlineData("MySQL")]
+    [InlineData("MsSqlServer")]
+    public Task Templates_ImportOnServerDatabasesCreatesOnlyDrafts(string provider)
+        => AssertTemplatesImportAsDrafts(provider);
+
+    [Theory]
+    [InlineData("Oracle")]
+    [InlineData("Sqlite")]
+    [InlineData("Firebird")]
+    public Task Templates_ImportOnOtherSupportedDatabasesCreatesOnlyDrafts(string provider)
+        => AssertTemplatesImportAsDrafts(provider);
+
+    [Fact]
+    public async Task Template_ImportedWithoutDestinationCannotCreateDraft()
+    {
+        var controller = CreateController();
+        var definition = GetTemplates(controller).First().Definition;
+        var db = new Mock<IDbManagementService>();
+        var result = await controller.Import(new ImportCustomToolRequest
+        {
+            DbManagementId = 0, Definition = definition
+        }, new Admin.Service.Services.SecurityPolicyRuntimeState(), db.Object, TestContext.Current.CancellationToken);
+        Assert.IsType<BadRequestObjectResult>(result);
+        db.VerifyNoOtherCalls();
+        _toolServiceMock.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Template_EditedToUnfilteredUpdateStillFailsClosed()
+    {
+        var controller = CreateController();
+        var update = GetTemplates(controller).Single(t => t.Definition.Name == "update_order_status").Definition;
+        var edited = new PortableCustomToolDefinition
+        {
+            Format = update.Format, SchemaVersion = update.SchemaVersion,
+            Name = update.Name, Description = update.Description, Type = update.Type,
+            SqlTemplate = "UPDATE orders SET status = {{status}}",
+            Parameters = update.Parameters.Where(p => p.Name == "status").ToArray()
+        };
+        var policy = new Admin.Service.Services.SecurityPolicyRuntimeState();
+        policy.SetCurrent(new SecurityPolicyModel { RequireWhereForUpdate = true, AllowFullTableUpdate = false });
+        var result = await controller.Import(new ImportCustomToolRequest
+        {
+            DbManagementId = 3, Definition = edited
+        }, policy, CreateDbService(3).Object, TestContext.Current.CancellationToken);
+        Assert.IsType<BadRequestObjectResult>(result);
+        _toolServiceMock.VerifyNoOtherCalls();
+    }
+
+    private static IReadOnlyList<CustomToolTemplateDefinition> GetTemplates(CustomSqlToolController controller)
+        => Assert.IsAssignableFrom<IReadOnlyList<CustomToolTemplateDefinition>>(
+            Assert.IsType<OkObjectResult>(controller.GetTemplates()).Value);
+
+    private async Task AssertTemplatesImportAsDrafts(string provider)
+    {
+        var controller = CreateController();
+        var templates = GetTemplates(controller);
+        var db = new Mock<IDbManagementService>();
+        db.Setup(s => s.GetDbByIdAsync(3, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DbManagementVM { Id = 3, SqlProvider = provider });
+        _toolServiceMock.Setup(s => s.CreateToolAsync(It.IsAny<CustomSqlTool>()))
+            .ReturnsAsync((CustomSqlTool draft) => { draft.Id = 44; return draft; });
+        foreach (var template in templates)
+        {
+            var result = await controller.Import(new ImportCustomToolRequest
+            {
+                DbManagementId = 3, Definition = template.Definition
+            }, new Admin.Service.Services.SecurityPolicyRuntimeState(), db.Object, TestContext.Current.CancellationToken);
+            Assert.True(result is CreatedAtActionResult,
+                $"{provider}/{template.Definition.Name}: {JsonSerializer.Serialize((result as ObjectResult)?.Value)}");
+            var draft = Assert.IsType<CustomSqlTool>(((CreatedAtActionResult)result).Value);
+            Assert.Equal(template.Definition.Name, draft.Name);
+            Assert.Equal(template.Definition.SqlTemplate, draft.SqlTemplate);
+            Assert.Equal(3, draft.DbManagementId);
+            Assert.Equal(CustomSqlToolStatuses.Draft, draft.Status);
+            Assert.Null(draft.PublishedRevisionId);
+            Assert.Null(draft.PublishedIdentity);
+        }
+        _toolServiceMock.Verify(s => s.CreateToolAsync(It.IsAny<CustomSqlTool>()), Times.Exactly(templates.Count));
+        _toolServiceMock.VerifyNoOtherCalls();
+        db.Verify(s => s.GetDbByIdAsync(3, false, It.IsAny<CancellationToken>()), Times.Exactly(templates.Count));
+        db.VerifyNoOtherCalls();
+    }
+
+    [Fact]
     public async Task Export_UsesRequestedRevisionWithoutPortableBindingOrLifecycleMetadata()
     {
         var controller = CreateController();
