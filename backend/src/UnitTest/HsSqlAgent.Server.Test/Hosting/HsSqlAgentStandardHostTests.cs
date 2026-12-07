@@ -3,6 +3,7 @@ using HsSqlAgent.Approvals.Webhook;
 using HsSqlAgent.Hosting;
 using HsSqlAgent.Server.Extensions;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
@@ -165,6 +166,104 @@ public sealed class HsSqlAgentStandardHostTests
         builder.AddHsSqlAgentEmbeddedHost("/sql-agent", hostAuthorizationPolicy: "Host.SqlAgent");
         using var app = builder.Build();
         Assert.Null(app.Services.GetService<Auth.Service.Interfaces.IAuthService>());
+    }
+
+    [Fact]
+    public void StandardHost_BindsCanonicalConfigurationWithLegacyFallback()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["RateLimiting:PermitLimit"] = "11";
+        builder.Configuration["RateLimiting:WindowSeconds"] = "60";
+        builder.Configuration["RateLimiter:PermitLimit"] = "25";
+        builder.Configuration["JwtSettings:AccessTokenExpirationMinutes"] = "15";
+        builder.Configuration["Authentication:LockoutMinutes"] = "20";
+        builder.Configuration["PasswordReset:SmtpEnableSsl"] = "false";
+        builder.Configuration["SqlConcurrency:LeaseSeconds"] = "45";
+        builder.Configuration["DmlApprovalStore:Provider"] = "Redis";
+        builder.Configuration["DmlApprovalStore:ConnectionString"] = "redis.example.test:6379";
+        builder.Configuration["DmlApprovalStore:KeyPrefix"] = "test:approval:";
+
+        builder.AddHsSqlAgentStandardHost();
+
+        using var services = builder.Services.BuildServiceProvider();
+        var runtime = services.GetRequiredService<HsSqlAgent.Server.Models.HsSqlAgentRuntimeOptions>();
+        var auth = services.GetRequiredService<HsSqlAgent.Server.Models.HsSqlAgentBuiltInAuthOptions>();
+        Assert.Equal(25, runtime.RateLimiter.PermitLimit);
+        Assert.Equal(60, runtime.RateLimiter.WindowSeconds);
+        Assert.Equal(45, runtime.SqlConcurrency.LeaseSeconds);
+        Assert.Equal("Redis", runtime.DmlApprovalStore.Provider);
+        Assert.Equal("redis.example.test:6379", runtime.DmlApprovalStore.ConnectionString);
+        Assert.Equal("test:approval:", runtime.DmlApprovalStore.KeyPrefix);
+        Assert.Equal(15, auth.Jwt.AccessTokenExpirationMinutes);
+        Assert.Equal(20, auth.Jwt.SignInLockoutMinutes);
+        Assert.False(auth.PasswordReset.SmtpEnableSsl);
+        Assert.Equal("Memory", runtime.Cache.Provider);
+    }
+
+    [Theory]
+    [InlineData("RateLimiting:PermitLimit", "RateLimiting:PermitLimit")]
+    [InlineData("SqlConcurrency:LeaseSeconds", "SqlConcurrency")]
+    [InlineData("JwtSettings:AccessTokenExpirationMinutes", "JwtSettings")]
+    [InlineData("PasswordReset:SmtpEnableSsl", "PasswordReset")]
+    [InlineData("Authentication:LockoutMinutes", "Authentication:LockoutMinutes")]
+    public void StandardHost_RejectsMalformedSettingWithoutEchoingItsValue(string key, string path)
+    {
+        var builder = CreateBuilder();
+        const string invalid = "invalid-sensitive-test-value";
+        builder.Configuration[key] = invalid;
+
+        var exception = Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentStandardHost());
+
+        Assert.Contains(path, exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(invalid, exception.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StandardHost_RejectsUnknownOwnedOption()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["SqlConcurrency:LeaseSecnds"] = "45";
+
+        var exception = Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentStandardHost());
+
+        Assert.Contains("SqlConcurrency", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EmbeddedHost_DoesNotBindDisabledIdentityOrHostTelemetry()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["Mcp:PublicEndpoint"] = "https://example.test/sql-agent/mcp";
+        builder.Configuration["JwtSettings:SecretKey"] = null;
+        builder.Configuration["JwtSettings:AccessTokenExpirationMinutes"] = "invalid";
+        builder.Configuration["Telemetry:PrometheusPort"] = "invalid";
+        builder.Services.AddAuthorization(options => options.AddPolicy("Host.SqlAgent", policy => policy.RequireAuthenticatedUser()));
+
+        builder.AddHsSqlAgentEmbeddedHost("/sql-agent", hostAuthorizationPolicy: "Host.SqlAgent");
+
+        using var app = builder.Build();
+        Assert.Null(app.Services.GetService<HsSqlAgent.Server.Models.HsSqlAgentBuiltInAuthOptions>());
+        Assert.Null(app.Services.GetService<HsSqlAgent.Server.Models.TelemetryOptions>());
+    }
+
+    [Fact]
+    public void StandardHost_UsesEffectiveConfigurationAndReplacesExplicitOidcScopes()
+    {
+        var builder = CreateBuilder();
+        using var json = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(
+            """{"JwtSettings":{"AccessTokenExpirationMinutes":12},"EnterpriseIdentity":{"Scopes":["openid","custom-profile"]}}"""));
+        builder.Configuration.AddJsonStream(json);
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["JwtSettings:AccessTokenExpirationMinutes"] = "27"
+        });
+
+        builder.AddHsSqlAgentStandardHost();
+
+        using var services = builder.Services.BuildServiceProvider();
+        var auth = services.GetRequiredService<HsSqlAgent.Server.Models.HsSqlAgentBuiltInAuthOptions>();
+        Assert.Equal(27, auth.Jwt.AccessTokenExpirationMinutes);
+        Assert.Equal(new[] { "openid", "custom-profile" }, auth.EnterpriseIdentity.Scopes);
     }
 
     private static WebApplicationBuilder CreateBuilder()

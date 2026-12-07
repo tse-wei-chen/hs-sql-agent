@@ -2,6 +2,7 @@ using HsSqlAgent.Approvals;
 using HsSqlAgent.Approvals.Webhook;
 using HsSqlAgent.Server.Extensions;
 using HsSqlAgent.Server.Middleware;
+using HsSqlAgent.Server.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -85,7 +86,7 @@ public static class HsSqlAgentStandardHostExtensions
 
         hs.AddHsSqlAgentAdminStore(options =>
         {
-            options.Provider = configuration["AdminDatabase:Provider"] ?? options.Provider;
+            BindSection(configuration, "AdminDatabase", options);
             options.ConnectionString = configuration["AdminDatabase:ConnectionString"]
                 ?? configuration["AppConnectionString"]
                 ?? throw new InvalidOperationException("Missing AdminDatabase:ConnectionString or AppConnectionString in configuration.");
@@ -99,38 +100,24 @@ public static class HsSqlAgentStandardHostExtensions
         {
             hs.AddHsSqlAgentBuiltInAuth(options =>
             {
-                options.Jwt.SecretKey = configuration["JwtSettings:SecretKey"] ?? string.Empty;
-                options.Jwt.Issuer = configuration["JwtSettings:Issuer"] ?? options.Jwt.Issuer;
-                options.Jwt.Audience = configuration["JwtSettings:Audience"] ?? options.Jwt.Audience;
+                BindSection(configuration, "JwtSettings", options.Jwt);
+                options.Jwt.SignInLockoutThreshold = ReadSetting(configuration,
+                    "Authentication:LockoutThreshold", options.Jwt.SignInLockoutThreshold);
+                options.Jwt.SignInLockoutMinutes = ReadSetting(configuration,
+                    "Authentication:LockoutMinutes", options.Jwt.SignInLockoutMinutes);
+                BindSection(configuration, "PasswordReset", options.PasswordReset);
 
-                if (int.TryParse(configuration["JwtSettings:AccessTokenExpirationMinutes"], out var accessTokenExpiration))
-                    options.Jwt.AccessTokenExpirationMinutes = accessTokenExpiration;
-                if (int.TryParse(configuration["JwtSettings:RefreshTokenExpirationDays"], out var refreshTokenExpiration))
-                    options.Jwt.RefreshTokenExpirationDays = refreshTokenExpiration;
-                if (int.TryParse(configuration["Authentication:LockoutThreshold"], out var lockoutThreshold))
-                    options.Jwt.SignInLockoutThreshold = lockoutThreshold;
-                if (int.TryParse(configuration["Authentication:LockoutMinutes"], out var lockoutMinutes))
-                    options.Jwt.SignInLockoutMinutes = lockoutMinutes;
-
-                options.PasswordReset.BaseUrl = configuration["PasswordReset:BaseUrl"] ?? options.PasswordReset.BaseUrl;
-                if (int.TryParse(configuration["PasswordReset:ExpirationMinutes"], out var resetExpiration))
-                    options.PasswordReset.ExpirationMinutes = resetExpiration;
-                options.PasswordReset.SmtpHost = configuration["PasswordReset:SmtpHost"] ?? string.Empty;
-                if (int.TryParse(configuration["PasswordReset:SmtpPort"], out var smtpPort))
-                    options.PasswordReset.SmtpPort = smtpPort;
-                if (bool.TryParse(configuration["PasswordReset:SmtpEnableSsl"], out var smtpSsl))
-                    options.PasswordReset.SmtpEnableSsl = smtpSsl;
-                options.PasswordReset.SmtpUsername = configuration["PasswordReset:SmtpUsername"] ?? string.Empty;
-                options.PasswordReset.SmtpPassword = configuration["PasswordReset:SmtpPassword"] ?? string.Empty;
-                options.PasswordReset.SmtpFrom = configuration["PasswordReset:SmtpFrom"] ?? string.Empty;
-
-                configuration.GetSection("EnterpriseIdentity").Bind(options.EnterpriseIdentity);
+                // The binder appends to existing lists. Explicit scopes replace
+                // defaults instead of inheriting extra grants from the defaults.
+                if (configuration.GetSection("EnterpriseIdentity:Scopes").GetChildren().Any())
+                    options.EnterpriseIdentity.Scopes.Clear();
+                BindSection(configuration, "EnterpriseIdentity", options.EnterpriseIdentity);
             });
         }
 
         hs.AddHsSqlAgentMcp(options =>
         {
-            configuration.GetSection("Mcp").Bind(options);
+            BindSection(configuration, "Mcp", options);
             options.HmacSecretKey = configuration["McpKeySettings:HmacSecretKey"] ?? string.Empty;
         });
 
@@ -144,7 +131,7 @@ public static class HsSqlAgentStandardHostExtensions
         {
             hs.AddHsSqlAgentTelemetry(options =>
             {
-                configuration.GetSection("Telemetry").Bind(options);
+                BindSection(configuration, "Telemetry", options);
             });
 
             builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
@@ -217,57 +204,62 @@ public static class HsSqlAgentStandardHostExtensions
         return app;
     }
 
-    private static void ConfigureRuntime(
-        HsSqlAgent.Server.Models.HsSqlAgentRuntimeOptions options,
-        IConfiguration configuration)
+    private static void ConfigureRuntime(HsSqlAgentRuntimeOptions options, IConfiguration configuration)
     {
-        configuration.GetSection("SecretProtection").Bind(options.SecretProtection);
-        configuration.GetSection("Bootstrap").Bind(options.Bootstrap);
-        configuration.GetSection("Operability").Bind(options.Operability);
+        BindSection(configuration, "SecretProtection", options.SecretProtection);
+        BindSection(configuration, "Bootstrap", options.Bootstrap);
+        BindSection(configuration, "Operability", options.Operability);
+        BindSection(configuration, "CacheConfig", options.Cache);
+        BindSection(configuration, "RateLimiter", options.RateLimiter);
+        BindSection(configuration, "SecurityPolicySync", options.SecurityPolicySync);
+        BindSection(configuration, "OutboundDeliverySync", options.OutboundDeliverySync);
+        BindSection(configuration, "SqlConcurrency", options.SqlConcurrency);
+        BindSection(configuration, "DmlApprovalStore", options.DmlApprovalStore);
 
-        if (int.TryParse(configuration["RateLimiting:PermitLimit"], out var permitLimit))
-            options.RateLimiter.PermitLimit = permitLimit;
-        if (int.TryParse(configuration["RateLimiting:WindowSeconds"], out var windowSeconds))
-            options.RateLimiter.WindowSeconds = windowSeconds;
+        // Preserve existing aliases and connection fallback order. A canonical
+        // RateLimiter value takes precedence over its historical RateLimiting key.
+        if (configuration["RateLimiter:PermitLimit"] is null)
+            options.RateLimiter.PermitLimit = ReadSetting(configuration,
+                "RateLimiting:PermitLimit", options.RateLimiter.PermitLimit);
+        if (configuration["RateLimiter:WindowSeconds"] is null)
+            options.RateLimiter.WindowSeconds = ReadSetting(configuration,
+                "RateLimiting:WindowSeconds", options.RateLimiter.WindowSeconds);
 
-        options.RateLimiter.Provider = configuration["RateLimiter:Provider"] ?? options.RateLimiter.Provider;
         options.RateLimiter.ConnectionString = configuration["RateLimiter:ConnectionString"]
-            ?? configuration["CacheConfig:ConnectionString"]
-            ?? options.RateLimiter.ConnectionString;
-        options.RateLimiter.FailureMode = configuration["RateLimiter:FailureMode"] ?? options.RateLimiter.FailureMode;
-        options.RateLimiter.KeyPrefix = configuration["RateLimiter:KeyPrefix"] ?? options.RateLimiter.KeyPrefix;
-
-        options.SecurityPolicySync.Provider = configuration["SecurityPolicySync:Provider"] ?? options.SecurityPolicySync.Provider;
+            ?? options.Cache.ConnectionString;
         options.SecurityPolicySync.ConnectionString = configuration["SecurityPolicySync:ConnectionString"]
-            ?? configuration["RateLimiter:ConnectionString"]
-            ?? configuration["CacheConfig:ConnectionString"]
-            ?? options.SecurityPolicySync.ConnectionString;
-        options.SecurityPolicySync.KeyPrefix = configuration["SecurityPolicySync:KeyPrefix"]
-            ?? options.SecurityPolicySync.KeyPrefix;
-        if (int.TryParse(configuration["SecurityPolicySync:RefreshIntervalSeconds"], out var refreshInterval))
-            options.SecurityPolicySync.RefreshIntervalSeconds = refreshInterval;
-
-        options.OutboundDeliverySync.Provider = configuration["OutboundDeliverySync:Provider"] ?? options.OutboundDeliverySync.Provider;
+            ?? options.RateLimiter.ConnectionString;
         options.OutboundDeliverySync.ConnectionString = configuration["OutboundDeliverySync:ConnectionString"]
-            ?? configuration["RateLimiter:ConnectionString"]
-            ?? configuration["CacheConfig:ConnectionString"]
-            ?? options.OutboundDeliverySync.ConnectionString;
-        options.OutboundDeliverySync.KeyPrefix = configuration["OutboundDeliverySync:KeyPrefix"]
-            ?? options.OutboundDeliverySync.KeyPrefix;
-
-        options.SqlConcurrency.Provider = configuration["SqlConcurrency:Provider"] ?? options.SqlConcurrency.Provider;
+            ?? options.RateLimiter.ConnectionString;
         options.SqlConcurrency.ConnectionString = configuration["SqlConcurrency:ConnectionString"]
-            ?? configuration["RateLimiter:ConnectionString"]
-            ?? configuration["CacheConfig:ConnectionString"]
-            ?? options.SqlConcurrency.ConnectionString;
-        options.SqlConcurrency.FailureMode = configuration["SqlConcurrency:FailureMode"] ?? options.SqlConcurrency.FailureMode;
-        options.SqlConcurrency.Key = configuration["SqlConcurrency:Key"] ?? options.SqlConcurrency.Key;
-        if (int.TryParse(configuration["SqlConcurrency:LeaseSeconds"], out var leaseSeconds))
-            options.SqlConcurrency.LeaseSeconds = leaseSeconds;
+            ?? options.RateLimiter.ConnectionString;
+    }
 
-        options.Cache.Provider = configuration["CacheConfig:Provider"] ?? options.Cache.Provider;
-        options.Cache.ConnectionString = configuration["CacheConfig:ConnectionString"] ?? options.Cache.ConnectionString;
-        options.Cache.KeyPrefix = configuration["CacheConfig:KeyPrefix"] ?? options.Cache.KeyPrefix;
+    // Use the framework's typed binder for owned sections only. Do not scan
+    // unrelated host configuration or forward conversion exceptions: their
+    // inner exceptions can include credentials supplied as malformed values.
+    private static void BindSection(IConfiguration configuration, string path, object options)
+    {
+        try
+        {
+            configuration.GetSection(path).Bind(options, binder => binder.ErrorOnUnknownConfiguration = true);
+        }
+        catch (InvalidOperationException)
+        {
+            throw new InvalidOperationException($"Configuration section '{path}' contains an invalid value or unknown setting.");
+        }
+    }
+
+    private static T ReadSetting<T>(IConfiguration configuration, string path, T defaultValue)
+    {
+        try
+        {
+            return configuration.GetValue(path, defaultValue)!;
+        }
+        catch (InvalidOperationException)
+        {
+            throw new InvalidOperationException($"Configuration setting '{path}' has an invalid {typeof(T).Name} value.");
+        }
     }
 
     private static StandardDmlApprovalProvider ConfigureDmlApproval(
@@ -291,7 +283,7 @@ public static class HsSqlAgentStandardHostExtensions
 
             services.AddHsSqlAgentWebhookApproval(options =>
             {
-                configuration.GetSection("DmlApproval:Webhook").Bind(options);
+                BindSection(configuration, "DmlApproval:Webhook", options);
                 // Binding occurs when options are resolved; also check the effective
                 // bound URL rather than trusting an earlier configuration read.
                 if (publicEmbeddedCallbackPath is not null &&
