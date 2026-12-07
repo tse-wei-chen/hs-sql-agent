@@ -35,7 +35,7 @@ The standard host owns HsSqlAgent's built-in runtime, Admin Store, built-in iden
 
 ### Configuration binding (develop)
 
-Standard and embedded hosting consume the host's existing ASP.NET Core configuration, without adding providers or replacing their order. ToolBox uses the default configuration pipeline: base JSON, environment-specific JSON, development user secrets, environment variables, then command-line arguments (highest precedence). Configure ordinary settings in JSON and inject secrets through the host's protected providers. Existing environment variables remain accepted.
+Standard and embedded hosting consume the host's existing ASP.NET Core configuration, without adding providers or replacing their order. ToolBox uses the default configuration pipeline: base JSON, environment-specific JSON, development user secrets, optional mounted secret files, environment variables, then command-line arguments (highest precedence). Configure ordinary settings in JSON and inject secrets through the host's protected providers. Existing environment variables remain accepted.
 
 Selected HsSqlAgent-owned sections use typed binding and reject unknown properties or invalid types rather than silently using defaults. Diagnostics identify the owning section (or exact legacy scalar key) without exposing conversion exception values. An embedded host's unselected identity and telemetry options are not validated. Restart after changing runtime configuration; this is not a live configuration reload contract.
 
@@ -87,6 +87,43 @@ The empty values above are placeholders, not usable credentials. New keys requir
 Resource names start with a lowercase ASCII letter, then lowercase letters/digits separated optionally by single hyphens or underscores, up to 100 characters. MCP key names must be globally unique across all bootstrap databases (not just within each database). Keep existing identifiers exactly, including case; existing identifiers outside this naming convention must stay on the legacy indexed format until an explicit identity migration is supported. Do not move a key between databases as part of format migration. Mixed named/indexed resources and stale indexed overrides fail instead of being silently merged. An optional explicit `BootstrapId` must equal the resource name. The public modular Server List options remain unchanged.
 
 Convert all database and key paths together, remove old indexed environment overrides, keep the same Admin Store and protection/HMAC keys, and restart. Removing an entry does not delete existing resources. The new named shape is a configuration adapter, not a reconciliation or deletion engine.
+
+### Named connections and secret files (develop)
+
+Declare each infrastructure connection once using its driver's normal connection string syntax. Non-secret connection options stay in JSON. Supply a separate password through protected configuration when required:
+
+```json
+{
+  "Connections": {
+    "admin": {
+      "Provider": "Postgres",
+      "ConnectionString": "Host=postgres;Port=5432;Database=hsqlagent;Username=agent;SSL Mode=Require"
+    },
+    "redis-main": {
+      "Provider": "Redis",
+      "ConnectionString": "redis:6379"
+    }
+  },
+  "AdminDatabase": { "Connection": "admin" },
+  "CacheConfig": { "Connection": "redis-main" },
+  "RateLimiter": { "Connection": "redis-main", "FailureMode": "FailClosed" },
+  "SecurityPolicySync": { "Connection": "redis-main" },
+  "OutboundDeliverySync": { "Connection": "redis-main" },
+  "SqlConcurrency": { "Connection": "redis-main", "FailureMode": "FailClosed" },
+  "DmlApprovalStore": { "Connection": "redis-main" }
+}
+```
+
+This example explicitly selects all six Redis-backed capabilities; selecting a single connection does not implicitly enable other capabilities. For a single-node SQLite Admin Store, use Provider `Sqlite` with a normal SQLite connection string. Each consumer retains its independent prefix, lease, failure mode and other policy options. The existing distributed SQL-concurrency topology and FailClosed restrictions still apply. Shared configuration is not a shared connection pool or an HA guarantee.
+
+```dotenv
+Connections__admin__Password=
+Connections__redis-main__Password=
+```
+
+Use one password source: do not also put a password inside the named connection string. Alternatively inject the complete connection string as a secret. PostgreSQL and Redis use their native driver parsers; separate SQLite passwords are not supported. A Redis password that cannot round-trip through the driver's connection-string syntax is rejected, rather than interpreted as other options. References use the same lowercase name convention as named Bootstrap resources; AdminDatabase accepts Sqlite/Postgres and distributed consumers accept Redis. Missing or incompatible references and combinations with legacy Provider/ConnectionString fail. Remove old overrides when migrating. Legacy inline connection strings and their existing fallback order remain supported; a named connection is not implicitly inherited by a legacy consumer.
+
+For the standalone Docker image, mount secret files under `/run/secrets` using the same double-underscore names (for example `Connections__admin__Password`, `JwtSettings__SecretKey`, or `SecretProtection__DatabasePasswords__Keys__db-1`). The native .NET Key-per-file provider loads those files between JSON/user secrets and environment variables. Environment and CLI overrides retain their normal precedence. Keep the files private, mount read-only and restart after a change. Do not put ordinary settings or unrelated files in that directory. No custom substitution syntax or secret manager is required. Embedded NuGet consumers retain ownership of their provider pipeline; they can register the standard `AddKeyPerFile` provider themselves before calling the Hosting preset, with their chosen precedence.
 
 ### Required secret protection configuration
 

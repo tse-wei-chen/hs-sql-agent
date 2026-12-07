@@ -17,7 +17,8 @@ trap cleanup EXIT
 # must override Production, and CLI must override both env and host URLs.
 cat > "$work/appsettings.json" <<'JSON'
 {
-  "AdminDatabase": {"Provider":"Sqlite","ConnectionString":"Data Source=/tmp/config-smoke.db"},
+  "Connections": {"admin":{"Provider":"Sqlite","ConnectionString":"Data Source=/tmp/config-smoke.db"}},
+  "AdminDatabase": {"Connection":"admin"},
   "Mcp": {"PublicEndpoint":"http://localhost:8080/mcp"},
   "RateLimiter": {"PermitLimit":"invalid-base"},
   "SqlConcurrency": {"LeaseSeconds":"invalid-base"},
@@ -35,10 +36,17 @@ cat > "$work/appsettings.Production.json" <<'JSON'
 {
   "RateLimiter": {"PermitLimit":0},
   "SqlConcurrency": {"LeaseSeconds":"invalid-production"},
-  "JwtSettings": {"AccessTokenExpirationMinutes":"invalid-production"}
+  "JwtSettings": {"AccessTokenExpirationMinutes":"invalid-production","SecretKey":"invalid-json-secret"}
 }
 JSON
 chmod 644 "$work/appsettings.json" "$work/appsettings.Production.json"
+
+mkdir "$work/mounted-secrets"
+printf '%s\n' "$(openssl rand -hex 32)" > "$work/mounted-secrets/JwtSettings__SecretKey"
+printf '%s\n' "$(openssl rand -hex 32)" > "$work/mounted-secrets/Bootstrap__Databases__inventory__McpKeys__inventory-reader__Key"
+# Environment must override the mounted file for sales; the file-only
+# inventory key proves the mounted secret provider is actually consumed.
+printf '%s\n' "$(openssl rand -hex 32)" > "$work/mounted-secrets/Bootstrap__Databases__sales__McpKeys__sales-reader__Key"
 
 {
   printf 'ASPNETCORE_ENVIRONMENT=Production\nASPNETCORE_URLS=http://+:8089\n'
@@ -49,14 +57,13 @@ chmod 644 "$work/appsettings.json" "$work/appsettings.Production.json"
   printf 'SecretProtection__DmlPayloads__Keys__dml-1=%s\n' "$(openssl rand -base64 32)"
   printf 'SecretProtection__DmlFingerprintKey=%s\n' "$(openssl rand -base64 32)"
   printf 'McpKeySettings__HmacSecretKey=%s\n' "$(openssl rand -hex 32)"
-  printf 'JwtSettings__SecretKey=%s\n' "$(openssl rand -hex 32)"
   printf 'Bootstrap__Databases__sales__McpKeys__sales-reader__Key=%s\n' "$(openssl rand -hex 32)"
-  printf 'Bootstrap__Databases__inventory__McpKeys__inventory-reader__Key=%s\n' "$(openssl rand -hex 32)"
 } > "$work/secrets.env"
 
 container="$(docker run -d --env-file "$work/secrets.env" \
   --mount "type=bind,source=$work/appsettings.json,target=/app/appsettings.json,readonly" \
   --mount "type=bind,source=$work/appsettings.Production.json,target=/app/appsettings.Production.json,readonly" \
+  --mount "type=bind,source=$work/mounted-secrets,target=/run/secrets,readonly" \
   -p 127.0.0.1::8080 "$image" \
   --urls=http://+:8080 --JwtSettings:AccessTokenExpirationMinutes=15)"
 address="$(docker port "$container" 8080/tcp)"
@@ -74,15 +81,18 @@ for ((attempt=0; attempt<60; attempt++)); do
     # A graceful SQLite shutdown normally checkpoints the WAL. If present,
     # copy it as well so inspection sees the complete committed state.
     docker cp "$container:/tmp/config-smoke.db-wal" "$work/admin.db-wal" 2>/dev/null || true
-    python3 - "$work/admin.db" "$work/secrets.env" <<'PY'
+    python3 - "$work/admin.db" "$work/secrets.env" "$work/mounted-secrets" <<'PY'
 import base64
 import hashlib
 import hmac
+from pathlib import Path
 import sqlite3
 import sys
 
 with open(sys.argv[2], encoding="utf-8") as file:
-    secrets = dict(line.rstrip("\n").split("=", 1) for line in file)
+    environment = dict(line.rstrip("\n").split("=", 1) for line in file)
+secrets = {file.name: file.read_text().rstrip("\n") for file in Path(sys.argv[3]).iterdir()}
+secrets.update(environment)
 with sqlite3.connect(sys.argv[1]) as db:
     rows = db.execute("""
         SELECT d.BootstrapId, k.BootstrapId, k.KeyHash, k.AllowedTools
@@ -100,7 +110,7 @@ for database, key, stored_hash, tools in rows:
     raw = secrets[f"Bootstrap__Databases__{database}__McpKeys__{key}__Key"]
     digest = hmac.new(secrets["McpKeySettings__HmacSecretKey"].encode(), raw.encode(), hashlib.sha256).digest()
     assert hmac.compare_digest(stored_hash, base64.b64encode(digest).decode()), "Named secret binding mismatch"
-print("Named Docker bootstrap secret binding and read-only grants verified.")
+print("Named Docker connection, mounted file secrets, environment override and read-only grants verified.")
 PY
     exit 0
   fi
