@@ -39,7 +39,7 @@ done
 mode="$(stat -c '%a' "$file" 2>/dev/null || stat -f '%Lp' "$file")"
 [[ "$mode" == 600 ]] || fail "Generated .env must have mode 600"
 [[ "$(grep -c '^[A-Za-z_].*=' "$file")" == 5 ]] || fail "Unexpected environment settings"
-cmp -s "$work/fresh/appsettings.json" "$root/deploy/standalone/appsettings.Sample.json" || fail "Standalone configuration differs from template"
+cmp -s "$work/fresh/appsettings.json" <(sed 's|../appsettings.schema.json|deploy/appsettings.schema.json|' "$root/deploy/standalone/appsettings.Sample.json") || fail "Standalone configuration differs from template"
 
 # Existing configuration: rerun must not alter previously issued credentials.
 cp "$file" "$work/original"
@@ -73,7 +73,7 @@ cp "$root/.env.distributed.example" "$work/distributed/.env.distributed.example"
 (cd "$work/distributed" && bash "$root/scripts/init-env.sh" --distributed) > "$work/distributed/output"
 [[ "$(grep -c '^[A-Za-z_].*=' "$work/distributed/.env.distributed")" == 6 ]] || fail "Distributed secrets count"
 [[ "$(grep -E '^[A-Za-z_].*=' "$work/distributed/.env.distributed" | cut -d= -f2- | sort -u | wc -l | tr -d ' ')" == 6 ]] || fail "Distributed reused secret"
-cmp -s "$work/distributed/appsettings.distributed.json" "$root/deploy/distributed/appsettings.Sample.json" || fail "Distributed configuration differs from template"
+cmp -s "$work/distributed/appsettings.distributed.json" <(sed 's|../appsettings.schema.json|deploy/appsettings.schema.json|' "$root/deploy/distributed/appsettings.Sample.json") || fail "Distributed configuration differs from template"
 [[ "$(stat -c '%a' "$work/distributed/.env.distributed" 2>/dev/null || stat -f '%Lp' "$work/distributed/.env.distributed")" == 600 ]] || fail "Distributed secrets must be private"
 
 fixture existing_config

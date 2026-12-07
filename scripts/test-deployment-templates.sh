@@ -31,9 +31,33 @@ rm .env
 bash "$root/scripts/init-env.sh"
 active=(docker compose -p "$project" -f docker-compose.yml)
 "${active[@]}" config --quiet
+# Run the exact container CLI before startup. It must not create the Admin
+# Store or data protection key directory, even when the path is configured.
+"${active[@]}" run --rm --no-deps hs-sql-agent config validate > "$work/validate.log" 2>&1
+grep -q '^PASS Configuration:' "$work/validate.log"
+[[ ! -e data/hsqlagent.db && ! -e data/data-protection-keys ]]
+if "${active[@]}" run --rm --no-deps -e JwtSettings__SecretKey=fixture-invalid-secret hs-sql-agent config validate > "$work/invalid.log" 2>&1; then
+  echo "Validation accepted a missing/short signing key." >&2
+  exit 1
+fi
+grep -q '^FAIL JwtSettings:SecretKey:' "$work/invalid.log"
+! grep -q 'fixture-invalid-secret' "$work/invalid.log"
+if "${active[@]}" run --rm --no-deps -e DmlApproval__Provider=Webhook hs-sql-agent config validate > "$work/webhook.log" 2>&1; then
+  echo "Validation accepted incomplete webhook configuration." >&2
+  exit 1
+fi
+grep -q '^FAIL DmlApproval:Webhook:' "$work/webhook.log"
+if "${active[@]}" run --rm --no-deps hs-sql-agent config doctor > "$work/uninitialized.log" 2>&1; then
+  echo "Doctor incorrectly reported an absent SQLite store healthy." >&2
+  exit 1
+fi
+grep -q '^FAIL AdminDatabase:' "$work/uninitialized.log"
+[[ ! -e data/hsqlagent.db && ! -e data/data-protection-keys ]]
 "${active[@]}" up -d --wait --wait-timeout 180 --no-build
 [[ "$(curl --fail --silent --max-time 5 http://127.0.0.1:8080/api/Auth/first-run)" == true ]]
 [[ -s data/hsqlagent.db ]]
+"${active[@]}" exec -T hs-sql-agent dotnet ToolBox.dll config doctor > "$work/sqlite-doctor.log"
+grep -q '^PASS AdminDatabase:' "$work/sqlite-doctor.log"
 "${active[@]}" down --remove-orphans
 active=()
 # Separate fresh directories; never reuse real deployment data.
@@ -49,6 +73,16 @@ active=(docker compose --env-file .env.distributed -p "$project" -f docker-compo
 [[ ! -e data/hsqlagent.db ]]
 [[ "$("${active[@]}" exec -T postgres psql -U hsqlagent -d hsqlagent -tAc 'SELECT count(*) FROM "__AdminMigrationsHistory";')" =~ ^[1-9][0-9]*$ ]]
 [[ "$("${active[@]}" exec -T redis redis-cli ping)" == PONG ]]
+"${active[@]}" exec -T hs-sql-agent dotnet ToolBox.dll config doctor > "$work/distributed-doctor.log"
+grep -q '^PASS AdminDatabase:' "$work/distributed-doctor.log"
+grep -q '^PASS Redis (CacheConfig, RateLimiter, SecurityPolicySync, OutboundDeliverySync, SqlConcurrency, DmlApprovalStore):' "$work/distributed-doctor.log"
+# Exercise a real failed authentication without printing the supplied password.
+if "${active[@]}" exec -T -e Connections__admin__Password=fixture-wrong-password hs-sql-agent dotnet ToolBox.dll config doctor > "$work/failed-doctor.log" 2>&1; then
+  echo "Doctor accepted invalid PostgreSQL credentials." >&2
+  exit 1
+fi
+grep -q '^FAIL AdminDatabase:' "$work/failed-doctor.log"
+! grep -q 'fixture-wrong-password' "$work/failed-doctor.log"
 for service in postgres redis; do
   bindings="$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$("${active[@]}" ps -q "$service")")"
   [[ "$bindings" == '{}' || "$bindings" == null ]]

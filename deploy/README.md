@@ -31,6 +31,23 @@ docker compose -f docker-compose.demo.yml up -d --build
 
 Isolated private `.demo/.env`, `.demo/appsettings.json`, read-only sample DB and independent Admin Store. No automatic MCP key is issued.
 
+## Validate configuration and diagnose dependencies
+
+The generated JSON includes a local JSON Schema reference for editor completion and type checking. Keep `deploy/appsettings.schema.json` beside the repository's deployment templates (or adjust the relative `$schema` path when copying the file elsewhere). The schema describes canonical JSON and legacy shapes; it intentionally does not require secret values in JSON, resolve configuration overlays, verify references or replace runtime validation.
+
+After building/pulling a compatible image and initializing the configuration:
+
+```bash
+docker compose run --rm --no-deps hs-sql-agent config validate
+docker compose exec hs-sql-agent dotnet ToolBox.dll config doctor
+```
+
+For distributed mode use the same `--env-file .env.distributed -f docker-compose.distributed.yml` flags as startup. Outside containers, run `dotnet ToolBox.dll config validate` or `dotnet ToolBox.dll config doctor` with the same configuration providers as startup. Both accept ordinary ASP.NET Core configuration arguments after the subcommand.
+
+`validate` reuses standard Hosting registration and native connection-string parsing; it does not build or start the HTTP host, create the Admin Store, provision resources or contact network dependencies. It checks selected configuration and the webhook options without making an approval request. `doctor` additionally opens the configured Admin Store and executes SELECT 1 (SQLite read-only mode, no automatic file creation), and PINGs each distinct selected Redis connection. A fresh uninitialized SQLite file fails doctor until initialized. Results contain code-owned setting areas and no raw connection strings, credentials or exception dumps. Exit code 0 means the selected checks passed, 1 means a check failed, 2 means incorrect command usage.
+
+These are intentionally bounded checks, not proof of successful schema migration, bootstrap identity/secret availability in an existing store, OIDC discovery, SMTP delivery, target database SQL, public endpoint routing or full production readiness. Use normal host startup and real health/operability checks for those contracts.
+
 ## Secrets and ordinary settings
 
 Set JWT, HMAC and protection keys only in the secret file; optional secrets use canonical .NET configuration keys (for example `Connections__admin__Password`, `EnterpriseIdentity__ClientSecret`, `PasswordReset__SmtpPassword`, or named Bootstrap key/password paths). For a feature not enabled in JSON, do not add its secret. Mounting files at `/run/secrets` is supported by the image; for a file-only deployment use your own Compose environment/secret declarations instead of the example's required env-file bindings. Use protected secret storage in production. Never commit env files, mounted secrets or local appsettings. The sample requires canonical secret names and rejects an old short-name env file. Do not export conflicting environment variables. For optional secrets containing Compose interpolation characters, use Compose quoting rules or mounted files. Back up the data, signing keys and encryption keys securely. Preserve existing key IDs and key-ring entries.
