@@ -56,7 +56,10 @@ cleanup() {
 }
 trap cleanup EXIT
 config_tmp="$(mktemp "$settings.tmp.XXXXXX")"
-cp "$root/deploy/$profile/appsettings.Sample.json" "$config_tmp"
+# The copied file lives at the deployment root (or one level below for demo).
+schema_path=deploy/appsettings.schema.json
+[[ "$profile" != demo ]] || schema_path=../deploy/appsettings.schema.json
+sed "s|../appsettings.schema.json|$schema_path|" "$root/deploy/$profile/appsettings.Sample.json" > "$config_tmp"
 chmod 644 "$config_tmp"
 
 while IFS= read -r line || [[ -n "$line" ]]; do

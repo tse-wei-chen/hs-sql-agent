@@ -522,6 +522,17 @@ public sealed class HsSqlAgentStandardHostTests
         Assert.Contains("requires FailClosed", error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void StandardHost_RejectsIncompleteWebhookDuringRegistration()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["DmlApproval:Provider"] = "Webhook";
+
+        var error = Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentStandardHost());
+
+        Assert.Contains("Webhook approval Endpoint", error.Message, StringComparison.Ordinal);
+    }
+
     private static WebApplicationBuilder CreateBuilder()
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions

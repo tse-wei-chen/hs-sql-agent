@@ -43,6 +43,8 @@ Selected HsSqlAgent-owned sections use typed binding and reject unknown properti
 
 The standalone URL setting uses the standard `urls` key first, with the existing `ASPNETCORE_URLS` configuration key retained as a fallback. No public NuGet options types or Bootstrap identifiers change in this step.
 
+For editor assistance, use the [configuration JSON Schema](https://github.com/tse-wei-chen/hs-sql-agent/blob/develop/deploy/appsettings.schema.json). The standalone ToolBox also exposes `config validate` and `config doctor`, documented in the [deployment guide](https://github.com/tse-wei-chen/hs-sql-agent/blob/develop/deploy/README.md). These commands share standard Hosting registration but do not start the host or migrate the store. Embedded applications still own their provider pipeline and host startup checks.
+
 ### Named bootstrap resources (develop)
 
 Prefer named objects for new deployments. The object name is the existing persisted `BootstrapId`; do not repeat it or rename it when migrating a live resource.

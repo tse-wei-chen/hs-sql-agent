@@ -67,6 +67,7 @@ assert(service.volumes.some(v => v.source === work + '/.demo/sample' && v.target
 assert(service.volumes.some(v => v.source === work + '/.demo/data' && v.target === '/app/data' && !v.read_only));
 assert(service.volumes.some(v => v.source === work + '/.demo/appsettings.json' && v.target === '/app/appsettings.json' && v.read_only === true));
 const settings = JSON.parse(fs.readFileSync(work + '/.demo/appsettings.json', 'utf8'));
+assert.equal(settings.$schema, '../deploy/appsettings.schema.json');
 assert.equal(settings.Connections.admin.ConnectionString, 'Data Source=/app/data/hsqlagent.db');
 assert.equal(settings.AdminDatabase.Connection, 'admin');
 assert.equal(settings.Bootstrap.Databases['demo-sales'].Provider, 'Sqlite');

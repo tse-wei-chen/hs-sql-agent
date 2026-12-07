@@ -286,15 +286,19 @@ public static class HsSqlAgentStandardHostExtensions
                  !MatchesEmbeddedCallback(callback, publicEmbeddedCallbackPath)))
                 throw new InvalidOperationException("DmlApproval:Webhook:CallbackUrl must match the embedded public callback path.");
 
-            services.AddHsSqlAgentWebhookApproval(options =>
+            void ConfigureWebhook(WebhookApprovalOptions options)
             {
                 BindSection(configuration, "DmlApproval:Webhook", options);
-                // Binding occurs when options are resolved; also check the effective
-                // bound URL rather than trusting an earlier configuration read.
                 if (publicEmbeddedCallbackPath is not null &&
                     !MatchesEmbeddedCallback(options.CallbackUrl, publicEmbeddedCallbackPath))
                     throw new InvalidOperationException("DmlApproval:Webhook:CallbackUrl must match the embedded public callback path.");
-            });
+                WebhookApprovalServiceCollectionExtensions.ValidateOptions(options);
+            }
+
+            // Fail invalid standard-host configuration before any store migration,
+            // and use the same check when the options are subsequently resolved.
+            ConfigureWebhook(new WebhookApprovalOptions());
+            services.AddHsSqlAgentWebhookApproval(ConfigureWebhook);
             return StandardDmlApprovalProvider.Webhook;
         }
 
