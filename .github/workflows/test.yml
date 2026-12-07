@@ -1229,6 +1229,9 @@ jobs:
       - name: Verify Kubernetes manifest rendering and restricted runtime
         shell: bash
         run: bash scripts/test-restricted-deployment.sh hs-sql-agent:ci
+      - name: Verify persisted legacy deployment configuration cutover
+        shell: bash
+        run: bash scripts/test-deployment-migration.sh hs-sql-agent:ci
 
 
   admin-api-openapi:

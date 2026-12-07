@@ -8,7 +8,8 @@ import { spawnSync } from 'node:child_process';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const schema = JSON.parse(fs.readFileSync(path.join(root, 'deploy/appsettings.schema.json'), 'utf8'));
-const fail = message => { throw new Error(message); };
+class MigrationError extends Error {}
+const fail = message => { throw new MigrationError(message); };
 const object = () => Object.create(null);
 const namePattern = /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/;
 const services = ['CacheConfig', 'RateLimiter', 'SecurityPolicySync', 'OutboundDeliverySync', 'SqlConcurrency'];
@@ -289,8 +290,8 @@ try {
 } catch (error) {
   // Only messages from explicit validation errors are suitable for display.
   // Filesystem/driver errors may contain arbitrary values or filenames.
-  console.error('Migration refused: ' + (error.code || error instanceof TypeError || error instanceof SyntaxError
-    ? 'invalid input or filesystem operation; inspect source configuration privately.' : error.message));
+  console.error('Migration refused: ' + (error instanceof MigrationError ? error.message
+    : 'invalid input or filesystem operation; inspect source configuration privately.'));
   process.exitCode = 1;
 }
 , () => '$');
