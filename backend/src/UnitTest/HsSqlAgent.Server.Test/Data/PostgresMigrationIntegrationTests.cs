@@ -1,6 +1,15 @@
 using Admin.Service.Data;
 using Admin.Service.Data.Entites;
 using Auth.Service.Data;
+using Admin.Service.Interfaces;
+using Admin.Service.Models;
+using Admin.Service.Services;
+using HsSqlAgent.Server.Controllers;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
+using Moq;
+using Npgsql;
 using HsSqlAgent.Server.Extensions;
 using HsSqlAgent.Server.Models;
 using Microsoft.EntityFrameworkCore;
@@ -232,5 +241,109 @@ public sealed class PostgresMigrationIntegrationTests(PostgresMigrationFixture f
         // A second run exercises the same behavior used on every application startup.
         await authContext.Database.MigrateAsync(cancellationToken);
         await adminContext.Database.MigrateAsync(cancellationToken);
+    }
+
+    [Fact]
+    public async Task GitOpsApply_UsesPostgresCompareAndSwapAcrossIndependentContexts()
+    {
+        // Share the existing container, but isolate this case from the historical
+        // migration test, whose initial schema and seeded legacy rows must not change.
+        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            Database = "hsqlagent_gitops"
+        }.ConnectionString;
+        var services = new ServiceCollection();
+        services.AddHsSqlAgent(new HsSqlAgentServiceOptions
+        {
+            AdminDatabaseProvider = "Postgres",
+            AdminConnectionString = connectionString,
+            SecretProtection = Common.Services.TestSecrets.Create(),
+            HmacSecretKey = "test-hmac-key-that-is-at-least-32-bytes",
+            JwtSecretKey = "test-jwt-key-that-is-at-least-32-bytes"
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<AdminContext>();
+        var ct = TestContext.Current.CancellationToken;
+        await scope.ServiceProvider.GetRequiredService<AuthContext>().Database.MigrateAsync(ct);
+        await context.Database.MigrateAsync(ct);
+        var database = new DbManagement
+        {
+            Name = "gitops sales", SqlProvider = "Postgres",
+            CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
+        };
+        context.DbManagement.Add(database);
+        await context.SaveChangesAsync(ct);
+
+        const string originalSql = "SELECT id FROM customers WHERE id = {{id}}";
+        const string changedSql = "SELECT name FROM customers WHERE id = {{id}}";
+        var toolService = new CustomSqlToolService(context, new ConfigurationBuilder().Build());
+        var tool = await toolService.CreateToolAsync(new CustomSqlTool
+        {
+            Name = "gitops_customer", Description = "Find customer", Type = "Query",
+            SqlTemplate = originalSql, ParametersJson = """[{"name":"id","type":"number"}]""",
+            DbManagementId = database.Id
+        });
+        var published = await toolService.PublishAsync(tool.Id, "author", ct);
+        context.ChangeTracker.Clear();
+
+        var audit = new Mock<IAuditService>();
+        var databases = new Mock<IDbManagementService>();
+        var metadata = new DbManagementVM { Id = database.Id, SqlProvider = "Postgres" };
+        databases.Setup(x => x.GetDbByIdAsync(database.Id, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(metadata);
+        var controller = new CustomSqlToolController(toolService, audit.Object)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        var policy = new SecurityPolicyRuntimeState();
+        async Task<CustomToolGitOpsPlan> Plan(string sql) =>
+            Assert.IsType<CustomToolGitOpsPlan>(Assert.IsType<OkObjectResult>(await controller.PlanGitOps(
+                tool.Id, new CustomToolGitOpsRequest
+                {
+                    DbManagementId = database.Id,
+                    Definition = new PortableCustomToolDefinition
+                    {
+                        Format = "hs-sql-agent.custom-tool", SchemaVersion = 1,
+                        Name = tool.Name, Description = "Find customer", Type = "Query",
+                        SqlTemplate = sql, Parameters = [new PortableCustomToolParameter { Name = "id", Type = "number" }]
+                    }
+                }, context, policy, databases.Object, ct)).Value);
+        Task<IActionResult> Apply(CustomToolGitOpsPlan plan) => controller.ApplyGitOps(
+            tool.Id, new CustomToolGitOpsRequest
+            {
+                DbManagementId = database.Id, Definition = plan.Desired, PlanToken = plan.PlanToken
+            }, context, policy, databases.Object, ct);
+
+        var first = await Plan(changedSql);
+        Assert.Equal("UpdateDraft", first.Action);
+        Assert.IsType<OkObjectResult>(await Apply(first));
+        var next = await Plan(originalSql);
+        Assert.Equal(changedSql, next.Current.SqlTemplate);
+        Assert.Equal("UpdateDraft", next.Action);
+
+        // This second context uses its own database connection. Commit a competing
+        // edit after the controller reads the row, before its conditional UPDATE.
+        await using var competingScope = provider.CreateAsyncScope();
+        var competing = competingScope.ServiceProvider.GetRequiredService<AdminContext>();
+        databases.Setup(x => x.GetDbByIdAsync(database.Id, false, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                Assert.Equal(1, await competing.CustomSqlTools.Where(x => x.Id == tool.Id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.Description, "Concurrent edit"), ct));
+                return metadata;
+            });
+        Assert.IsType<ConflictObjectResult>(await Apply(next));
+
+        var saved = await competing.CustomSqlTools.AsNoTracking().SingleAsync(x => x.Id == tool.Id, ct);
+        Assert.Equal("Concurrent edit", saved.Description);
+        Assert.Equal(changedSql, saved.SqlTemplate);
+        Assert.Equal(CustomSqlToolStatuses.Published, saved.Status);
+        Assert.NotNull(published.PublishedRevisionId);
+        Assert.Equal(published.PublishedRevisionId, saved.PublishedRevisionId);
+        var revision = Assert.Single(await competing.CustomSqlToolRevisions.AsNoTracking()
+            .Where(x => x.Id == saved.PublishedRevisionId).ToListAsync(ct));
+        Assert.Equal(originalSql, revision.SqlTemplate);
     }
 }
