@@ -445,6 +445,81 @@ try
     profile.EnsureSuccessStatusCode();
     client.DefaultRequestHeaders.Authorization = null;
 
+    // Browser session foundation: real HTTPS, same existing mounted host and store.
+    var browserPath = prefix + "/api/auth/browser";
+    using (var browserClient = new HttpClient(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+            certificate?.Thumbprint == uiCertificate.Thumbprint
+    }) { BaseAddress = new Uri(address) })
+    {
+        browserClient.DefaultRequestHeaders.Add("X-HsSqlAgent-Ui", "1");
+        using var anonymousSession = await browserClient.GetAsync(browserPath + "/session");
+        if (anonymousSession.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Anonymous browser session was not rejected.");
+        var credentials = new { email = "mounted-ui@example.test", password = browserPassword };
+        using var missingOrigin = await browserClient.PostAsJsonAsync(browserPath + "/sign-in?rememberMe=true", credentials);
+        if (missingOrigin.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser login accepted a missing Origin.");
+        browserClient.DefaultRequestHeaders.Add("Origin", "https://untrusted.example.test");
+        using var crossOrigin = await browserClient.PostAsJsonAsync(browserPath + "/sign-in?rememberMe=true", credentials);
+        if (crossOrigin.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser login accepted a cross-origin request.");
+        browserClient.DefaultRequestHeaders.Remove("Origin");
+        browserClient.DefaultRequestHeaders.Add("Origin", address);
+
+        async Task<string> LoginCookieAsync(bool remember)
+        {
+            using var login = await browserClient.PostAsJsonAsync(browserPath + "/sign-in?rememberMe=" + (remember ? "true" : "false"), credentials);
+            login.EnsureSuccessStatusCode();
+            using var body = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
+            if (body.RootElement.TryGetProperty("accessToken", out _) ||
+                body.RootElement.TryGetProperty("refreshToken", out _) ||
+                body.RootElement.GetProperty("email").GetString() != credentials.email)
+                throw new InvalidOperationException("Browser login returned unexpected identity or JWT fields.");
+            var cookie = login.Headers.GetValues("Set-Cookie").Single(value => value.StartsWith("hs-sql-agent.browser=", StringComparison.Ordinal));
+            if (!cookie.Contains("httponly", StringComparison.OrdinalIgnoreCase) ||
+                !cookie.Contains("secure", StringComparison.OrdinalIgnoreCase) ||
+                !cookie.Contains("samesite=strict", StringComparison.OrdinalIgnoreCase) ||
+                !cookie.Contains("path=" + browserPath + ";", StringComparison.OrdinalIgnoreCase) ||
+                cookie.Contains("domain=", StringComparison.OrdinalIgnoreCase) ||
+                cookie.Contains("expires=", StringComparison.OrdinalIgnoreCase) != remember)
+                throw new InvalidOperationException("Browser session cookie attributes are incorrect.");
+            return cookie.Split(';')[0];
+        }
+
+        // The cookie is the only credential sent on a new independent request.
+        var sessionCookie = await LoginCookieAsync(true);
+        browserClient.DefaultRequestHeaders.Add("Cookie", sessionCookie);
+        using var resumed = await browserClient.GetAsync(browserPath + "/session");
+        resumed.EnsureSuccessStatusCode();
+        using var identity = JsonDocument.Parse(await resumed.Content.ReadAsStringAsync());
+        if (identity.RootElement.GetProperty("email").GetString() != credentials.email ||
+            identity.RootElement.TryGetProperty("accessToken", out _) ||
+            identity.RootElement.TryGetProperty("refreshToken", out _))
+            throw new InvalidOperationException("Browser session restoration returned unexpected data.");
+        browserClient.DefaultRequestHeaders.Remove("Origin");
+        using var rejectedLogout = await browserClient.PostAsync(browserPath + "/sign-out", null);
+        if (rejectedLogout.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser logout accepted a missing Origin.");
+        browserClient.DefaultRequestHeaders.Add("Origin", address);
+        using var logout = await browserClient.PostAsync(browserPath + "/sign-out", null);
+        if (logout.StatusCode != HttpStatusCode.NoContent)
+            throw new InvalidOperationException("Browser logout did not succeed.");
+        using var replayed = await browserClient.GetAsync(browserPath + "/session");
+        if (replayed.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Revoked browser cookie was replayable.");
+        browserClient.DefaultRequestHeaders.Remove("Cookie");
+        var temporaryCookie = await LoginCookieAsync(false);
+        browserClient.DefaultRequestHeaders.Add("Cookie", temporaryCookie);
+        using var temporaryLogout = await browserClient.PostAsync(browserPath + "/sign-out", null);
+        if (temporaryLogout.StatusCode != HttpStatusCode.NoContent)
+            throw new InvalidOperationException("Temporary browser session logout failed.");
+    }
+    Console.WriteLine("Packed browser session: HTTPS cookie attributes, persistence, Origin checks and revocation passed.");
+
     // Complete the original challenge through the actual remote handler.
     // The fixture binds the authorization code to the challenge and checks
     // the client's redirect_uri, client_id and S256 verifier on redemption.

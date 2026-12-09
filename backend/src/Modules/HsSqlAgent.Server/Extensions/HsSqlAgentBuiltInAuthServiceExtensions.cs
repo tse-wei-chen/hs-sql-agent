@@ -1,5 +1,7 @@
 using System.Text;
 using Auth.Service.Interfaces;
+using Auth.Service.Data;
+using Microsoft.EntityFrameworkCore;
 using Auth.Service.Models;
 using Auth.Service.Services;
 using HsSqlAgent.Server.Authorization;
@@ -140,6 +142,50 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                     ValidAudience = options.Jwt.Audience,
                     IssuerSigningKey = signingKey,
                     ClockSkew = TimeSpan.Zero
+                };
+            })
+            .AddCookie(HsSqlAgentAuthenticationSchemes.BrowserSession, cookie =>
+            {
+                // No JWT is stored in the browser ticket. Only a protected identity
+                // and session reference; the persisted session remains authoritative.
+                cookie.Cookie.Name = "hs-sql-agent.browser";
+                cookie.Cookie.HttpOnly = true;
+                cookie.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+                cookie.Cookie.SameSite = SameSiteMode.Strict;
+                cookie.Cookie.Path = builder.PublicMountPrefix + "/api/auth/browser";
+                cookie.SlidingExpiration = false;
+                cookie.ExpireTimeSpan = TimeSpan.FromHours(12);
+                if (isolatedDataProtectionProvider is not null)
+                    cookie.DataProtectionProvider = isolatedDataProtectionProvider.Value;
+                cookie.Events.OnRedirectToLogin = context =>
+                {
+                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return Task.CompletedTask;
+                };
+                cookie.Events.OnRedirectToAccessDenied = context =>
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return Task.CompletedTask;
+                };
+                cookie.Events.OnValidatePrincipal = async context =>
+                {
+                    var user = context.Principal;
+                    if (!context.Request.IsHttps ||
+                        !int.TryParse(user?.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Sub)?.Value, out var memberId) ||
+                        !int.TryParse(user.FindFirst(AuthService.SecurityVersionClaim)?.Value, out var securityVersion) ||
+                        !Guid.TryParse(user.FindFirst(AuthService.SessionIdClaim)?.Value, out var sessionId))
+                    {
+                        context.RejectPrincipal();
+                        return;
+                    }
+                    var db = context.HttpContext.RequestServices.GetRequiredService<IAuthContext>();
+                    var now = DateTime.UtcNow;
+                    if (!await db.Members.AsNoTracking().AnyAsync(member =>
+                        member.Id == memberId && member.IsActive && member.SecurityVersion == securityVersion &&
+                        member.AuthSessions.Any(session => session.Id == sessionId &&
+                            session.RevokedAt == null && session.ExpiresAt > now),
+                        context.HttpContext.RequestAborted))
+                        context.RejectPrincipal();
                 };
             })
             .AddCookie(HsSqlAgentAuthenticationSchemes.ExternalCookie, cookie =>

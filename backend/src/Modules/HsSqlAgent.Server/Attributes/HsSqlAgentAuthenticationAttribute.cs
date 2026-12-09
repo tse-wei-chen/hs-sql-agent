@@ -48,3 +48,6 @@ public sealed class MfaChallengeAuthorizeAttribute()
 
 public sealed class ExternalLoginAuthorizeAttribute()
     : HsSqlAgentAuthenticationAttribute(HsSqlAgentAuthenticationSchemes.ExternalCookie);
+
+public sealed class BrowserSessionAuthorizeAttribute()
+    : HsSqlAgentAuthenticationAttribute(HsSqlAgentAuthenticationSchemes.BrowserSession);
