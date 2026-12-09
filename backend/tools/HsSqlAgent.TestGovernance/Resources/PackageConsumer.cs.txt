@@ -479,11 +479,11 @@ try
                 body.RootElement.TryGetProperty("refreshToken", out _) ||
                 body.RootElement.GetProperty("email").GetString() != credentials.email)
                 throw new InvalidOperationException("Browser login returned unexpected identity or JWT fields.");
-            var cookie = login.Headers.GetValues("Set-Cookie").Single(value => value.StartsWith("hs-sql-agent.browser=", StringComparison.Ordinal));
+            var cookie = login.Headers.GetValues("Set-Cookie").Single(value => value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal));
             if (!cookie.Contains("httponly", StringComparison.OrdinalIgnoreCase) ||
                 !cookie.Contains("secure", StringComparison.OrdinalIgnoreCase) ||
                 !cookie.Contains("samesite=strict", StringComparison.OrdinalIgnoreCase) ||
-                !cookie.Contains("path=" + browserPath + ";", StringComparison.OrdinalIgnoreCase) ||
+                !cookie.Contains("path=" + prefix + "/api;", StringComparison.OrdinalIgnoreCase) ||
                 cookie.Contains("domain=", StringComparison.OrdinalIgnoreCase) ||
                 cookie.Contains("expires=", StringComparison.OrdinalIgnoreCase) != remember)
                 throw new InvalidOperationException("Browser session cookie attributes are incorrect.");
@@ -500,6 +500,56 @@ try
             identity.RootElement.TryGetProperty("accessToken", out _) ||
             identity.RootElement.TryGetProperty("refreshToken", out _))
             throw new InvalidOperationException("Browser session restoration returned unexpected data.");
+        // The same credential now authorizes real Admin API requests, not just
+        // the dedicated session endpoint. It must never replace machine keys.
+        var adminPath = prefix + "/api/DbManagement";
+        using var cookieRead = await browserClient.GetAsync(adminPath);
+        cookieRead.EnsureSuccessStatusCode();
+        using var cookieAccount = await browserClient.GetAsync(prefix + "/api/auth/account");
+        cookieAccount.EnsureSuccessStatusCode();
+        using var cookieRefresh = await browserClient.PostAsync(prefix + "/api/auth/refresh-token", null);
+        if (cookieRefresh.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Browser cookie authenticated the Bearer refresh endpoint.");
+        using var cookieMcp = await browserClient.PostAsync(prefix + "/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+        if (cookieMcp.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Browser cookie authenticated MCP.");
+        browserClient.DefaultRequestHeaders.Add("X-API-Key", "invalid-test-key");
+        using var mixed = await browserClient.GetAsync(adminPath);
+        if (mixed.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser plus management-key credentials were not refused.");
+        browserClient.DefaultRequestHeaders.Remove("X-API-Key");
+        browserClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        using var mixedBearer = await browserClient.GetAsync(adminPath);
+        if (mixedBearer.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser plus Bearer credentials were not refused.");
+        browserClient.DefaultRequestHeaders.Authorization = null;
+
+        var browserDatabase = new { name = "Built-in cookie smoke", sqlProvider = "Sqlite",
+            database = "browser-cookie-target.db", host = "", port = "", username = "", password = "" };
+        browserClient.DefaultRequestHeaders.Remove("Origin");
+        using var missingMutationOrigin = await browserClient.PostAsJsonAsync(adminPath, browserDatabase);
+        if (missingMutationOrigin.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Cookie mutation accepted a missing Origin.");
+        browserClient.DefaultRequestHeaders.Add("Origin", "https://untrusted.example.test");
+        using var crossMutation = await browserClient.PostAsJsonAsync(adminPath, browserDatabase);
+        if (crossMutation.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Cookie mutation accepted cross-origin request.");
+        browserClient.DefaultRequestHeaders.Remove("Origin");
+        browserClient.DefaultRequestHeaders.Add("Origin", address);
+        browserClient.DefaultRequestHeaders.Remove("X-HsSqlAgent-Ui");
+        using var missingHeader = await browserClient.PostAsJsonAsync(adminPath, browserDatabase);
+        if (missingHeader.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Cookie mutation accepted a missing UI header.");
+        browserClient.DefaultRequestHeaders.Add("X-HsSqlAgent-Ui", "1");
+        using var createDatabase = await browserClient.PostAsJsonAsync(adminPath, browserDatabase);
+        createDatabase.EnsureSuccessStatusCode();
+        using var readBack = await browserClient.GetAsync(adminPath);
+        readBack.EnsureSuccessStatusCode();
+        using var databaseRows = JsonDocument.Parse(await readBack.Content.ReadAsStringAsync());
+        if (databaseRows.RootElement.EnumerateArray().Count(row =>
+            row.GetProperty("name").GetString() == browserDatabase.name) != 1)
+            throw new InvalidOperationException("Cookie database mutation was not persisted exactly once.");
+
         browserClient.DefaultRequestHeaders.Remove("Origin");
         using var rejectedLogout = await browserClient.PostAsync(browserPath + "/sign-out", null);
         if (rejectedLogout.StatusCode != HttpStatusCode.Forbidden)
@@ -511,6 +561,9 @@ try
         using var replayed = await browserClient.GetAsync(browserPath + "/session");
         if (replayed.StatusCode != HttpStatusCode.Unauthorized)
             throw new InvalidOperationException("Revoked browser cookie was replayable.");
+        using var revokedAdmin = await browserClient.GetAsync(adminPath);
+        if (revokedAdmin.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Revoked browser session could still read Admin API.");
         browserClient.DefaultRequestHeaders.Remove("Cookie");
         var temporaryCookie = await LoginCookieAsync(false);
         browserClient.DefaultRequestHeaders.Add("Cookie", temporaryCookie);
