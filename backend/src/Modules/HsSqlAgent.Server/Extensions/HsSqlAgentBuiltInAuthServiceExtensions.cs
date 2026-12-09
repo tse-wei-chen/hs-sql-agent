@@ -189,6 +189,41 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                         context.RejectPrincipal();
                 };
             })
+            .AddCookie(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge, cookie =>
+            {
+                cookie.Cookie.Name = BrowserAdminAuthentication.MfaCookieName(builder.PublicMountPrefix);
+                cookie.Cookie.HttpOnly = true;
+                cookie.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+                cookie.Cookie.SameSite = SameSiteMode.Strict;
+                cookie.Cookie.Path = builder.PublicMountPrefix + "/api/auth/browser";
+                cookie.SlidingExpiration = false;
+                cookie.ExpireTimeSpan = TimeSpan.FromMinutes(5);
+                if (isolatedDataProtectionProvider is not null)
+                    cookie.DataProtectionProvider = isolatedDataProtectionProvider.Value;
+                cookie.Events.OnValidatePrincipal = async context =>
+                {
+                    var user = context.Principal;
+                    if (!BrowserAdminAuthentication.IsAllowed(context.Request) ||
+                        user?.FindFirst(BrowserAdminAuthentication.MountClaim)?.Value != builder.PublicMountPrefix ||
+                        user?.FindFirst("typ")?.Value != "mfa" ||
+                        !int.TryParse(user?.FindFirst("sub")?.Value, out var memberId) ||
+                        !int.TryParse(user?.FindFirst(AuthService.SecurityVersionClaim)?.Value, out var version) ||
+                        user?.FindFirst("jti")?.Value is not { Length: > 0 } jti)
+                    {
+                        context.RejectPrincipal();
+                        return;
+                    }
+                    var db = context.HttpContext.RequestServices.GetRequiredService<IAuthContext>();
+                    var ct = context.HttpContext.RequestAborted;
+                    // Consult the durable blacklist, not a negative cache entry:
+                    // the unique Jti index also fences concurrent consumption.
+                    if (!await db.Members.AsNoTracking().AnyAsync(member =>
+                        member.Id == memberId && member.IsActive && member.MfaEnabled &&
+                        member.SecurityVersion == version, ct) ||
+                        await db.TokenBlacklistEntries.AsNoTracking().AnyAsync(entry => entry.Jti == jti, ct))
+                        context.RejectPrincipal();
+                };
+            })
             .AddCookie(HsSqlAgentAuthenticationSchemes.ExternalCookie, cookie =>
             {
                 cookie.Cookie.Name = "hs-sql-agent.external";

@@ -10,6 +10,9 @@ namespace HsSqlAgent.Server.Authorization;
 internal static class BrowserAdminAuthentication
 {
     internal const string MountClaim = "hsa_browser_mount";
+    internal const string RememberProperty = "hsa_remember";
+    internal static string MfaCookieName(string prefix) =>
+        "hs-sql-agent.mfa." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(prefix))).ToLowerInvariant();
 
     internal static string CookieName(string prefix) =>
         "hs-sql-agent.browser." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(prefix))).ToLowerInvariant();
