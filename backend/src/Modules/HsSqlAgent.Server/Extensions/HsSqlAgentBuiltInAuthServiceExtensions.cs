@@ -148,11 +148,11 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             {
                 // No JWT is stored in the browser ticket. Only a protected identity
                 // and session reference; the persisted session remains authoritative.
-                cookie.Cookie.Name = "hs-sql-agent.browser";
+                cookie.Cookie.Name = BrowserAdminAuthentication.CookieName(builder.PublicMountPrefix);
                 cookie.Cookie.HttpOnly = true;
                 cookie.Cookie.SecurePolicy = CookieSecurePolicy.Always;
                 cookie.Cookie.SameSite = SameSiteMode.Strict;
-                cookie.Cookie.Path = builder.PublicMountPrefix + "/api/auth/browser";
+                cookie.Cookie.Path = builder.PublicMountPrefix + "/api";
                 cookie.SlidingExpiration = false;
                 cookie.ExpireTimeSpan = TimeSpan.FromHours(12);
                 if (isolatedDataProtectionProvider is not null)
@@ -170,7 +170,8 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                 cookie.Events.OnValidatePrincipal = async context =>
                 {
                     var user = context.Principal;
-                    if (!context.Request.IsHttps ||
+                    if (!BrowserAdminAuthentication.IsAllowed(context.Request) ||
+                        user?.FindFirst(BrowserAdminAuthentication.MountClaim)?.Value != builder.PublicMountPrefix ||
                         !int.TryParse(user?.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Sub)?.Value, out var memberId) ||
                         !int.TryParse(user.FindFirst(AuthService.SecurityVersionClaim)?.Value, out var securityVersion) ||
                         !Guid.TryParse(user.FindFirst(AuthService.SessionIdClaim)?.Value, out var sessionId))
