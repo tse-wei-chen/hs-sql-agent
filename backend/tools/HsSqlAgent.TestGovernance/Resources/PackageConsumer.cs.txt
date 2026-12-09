@@ -377,6 +377,17 @@ uiApp.UseAuthorization();
 uiApp.UseHsSqlAgentEmbeddedHost();
 uiApp.MapControllers();
 uiApp.MapGet("/api/host-ui-probe", () => "host-ui-api");
+// Test-only provider authorization transport for Chromium. Never packaged
+// into Server; the real OIDC handler still validates correlation and tokens.
+uiApp.MapPost("/test-only/oidc/authorize", (HttpContext http, JsonElement request) =>
+{
+    var redirect = request.GetProperty("redirectUri").GetString()!;
+    if (!http.Request.IsHttps || redirect != "https://" + http.Request.Host + "/gateway/apps/sql-agent/api/auth/oidc/signin")
+        return Results.BadRequest();
+    oidcProvider.Prepare(request.GetProperty("nonce").GetString()!,
+        request.GetProperty("challenge").GetString()!, redirect);
+    return Results.Json(new { code = oidcProvider.AuthorizationCode });
+});
 await uiApp.StartAsync();
 try
 {
@@ -725,6 +736,7 @@ try
             throw new InvalidOperationException("Browser OIDC local callback failed.");
         return QueryHelpers.ParseQuery(new Uri(client.BaseAddress!, nextLocal.Headers.Location!).Query)["code"].ToString();
     }
+    string? chromiumRecoveryCode = null;
     using (var browserSso = new HttpClient(new HttpClientHandler
     {
         AllowAutoRedirect = false, UseCookies = false,
@@ -775,6 +787,7 @@ try
         confirm.EnsureSuccessStatusCode();
         using var recovery = JsonDocument.Parse(await confirm.Content.ReadAsStringAsync());
         var recoveryCodes = recovery.RootElement.GetProperty("recoveryCodes").EnumerateArray().Select(code => code.GetString()!).ToArray();
+        chromiumRecoveryCode = recoveryCodes[2];
         using var oldSession = await browserSso.GetAsync(browserPath + "/session");
         if (oldSession.StatusCode != HttpStatusCode.Unauthorized)
             throw new InvalidOperationException("MFA security version change did not invalidate the old browser session.");
@@ -827,7 +840,7 @@ try
     Console.WriteLine("Packed browser registration, permission projection, OIDC and MFA lifecycle passed.");
 
     Console.WriteLine("Packed mounted OIDC: HTTPS cookies, PKCE redemption, signed token validation, local login, replay rejection and least privilege passed.");
-    await RunMountedBrowserAsync("builtin", address, prefix, browserPassword);
+    await RunMountedBrowserAsync("builtin", address, prefix, browserPassword, chromiumRecoveryCode);
     var localAddress = uiApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
         .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal));
     using (var localHttp = new HttpClient { BaseAddress = new Uri(localAddress) })
@@ -994,7 +1007,7 @@ _ = customStore.TryPromoteAsync(Array.Empty<DmlApprovalChallenge>(),
         DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), "aggregate"));
 Console.WriteLine("Packed modular HsSqlAgent.Server host and v3 custom approval store smoke passed.");
 
-static async Task RunMountedBrowserAsync(string mode, string address, string prefix, string? password = null)
+static async Task RunMountedBrowserAsync(string mode, string address, string prefix, string? password = null, string? recoveryCode = null)
 {
     var script = Environment.GetEnvironmentVariable("HSSQLAGENT_BROWSER_SMOKE");
     if (string.IsNullOrWhiteSpace(script))
@@ -1010,6 +1023,7 @@ static async Task RunMountedBrowserAsync(string mode, string address, string pre
     foreach (var value in new[] { script, mode, address, prefix })
         info.ArgumentList.Add(value);
     if (password is not null) info.Environment["HSSQLAGENT_SMOKE_PASSWORD"] = password;
+    if (recoveryCode is not null) info.Environment["HSSQLAGENT_SMOKE_RECOVERY_CODE"] = recoveryCode;
     using var process = System.Diagnostics.Process.Start(info)
         ?? throw new InvalidOperationException("Could not start mounted browser smoke.");
     using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
