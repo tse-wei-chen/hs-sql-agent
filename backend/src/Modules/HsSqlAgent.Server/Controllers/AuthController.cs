@@ -136,7 +136,7 @@ public class AuthController(
         if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
         var challenge = await HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge);
         if (!challenge.Succeeded || challenge.Principal is null) return Unauthorized();
-        User = challenge.Principal;
+        HttpContext.User = challenge.Principal;
         var response = await VerifyMfaChallengeAsync(request, cancellationToken);
         if (response is not OkObjectResult { Value: AuthResult result }) return response;
         await HttpContext.SignOutAsync(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge);
@@ -150,8 +150,8 @@ public class AuthController(
         IAuthContext context, bool rememberMe, CancellationToken cancellationToken)
     {
         if (response is not OkObjectResult { Value: AuthResult result }) return response;
-        if (result.RequiresMfa && string.IsNullOrWhiteSpace(result.MfaToken) ||
-            !result.RequiresMfa && (string.IsNullOrEmpty(result.AccessToken) || string.IsNullOrEmpty(result.RefreshToken)))
+        if ((result.RequiresMfa && string.IsNullOrWhiteSpace(result.MfaToken)) ||
+            (!result.RequiresMfa && (string.IsNullOrEmpty(result.AccessToken) || string.IsNullOrEmpty(result.RefreshToken))))
             return Unauthorized();
 
         // An explicit successful login/account switch cannot leave the old
