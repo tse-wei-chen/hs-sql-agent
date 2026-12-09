@@ -45,6 +45,8 @@ get_customer_orders(
 
 The SQL template stays engineer-defined. Placeholders are value parameters only; identifiers and arbitrary SQL fragments cannot be injected through them.
 
+On the unreleased 3.2.0 candidate, import/export portable definitions, start from built-in templates, or reconcile existing drafts using the [reviewed GitOps CLI](docs/custom-tool-gitops.md). Applying a manifest does not publish a new revision or change MCP grants; publication remains explicit.
+
 Published custom tools can be **Query** or **DML** tools. Query tools use the same typed compiler and access-policy path as built-in SQL execution. DML tools use the same preview → approval → revalidation → commit protocol, including atomic multi-statement transactions.
 
 ## Why hs-sql-agent?

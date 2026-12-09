@@ -2,7 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
-## Development changes after v3.1.0
+## [3.2.0] - Unreleased
+
+### Custom Tool portability, templates and GitOps (#700–#705)
+
+- Import and export versioned portable JSON definitions independently of local database IDs, grants and publication state. Select a destination explicitly; imports create validated drafts only. Export the saved draft or a selected immutable revision.
+- Choose from six built-in starter definitions (four Query and two DML), review their schema assumptions, adapt the SQL and import through the same validated path. No automatic installation, grants, execution or publication.
+- Reconcile existing drafts from a reviewed Git manifest using the Node 22 CLI and Admin API Plan/Apply. Explicit local identity and database mapping, current compiler/policy validation, stale-plan rejection, relational compare-and-swap and no-op detection preserve published revisions and grants.
+- Real demo Host CLI/MCP tests prove draft updates do not change the live published query, and explicit publication changes subsequent fresh-session calls. PostgreSQL and SQLite Admin Store tests cover competing edits. No automatic publication, pruning, cross-tool atomic transaction, Git polling or separate draft-only management permission is provided. See [GitOps guide](docs/custom-tool-gitops.md).
+
+### Configuration and deployment (#693–#699)
+
+- Configuration-first Hosting uses the standard ASP.NET Core provider pipeline, validates selected owned settings, supports named Bootstrap resources and named Admin Store/Redis connections, and preserves supported legacy forms. New keys retain four read-only default tools; write permissions remain opt-in.
+- Fresh standalone, distributed and isolated demo Compose profiles use explicit image versions or a source-build overlay, private independent secrets, JSON settings and loopback listeners. Named connection passwords can use native driver composition; ToolBox also supports mounted key-per-file secrets.
+- Add an appsettings JSON schema, offline `config validate` and dependency `config doctor` commands. Doctor checks the configured Admin Store and selected Redis dependencies; it does not prove target database readiness or SQL authorization.
+- Standalone health endpoints distinguish liveness from sampled readiness. Provide a restricted single-replica Kubernetes reference and a staged legacy configuration converter that preserves existing key material and persistent storage. Existing deployments must review the migration instructions, retain original secrets and back up/drain outstanding operations; do not rerun fresh initialization.
+- The distributed Compose and Kubernetes references are not high-availability guarantees. See [deployment and migration instructions](deploy/README.md).
+
+### Embedded Hosting acceptance (#690–#692)
+
+- Verify the mounted OIDC authorization-code and local token exchange against a controlled signed provider fixture over loopback HTTPS, including replay rejection and default-denied permissions.
+- Packed NuGet Chromium smoke covers mounted built-in login, host-cookie reader/writer navigation and database registration, mount-scoped storage and root-path isolation. Ship a runnable embedded host sample compiled against the packed Hosting package.
+- This is bounded fixture evidence, not external identity-provider interoperability, cross-browser coverage or a complete standalone product UX acceptance test.
 
 ### Embedded Webhook approval
 
@@ -158,7 +179,7 @@ All notable changes to this project will be documented in this file.
 - On an unexpected Host exception after executable DDL was delegated, report and audit a non-retryable `outcome_unknown` instead of claiming the error occurred before execution. Keep each provider's transactional rollback confirmation, ambiguous COMMIT handling, and MySQL/Oracle implicit-commit evidence unchanged.
 - Add public MCP Tool tests for pre-runtime revocation and caller cancellation plus an existing-fixture SQLite physical schema test for revocation during independent approval. Do not add an executable Script tool or inherit DML approval for DDL.
 
-## [3.1.0] - Unreleased
+## [3.1.0] - 2026-11-14
 
 ### Frontend authentication lifecycle consolidation (#21)
 
