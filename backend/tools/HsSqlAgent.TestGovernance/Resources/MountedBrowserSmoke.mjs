@@ -80,15 +80,15 @@ try {
     const password = process.env.HSSQLAGENT_SMOKE_PASSWORD;
     assert.ok(password, "fixture password required");
     stage = "anonymous built-in deep link and login rendering";
-    await context.addInitScript(({ prefix }) => {
-      // Simulate the old release's mounted credentials without re-seeding on reload.
-      if (sessionStorage.getItem("legacy-fixture-seeded")) return;
+    await context.addInitScript(({ prefix, origin }) => {
+      // Only the Admin UI origin owns this legacy storage fixture.
+      if (location.origin !== origin || sessionStorage.getItem("legacy-fixture-seeded")) return;
       for (const key of ["accessToken", "refreshToken", "permissions", "userEmail", "userName"]) {
         localStorage.setItem("hs-sql-agent:" + prefix + "/:" + key, "obsolete-fixture");
       }
       sessionStorage.setItem("hs-sql-agent:" + prefix + "/:mfaToken", "obsolete-fixture");
       sessionStorage.setItem("legacy-fixture-seeded", "1");
-    }, { prefix });
+    }, { prefix, origin });
     await page.goto(at(databases));
     await page.waitForURL(at("/login"));
     await visible(page.getByRole("heading", { name: "HS Admin Panel" }));
@@ -193,30 +193,20 @@ try {
       stage = "actual browser SSO authorization and MFA challenge";
       const recovery = process.env.HSSQLAGENT_SMOKE_RECOVERY_CODE;
       assert.ok(recovery, "fixture recovery code required");
-      const escapeHtml = value => String(value).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
-      await page.route("https://identity.example.test/authorize?**", async route => {
-        const query = new URL(route.request().url()).searchParams;
-        const redirectUri = query.get("redirect_uri");
-        assert.equal(redirectUri, at("/api/auth/oidc/signin"));
-        assert.equal(query.get("code_challenge_method"), "S256");
-        assert.ok(query.get("nonce") && query.get("state") && query.get("code_challenge"));
-        const prepared = await context.request.post(origin + "/test-only/oidc/authorize", {
-          data: { nonce: query.get("nonce"), challenge: query.get("code_challenge"), redirectUri },
-        });
-        assert.equal(prepared.status(), 200, "test-only provider authorization failed");
-        const { code } = await prepared.json();
-        // Provider's form_post response: the browser itself submits state and code
-        // across origins, including the real correlation and nonce cookies.
-        await route.fulfill({ contentType: "text/html", body:
-          '<form method="POST" action="' + escapeHtml(redirectUri) + '">' +
-          '<input type="hidden" name="state" value="' + escapeHtml(query.get("state")) + '">' +
-          '<input type="hidden" name="code" value="' + escapeHtml(code) + '">' +
-          '</form><script>document.forms[0].submit()</script>' });
-      });
+      const provider = new URL(origin);
+      provider.hostname = "localhost";
+      provider.pathname = "/test-only/oidc/authorize";
       await page.getByLabel("Remember me", { exact: true }).check();
-      const sso = page.waitForResponse(response =>
-        new URL(response.url()).pathname === prefix + "/api/auth/browser/oidc/exchange");
       await page.getByRole("button", { name: "Sign in with SSO" }).click();
+      await page.waitForURL(url => url.origin === provider.origin && url.pathname === provider.pathname);
+      const query = new URL(page.url()).searchParams;
+      assert.equal(query.get("redirect_uri"), at("/api/auth/oidc/signin"));
+      assert.equal(query.get("code_challenge_method"), "S256");
+      assert.ok(query.get("nonce") && query.get("state") && query.get("code_challenge"));
+      const sso = page.waitForResponse(response =>
+        new URL(response.url()).origin === origin &&
+        new URL(response.url()).pathname === prefix + "/api/auth/browser/oidc/exchange");
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
       const exchanged = await sso;
       assert.equal(exchanged.status(), 200);
       const ssoBody = await exchanged.json();

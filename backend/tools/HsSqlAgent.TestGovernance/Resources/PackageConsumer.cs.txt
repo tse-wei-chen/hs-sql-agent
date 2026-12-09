@@ -335,6 +335,7 @@ using var uiTlsKey = RSA.Create(2048);
 var uiCertificateRequest = new CertificateRequest("CN=localhost", uiTlsKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 var uiCertificateNames = new SubjectAlternativeNameBuilder();
 uiCertificateNames.AddIpAddress(IPAddress.Loopback);
+uiCertificateNames.AddDnsName("localhost");
 uiCertificateRequest.CertificateExtensions.Add(uiCertificateNames.Build());
 using var uiCertificate = uiCertificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
 uiBuilder.WebHost.ConfigureKestrel(options =>
@@ -357,15 +358,16 @@ uiBuilder.AddHsSqlAgentEmbeddedHost("/apps/sql-agent", externalPathBase: "/gatew
 // Deterministic provider metadata and a test-only token endpoint transport.
 // The real OIDC handler still validates issuer, audience, signature, state,
 // nonce, expiration and the normal authorization-code protocol.
+var providerConfiguration = new OpenIdConnectConfiguration
+{
+    Issuer = SmokeOidcProvider.Issuer,
+    AuthorizationEndpoint = SmokeOidcProvider.Issuer + "/authorize",
+    TokenEndpoint = SmokeOidcProvider.Issuer + "/token"
+};
+providerConfiguration.SigningKeys.Add(oidcProvider.SigningKey);
 uiBuilder.Services.Configure<OpenIdConnectOptions>(HsSqlAgentAuthenticationSchemes.Oidc, options =>
 {
-    options.Configuration = new OpenIdConnectConfiguration
-    {
-        Issuer = SmokeOidcProvider.Issuer,
-        AuthorizationEndpoint = SmokeOidcProvider.Issuer + "/authorize",
-        TokenEndpoint = SmokeOidcProvider.Issuer + "/token"
-    };
-    options.Configuration.SigningKeys.Add(oidcProvider.SigningKey);
+    options.Configuration = providerConfiguration;
     options.BackchannelHttpHandler = oidcProvider;
 });
 await using var uiApp = uiBuilder.Build();
@@ -377,22 +379,44 @@ uiApp.UseAuthorization();
 uiApp.UseHsSqlAgentEmbeddedHost();
 uiApp.MapControllers();
 uiApp.MapGet("/api/host-ui-probe", () => "host-ui-api");
-// Test-only provider authorization transport for Chromium. Never packaged
-// into Server; the real OIDC handler still validates correlation and tokens.
-uiApp.MapPost("/test-only/oidc/authorize", (HttpContext http, JsonElement request) =>
+// Test-only authorization endpoint on localhost (a different site from
+// 127.0.0.1). The browser follows the real redirect and form_post; no
+// Playwright interception of the redirected URL or external DNS is needed.
+uiApp.MapGet("/test-only/oidc/authorize", (HttpContext http) =>
 {
-    var redirect = request.GetProperty("redirectUri").GetString()!;
-    if (!http.Request.IsHttps || redirect != "https://" + http.Request.Host + "/gateway/apps/sql-agent/api/auth/oidc/signin")
+    var query = http.Request.Query;
+    var redirect = query["redirect_uri"].ToString();
+    if (!http.Request.IsHttps || http.Request.Host.Host != "localhost" ||
+        redirect != $"https://127.0.0.1:{http.Request.Host.Port}/gateway/apps/sql-agent/api/auth/oidc/signin" ||
+        query["client_id"] != "mounted-client" || query["response_type"] != "code" ||
+        query["code_challenge_method"] != "S256" || query["response_mode"] != "form_post" ||
+        string.IsNullOrWhiteSpace(query["state"]) || string.IsNullOrWhiteSpace(query["nonce"]) ||
+        string.IsNullOrWhiteSpace(query["code_challenge"]))
         return Results.BadRequest();
-    oidcProvider.Prepare(request.GetProperty("nonce").GetString()!,
-        request.GetProperty("challenge").GetString()!, redirect);
-    return Results.Json(new { code = oidcProvider.AuthorizationCode });
+    oidcProvider.Prepare(query["nonce"].ToString(), query["code_challenge"].ToString(), redirect);
+    var encoder = HtmlEncoder.Default;
+    http.Response.Headers.CacheControl = "no-store";
+    return Results.Content($"""
+        <!doctype html><html><body>
+        <form method="POST" action="{encoder.Encode(redirect)}">
+        <input type="hidden" name="state" value="{encoder.Encode(query["state"].ToString())}">
+        <input type="hidden" name="code" value="{encoder.Encode(oidcProvider.AuthorizationCode)}">
+        <button type="submit">Continue</button>
+        </form></body></html>
+        """, "text/html; charset=utf-8");
 });
 await uiApp.StartAsync();
 try
 {
     var address = uiApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
         .Addresses.Single(value => value.StartsWith("https://127.0.0.1:", StringComparison.Ordinal) && !value.EndsWith(":0", StringComparison.Ordinal));
+    // Configure the provider's browser endpoint after Kestrel selects its port.
+    // The issuer and signed-token backchannel contract remain unchanged.
+    var providerAuthorizationEndpoint = new UriBuilder(address)
+    {
+        Host = "localhost", Path = "/test-only/oidc/authorize"
+    }.Uri.GetLeftPart(UriPartial.Path);
+    providerConfiguration.AuthorizationEndpoint = providerAuthorizationEndpoint;
     using var client = new HttpClient(new HttpClientHandler
     {
         AllowAutoRedirect = false,
@@ -432,7 +456,7 @@ try
     using var challenge = await client.GetAsync(prefix + "/api/auth/oidc/login");
     var location = challenge.Headers.Location;
     if (challenge.StatusCode != HttpStatusCode.Redirect || location is null ||
-        location.GetLeftPart(UriPartial.Path) != "https://identity.example.test/authorize")
+        location.GetLeftPart(UriPartial.Path) != providerAuthorizationEndpoint)
         throw new InvalidOperationException("Mounted OIDC did not challenge the configured provider.");
     var query = QueryHelpers.ParseQuery(location.Query);
     if (query["redirect_uri"].ToString() != address + prefix + "/api/auth/oidc/signin")
