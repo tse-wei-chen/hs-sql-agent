@@ -121,7 +121,38 @@ function gitops(expected, mode, ...args) {
   return result.stdout + result.stderr;
 }
 const reviewed = async path => JSON.parse(await readFile(path, "utf8")).plans[0];
+// A real MCP key is deliberately scoped to the published custom tool only.
+// Use fresh sessions at each boundary so a cached tools/list cannot mask
+// an accidentally exposed draft or a missed publication.
+let customKey;
+async function expectPublishedQuery(column, count) {
+  const session = new McpPlaygroundClient(customKey.plaintextKey, transport(origin));
+  try {
+    const tools = await session.connect();
+    require(tools.length === 1 && tools[0].name === definition.name,
+      "GitOps fixture MCP tool scope changed");
+    const result = await session.call(definition.name, {});
+    require(result?.isError !== true && Array.isArray(result?.content) &&
+      result.content.length === 1 && result.content[0].type === "text",
+      "Published custom query did not return its JSON text result");
+    const rows = JSON.parse(result.content[0].text);
+    require(Array.isArray(rows) && rows.length === 1 &&
+      Object.keys(rows[0]).length === 1 && Object.hasOwn(rows[0], column) &&
+      Number(rows[0][column]) === count,
+      "MCP execution did not use the expected published SQL");
+  } finally {
+    session.disconnect();
+  }
+}
 try {
+  customKey = await admin("/runtime/mcp-keys", auth.accessToken, {
+    name: "GitOps publication smoke", dbManagementId: database.id,
+    allowedTools: definition.name, corsAllowedOrigins: origin,
+    expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+  });
+  require(typeof customKey.plaintextKey === "string" && Number.isInteger(customKey.id),
+    "GitOps fixture MCP key was not issued");
+  await expectPublishedQuery("order_count", 4);
   await writeManifest({ ...definition, description: "Stale competing edit" });
   gitops(0, "plan", manifest, stale);
   await writeManifest(desired);
@@ -153,12 +184,23 @@ try {
   require((await reviewed(noop)).action === "NoChange", "Repeated reconciliation must be NoChange");
   gitops(0, "apply", noop);
   require((await admin(toolPath, auth.accessToken)).lastModifiedAt === saved.lastModifiedAt, "NoChange wrote the draft");
+
+  // Both a successful draft apply and the refused stale apply must leave
+  // actual agent calls on the original published definition.
+  await expectPublishedQuery("order_count", 4);
+  const republished = await admin(toolPath + "/publish", auth.accessToken, {});
+  require(Number.isInteger(republished.publishedRevisionId) &&
+    republished.publishedRevisionId !== published.publishedRevisionId,
+    "Explicit publication did not create a new revision");
+  await expectPublishedQuery("customer_count", 3);
 } finally {
   await rm(directory, { recursive: true, force: true });
   const revoked = await fetch(origin + "/api/runtime/management-api-keys/" + management.key.id + "/revoke", {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
     headers: { Authorization: "Bearer " + auth.accessToken },
   });
+  // Revoke the separate MCP credential as well, including on assertion failure.
+  if (customKey?.id) await admin(`/runtime/mcp-keys/${customKey.id}/revoke`, auth.accessToken, {});
   require(revoked.status === 204, "GitOps fixture management key revocation failed");
 }
-console.log("Live GitOps: management-key CLI, stale plan refusal, unchanged published revision and no-op passed.");
+console.log("Live GitOps: management-key CLI, stale plan refusal, no-op and actual MCP publication isolation passed.");
