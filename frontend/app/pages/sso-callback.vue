@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { useAuthStore } from "@/stores/auth";
+import { mountedPath, mountStorageKey } from "@/lib/mountPath";
 definePageMeta({ layout: "auth" });
 const error = ref("");
 const auth = useAuthStore();
@@ -8,9 +9,15 @@ onMounted(async () => {
   try {
     const code = String(useRoute().query.code || "");
     if (!code) throw new Error("Missing login code.");
-    const outcome = await auth.completeSso(code);
+    let rememberMe = false;
+    try {
+      rememberMe = sessionStorage.getItem(mountStorageKey("ssoRememberMe")) === "true";
+      sessionStorage.removeItem(mountStorageKey("ssoRememberMe"));
+    } catch { /* optional preference */ }
+    window.history.replaceState(window.history.state, "", mountedPath("/sso-callback"));
+    const outcome = await auth.completeSso(code, rememberMe);
     if (outcome === "mfa") { await navigateTo("/mfa"); return; }
-    if (outcome !== "authenticated") throw new Error("SSO sign-in returned no credentials.");
+    if (outcome !== "authenticated") throw new Error("SSO sign-in returned no session.");
     await navigateTo("/home");
   } catch (reason: any) { error.value = reason?.response?.data?.message || reason?.message || "SSO sign-in failed."; }
 });

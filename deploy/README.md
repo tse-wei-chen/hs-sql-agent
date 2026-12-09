@@ -31,6 +31,14 @@ docker compose -f docker-compose.demo.yml up -d --build
 
 Isolated private `.demo/.env`, `.demo/appsettings.json`, read-only sample DB and independent Admin Store. No automatic MCP key is issued.
 
+## Browser authentication and TLS
+
+The Admin UI now uses HttpOnly, Secure, SameSite cookies and restores identity from the server rather than storing JWTs in web storage. Existing browser logins require a fresh sign-in after upgrade; legacy browser storage is cleared for the active mount. The public Bearer API is unchanged.
+
+The generated loopback-only Compose profiles explicitly set `Authentication:AllowLoopbackHttp=true` for local access using `http://localhost:8080` (demo port 8081). The cookie is still marked Secure; a browser must support Secure cookies on loopback HTTP. This is a local development/trial exception, not encrypted transport. Keep the host port bound to loopback, restrict AllowedHosts, and do not expose this profile through a network listener, tunnel or proxy. A Host check alone does not enforce network isolation.
+
+For network-exposed deployments set `Authentication:AllowLoopbackHttp=false` (the default), use HTTPS, and configure trusted forwarding so ASP.NET Core sees the correct external scheme and host. Do not blindly trust forwarded headers. Persist and protect the Data Protection keys and Admin Store across restarts, and share the appropriate keys and identity state between authorized replicas. Existing local configuration files are not overwritten by initialization; explicitly enable the local exception only for genuinely loopback-only installations.
+
 ## Production lifecycle
 
 | Endpoint | Contract |

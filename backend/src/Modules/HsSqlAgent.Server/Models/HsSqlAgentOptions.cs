@@ -141,6 +141,9 @@ public sealed class HsSqlAgentRuntimeOptions
 
 public sealed class HsSqlAgentBuiltInAuthOptions
 {
+    /// <summary>Explicit local-only HTTP compatibility. Never enable for network-exposed deployments.</summary>
+    public bool AllowLoopbackHttp { get; set; }
+
     public HsSqlAgentJwtOptions Jwt { get; } = new();
     public HsSqlAgentPasswordResetOptions PasswordReset { get; } = new();
     public EnterpriseIdentityOptions EnterpriseIdentity { get; } = new();

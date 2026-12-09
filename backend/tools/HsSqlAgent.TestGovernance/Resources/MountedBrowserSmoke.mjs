@@ -79,6 +79,15 @@ try {
     const password = process.env.HSSQLAGENT_SMOKE_PASSWORD;
     assert.ok(password, "fixture password required");
     stage = "anonymous built-in deep link and login rendering";
+    await context.addInitScript(({ prefix }) => {
+      // Simulate the old release's mounted credentials without re-seeding on reload.
+      if (sessionStorage.getItem("legacy-fixture-seeded")) return;
+      for (const key of ["accessToken", "refreshToken", "permissions", "userEmail", "userName"]) {
+        localStorage.setItem("hs-sql-agent:" + prefix + "/:" + key, "obsolete-fixture");
+      }
+      sessionStorage.setItem("hs-sql-agent:" + prefix + "/:mfaToken", "obsolete-fixture");
+      sessionStorage.setItem("legacy-fixture-seeded", "1");
+    }, { prefix });
     await page.goto(at(databases));
     await page.waitForURL(at("/login"));
     await visible(page.getByRole("heading", { name: "HS Admin Panel" }));
@@ -87,6 +96,7 @@ try {
     stage = "built-in form login";
     await page.locator("input#email").fill("mounted-ui@example.test");
     await page.locator("input#password").fill(password);
+    await page.getByLabel("Remember me", { exact: true }).check();
     await page.getByRole("button", { name: "Login", exact: true }).click();
     await page.waitForURL(at("/home"));
     await visible(nav.getByRole("link", { name: "Databases", exact: true }));
@@ -94,13 +104,40 @@ try {
     const response = dbResponse();
     await nav.getByRole("link", { name: "Databases", exact: true }).click();
     await checkDatabasePage(response);
-    const keys = await storageKeys();
-    assert.ok(keys.includes("hs-sql-agent:" + prefix + "/:accessToken"));
-    assert.ok(keys.includes("hs-sql-agent:" + prefix + "/:refreshToken"));
-    assert.ok(!keys.includes("accessToken") && !keys.includes("refreshToken"), "root credentials leaked");
+    const authKeys = () => page.evaluate(() =>
+      [...Object.keys(localStorage), ...Object.keys(sessionStorage)]
+        .filter(key => /(?:accessToken|refreshToken|permissions|userEmail|userName|mfaToken)$/.test(key)));
+    assert.deepEqual(await authKeys(), [], "web storage contains authentication artifacts");
+    const cookie = (await context.cookies()).find(value => value.name.startsWith("hs-sql-agent.browser."));
+    assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === "Strict");
+    assert.equal(cookie.path, prefix + "/api");
+    assert.ok(cookie.expires > Date.now() / 1000, "Remember Me did not persist the cookie");
+    const headers = await (await response).request().allHeaders();
+    assert.equal(headers.authorization, undefined);
+    assert.equal(headers["x-hssqlagent-ui"], "1");
+    assert.ok(!(await page.evaluate(() => document.cookie)).includes(cookie.name));
     const reload = dbResponse();
     await page.reload();
     await checkDatabasePage(reload);
+    assert.deepEqual(await authKeys(), []);
+
+    stage = "persistent cookie in fresh browser context and revoked-session denial";
+    const state = await context.storageState();
+    const restoredContext = await browser.newContext({
+      ignoreHTTPSErrors: true, storageState: { cookies: state.cookies, origins: [] },
+    });
+    try {
+      const restoredPage = await restoredContext.newPage();
+      await restoredPage.goto(at(databases));
+      await visible(restoredPage.getByText("Registered Database Connections", { exact: true }));
+      await restoredPage.getByRole("button", { name: /mounted-ui/i }).click();
+      await restoredPage.getByText("Log out", { exact: true }).click();
+      await restoredPage.waitForURL(at("/login"));
+      // The first context still holds its original cookie bytes, now revoked.
+      await page.reload();
+      await page.waitForURL(at("/login"));
+      assert.deepEqual(await authKeys(), []);
+    } finally { await restoredContext.close(); }
   } else {
     stage = "anonymous host deep link";
     await page.goto(at(databases));

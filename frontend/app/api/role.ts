@@ -1,4 +1,4 @@
-import { xiorInstanceToken } from "./xiorInstance";
+import { xiorInstanceSession } from "./xiorInstance";
 export interface Role {
   id: number;
   name: string;
@@ -36,31 +36,31 @@ export interface Permission {
 }
 
 export const listRoles = async () => {
-  const response = await xiorInstanceToken.get<Role[]>("/role");
+  const response = await xiorInstanceSession.get<Role[]>("/role");
   return response.data;
 };
 
 export const createRole = async (payload: RolePayload) => {
-  const response = await xiorInstanceToken.post<Role>("/role", payload);
+  const response = await xiorInstanceSession.post<Role>("/role", payload);
   return response.data;
 };
 
 export const updateRole = async (id: number, payload: RolePayload) => {
-  const response = await xiorInstanceToken.put<Role>(`/role/${id}`, payload);
+  const response = await xiorInstanceSession.put<Role>(`/role/${id}`, payload);
   return response.data;
 };
 
 export const deleteRole = async (id: number, force = false) => {
-  await xiorInstanceToken.delete(`/role/${id}`, { params: { force } });
+  await xiorInstanceSession.delete(`/role/${id}`, { params: { force } });
 };
 
 export interface RoleDependencies { roleId: number; roleName: string; permissions: string[]; members: { id: number; username: string; mail: string }[] }
 export const getRoleDependencies = async (id: number) => {
-  const response = await xiorInstanceToken.get<RoleDependencies>(`/role/${id}/dependencies`);
+  const response = await xiorInstanceSession.get<RoleDependencies>(`/role/${id}/dependencies`);
   return response.data;
 };
 
 export const listPermissionActionTemplates = async () => {
-  const response = await xiorInstanceToken.get<PermissionActionTemplate[]>("/role/permission-action-templates");
+  const response = await xiorInstanceSession.get<PermissionActionTemplate[]>("/role/permission-action-templates");
   return response.data;
 };

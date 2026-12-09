@@ -1,4 +1,4 @@
-import { xiorInstanceToken } from "./xiorInstance";
+import { xiorInstanceSession } from "./xiorInstance";
 
 export interface Member {
   id: number;
@@ -23,33 +23,33 @@ export interface CreateMemberPayload {
 export interface MemberPage { items: Member[]; totalCount: number; page: number; pageSize: number }
 
 export const listMembers = async (params: Record<string, string | number | boolean | undefined> = {}) => {
-  const response = await xiorInstanceToken.get<MemberPage>("/member", { params });
+  const response = await xiorInstanceSession.get<MemberPage>("/member", { params });
   return response.data;
 };
 
 export const createMember = async (payload: CreateMemberPayload) => {
-  const response = await xiorInstanceToken.post<{ id: number }>("/member", payload);
+  const response = await xiorInstanceSession.post<{ id: number }>("/member", payload);
   return response.data;
 };
 
 export const updateMemberRoles = async (id: number, roleIds: number[]) => {
-  const response = await xiorInstanceToken.put<Member>(`/member/${id}/roles`, { roleIds });
+  const response = await xiorInstanceSession.put<Member>(`/member/${id}/roles`, { roleIds });
   return response.data;
 };
 
 export const updateMemberStatus = async (id: number, isActive: boolean) => {
-  const response = await xiorInstanceToken.put<Member>(`/member/${id}/status`, { isActive });
+  const response = await xiorInstanceSession.put<Member>(`/member/${id}/status`, { isActive });
   return response.data;
 };
 
 export const deleteMember = async (id: number) => {
-  await xiorInstanceToken.delete(`/member/${id}`);
+  await xiorInstanceSession.delete(`/member/${id}`);
 };
 
 export const revokeMemberSessions = async (id: number) => {
-  await xiorInstanceToken.delete(`/member/${id}/sessions`);
+  await xiorInstanceSession.delete(`/member/${id}/sessions`);
 };
 
 export const requireMemberPasswordChange = async (id: number, required = true) => {
-  await xiorInstanceToken.put(`/member/${id}/password-change-required`, { required });
+  await xiorInstanceSession.put(`/member/${id}/password-change-required`, { required });
 };
