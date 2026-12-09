@@ -116,9 +116,11 @@ public class AuthController(
         var access = jwt.ReadJwtToken(result.AccessToken);
         var refresh = jwt.ReadJwtToken(result.RefreshToken);
         var claims = access.Claims.Where(claim =>
-            claim.Type == JwtRegisteredClaimNames.Sub ||
-            claim.Type == AuthService.SessionIdClaim ||
-            claim.Type == AuthService.SecurityVersionClaim).ToArray();
+            claim.Type is JwtRegisteredClaimNames.Sub or JwtRegisteredClaimNames.Typ or
+                JwtRegisteredClaimNames.Email or JwtRegisteredClaimNames.UniqueName or ClaimTypes.Role or "role_id" or
+                AuthService.SessionIdClaim or AuthService.SecurityVersionClaim or
+                AuthService.PasswordChangeRequiredClaim or AuthService.MfaEnrollmentRequiredClaim)
+            .Append(new Claim(BrowserAdminAuthentication.MountClaim, BrowserAdminAuthentication.PublicPrefix(HttpContext)));
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, HsSqlAgentAuthenticationSchemes.BrowserSession));
         if (!int.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var memberId) ||
             !int.TryParse(principal.FindFirstValue(AuthService.SecurityVersionClaim), out var securityVersion) ||
@@ -174,11 +176,7 @@ public class AuthController(
     }
 
     private bool IsBrowserSessionRequest(bool requireOrigin) =>
-        Request.IsHttps &&
-        HostAdminUi.IsBrowserRequest(Request, requireOrigin) &&
-        !Request.Headers.ContainsKey("Authorization") &&
-        !Request.Headers.ContainsKey("X-API-Key") &&
-        !Request.Headers.ContainsKey("X-MCP-Server-Key");
+        BrowserAdminAuthentication.IsBrowserRequest(Request, requireOrigin);
 
     [RefreshAuthorize]
     [HttpPost("refresh-token")]
@@ -220,6 +218,9 @@ public class AuthController(
     [HttpPost("sign-out")]
     public async Task<IActionResult> SignOutAsync([FromBody] SignOutRequest? request)
     {
+        if (User.Identity?.AuthenticationType == HsSqlAgentAuthenticationSchemes.BrowserSession)
+            return await BrowserSignOutAsync(HttpContext.RequestAborted);
+
         var memberIdClaim = User.FindFirstValue(JwtRegisteredClaimNames.Sub);
         var sessionIdClaim = User.FindFirstValue(AuthService.SessionIdClaim);
         if (int.TryParse(memberIdClaim, out var memberId) && Guid.TryParse(sessionIdClaim, out var sessionId))

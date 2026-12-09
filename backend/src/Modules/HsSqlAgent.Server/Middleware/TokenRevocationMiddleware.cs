@@ -32,6 +32,17 @@ public class TokenRevocationMiddleware(RequestDelegate next)
                 context.User = builtInAuthentication.Principal;
         }
 
+        await ValidatePrincipalAsync(context, revocationService, authContext, authRuntimeStateCache);
+    }
+
+    // The controller-scoped filter has already authenticated the explicit
+    // HsSqlAgent scheme. Do not re-authenticate a different scheme here.
+    internal async Task ValidatePrincipalAsync(
+        HttpContext context,
+        ITokenRevocationService revocationService,
+        IAuthContext authContext,
+        IAuthRuntimeStateCache? authRuntimeStateCache)
+    {
         var jti = context.User.FindFirst(JwtRegisteredClaimNames.Jti)?.Value;
 
         if (!string.IsNullOrWhiteSpace(jti) && await revocationService.IsRevokedAsync(jti))
@@ -137,8 +148,13 @@ public class TokenRevocationMiddleware(RequestDelegate next)
                                   context.Request.Path.Equals(prefix + "/api/auth/account", StringComparison.OrdinalIgnoreCase);
             var signOutPath = context.Request.Path.Equals(prefix + "/api/auth/sign-out", StringComparison.OrdinalIgnoreCase);
             var mfaPath = context.Request.Path.StartsWithSegments(prefix + "/api/auth/mfa");
+            var browserSessionPath = context.User.Identity?.AuthenticationType == HsSqlAgentAuthenticationSchemes.BrowserSession &&
+                ((HttpMethods.IsGet(context.Request.Method) &&
+                  context.Request.Path.Equals(prefix + "/api/auth/browser/session", StringComparison.OrdinalIgnoreCase)) ||
+                 (HttpMethods.IsPost(context.Request.Method) &&
+                  context.Request.Path.Equals(prefix + "/api/auth/browser/sign-out", StringComparison.OrdinalIgnoreCase)));
             if (string.Equals(passwordChangeRequired, "true", StringComparison.OrdinalIgnoreCase) &&
-                !passwordChangePath && !accountReadPath && !mfaPath && !signOutPath)
+                !passwordChangePath && !accountReadPath && !mfaPath && !signOutPath && !browserSessionPath)
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 await context.Response.WriteAsJsonAsync(new
@@ -151,7 +167,7 @@ public class TokenRevocationMiddleware(RequestDelegate next)
 
             var mfaEnrollmentRequired = context.User.FindFirst(AuthService.MfaEnrollmentRequiredClaim)?.Value;
             if (string.Equals(mfaEnrollmentRequired, "true", StringComparison.OrdinalIgnoreCase) &&
-                !mfaPath && !passwordChangePath && !accountReadPath && !signOutPath)
+                !mfaPath && !passwordChangePath && !accountReadPath && !signOutPath && !browserSessionPath)
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 await context.Response.WriteAsJsonAsync(new
