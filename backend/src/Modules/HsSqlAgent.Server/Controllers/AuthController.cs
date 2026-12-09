@@ -4,6 +4,7 @@ using Admin.Service.Interfaces;
 using Auth.Service.Interfaces;
 using Auth.Service.Data;
 using HsSqlAgent.Server.Extensions;
+using HsSqlAgent.Server.Models;
 using Microsoft.EntityFrameworkCore;
 using Auth.Service.Models;
 using Auth.Service.Services;
@@ -221,7 +222,9 @@ public class AuthController(
             return Unauthorized();
 
         var now = DateTime.UtcNow;
-        var requestedExpiry = now.Add(rememberMe ? TimeSpan.FromDays(30) : TimeSpan.FromHours(12));
+        var options = HttpContext.RequestServices.GetRequiredService<HsSqlAgentBuiltInAuthOptions>();
+        var requestedExpiry = now.Add(rememberMe ? TimeSpan.FromDays(options.BrowserRememberMeDays) :
+            TimeSpan.FromHours(options.BrowserSessionAbsoluteHours));
         var expiry = requestedExpiry < refresh.ValidTo ? requestedExpiry : refresh.ValidTo;
         if (expiry <= now) return Unauthorized();
         // Keep the durable row's maximum lifetime aligned with the browser ticket.

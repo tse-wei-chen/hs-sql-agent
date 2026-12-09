@@ -104,6 +104,12 @@ public static class HsSqlAgentStandardHostExtensions
                 BindSection(configuration, "JwtSettings", options.Jwt);
                 options.AllowLoopbackHttp = ReadSetting(configuration,
                     "Authentication:AllowLoopbackHttp", false);
+                options.BrowserSessionIdleMinutes = ReadSetting(configuration,
+                    "Authentication:BrowserSessionIdleMinutes", options.BrowserSessionIdleMinutes);
+                options.BrowserSessionAbsoluteHours = ReadSetting(configuration,
+                    "Authentication:BrowserSessionAbsoluteHours", options.BrowserSessionAbsoluteHours);
+                options.BrowserRememberMeDays = ReadSetting(configuration,
+                    "Authentication:BrowserRememberMeDays", options.BrowserRememberMeDays);
                 options.Jwt.SignInLockoutThreshold = ReadSetting(configuration,
                     "Authentication:LockoutThreshold", options.Jwt.SignInLockoutThreshold);
                 options.Jwt.SignInLockoutMinutes = ReadSetting(configuration,

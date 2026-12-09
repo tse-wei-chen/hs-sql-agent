@@ -37,6 +37,10 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             ? HsSqlAgentBuiltInAuthOptions.FromLegacy(legacy)
             : new HsSqlAgentBuiltInAuthOptions());
         configure?.Invoke(options);
+        if (options.BrowserSessionIdleMinutes is < 1 or > 1440 ||
+            options.BrowserSessionAbsoluteHours is < 1 or > 24 ||
+            options.BrowserRememberMeDays is < 1 or > 30)
+            throw new InvalidOperationException("Browser session expiry settings must be within 1–1440 idle minutes, 1–24 absolute hours and 1–30 Remember Me days.");
         if (builder.MountPrefix.Length != 0)
         {
             if (options.EnterpriseIdentity.OidcEnabled)
@@ -154,7 +158,7 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                 cookie.Cookie.SameSite = SameSiteMode.Strict;
                 cookie.Cookie.Path = builder.PublicMountPrefix + "/api";
                 cookie.SlidingExpiration = false;
-                cookie.ExpireTimeSpan = TimeSpan.FromHours(12);
+                cookie.ExpireTimeSpan = TimeSpan.FromHours(options.BrowserSessionAbsoluteHours);
                 if (isolatedDataProtectionProvider is not null)
                     cookie.DataProtectionProvider = isolatedDataProtectionProvider.Value;
                 cookie.Events.OnRedirectToLogin = context =>
@@ -181,12 +185,18 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                     }
                     var db = context.HttpContext.RequestServices.GetRequiredService<IAuthContext>();
                     var now = DateTime.UtcNow;
-                    if (!await db.Members.AsNoTracking().AnyAsync(member =>
-                        member.Id == memberId && member.IsActive && member.SecurityVersion == securityVersion &&
-                        member.AuthSessions.Any(session => session.Id == sessionId &&
-                            session.RevokedAt == null && session.ExpiresAt > now),
-                        context.HttpContext.RequestAborted))
-                        context.RejectPrincipal();
+                    var idleCutoff = now.AddMinutes(-options.BrowserSessionIdleMinutes);
+                    // Check and touch in one durable write. A concurrent request cannot
+                    // resurrect an expired/revoked session or move activity backwards.
+                    var updated = await db.AuthSessions.Where(session =>
+                        session.Id == sessionId && session.MemberId == memberId &&
+                        session.RevokedAt == null && session.ExpiresAt > now &&
+                        session.LastUsedAt > idleCutoff &&
+                        session.Member.IsActive && session.Member.SecurityVersion == securityVersion)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.LastUsedAt,
+                            session => session.LastUsedAt < now ? now : session.LastUsedAt),
+                            context.HttpContext.RequestAborted);
+                    if (updated != 1) context.RejectPrincipal();
                 };
             })
             .AddCookie(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge, cookie =>
