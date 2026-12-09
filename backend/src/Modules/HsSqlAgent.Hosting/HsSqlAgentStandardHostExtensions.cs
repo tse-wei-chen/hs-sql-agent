@@ -102,6 +102,8 @@ public static class HsSqlAgentStandardHostExtensions
             hs.AddHsSqlAgentBuiltInAuth(options =>
             {
                 BindSection(configuration, "JwtSettings", options.Jwt);
+                options.AllowLoopbackHttp = ReadSetting(configuration,
+                    "Authentication:AllowLoopbackHttp", false);
                 options.Jwt.SignInLockoutThreshold = ReadSetting(configuration,
                     "Authentication:LockoutThreshold", options.Jwt.SignInLockoutThreshold);
                 options.Jwt.SignInLockoutMinutes = ReadSetting(configuration,

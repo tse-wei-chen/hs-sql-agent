@@ -336,10 +336,14 @@ uiCertificateNames.AddIpAddress(IPAddress.Loopback);
 uiCertificateRequest.CertificateExtensions.Add(uiCertificateNames.Build());
 using var uiCertificate = uiCertificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
 uiBuilder.WebHost.ConfigureKestrel(options =>
-    options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(uiCertificate)));
+{
+    options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(uiCertificate));
+    options.Listen(IPAddress.Loopback, 0);
+});
 using var oidcProvider = new SmokeOidcProvider();
 ConfigureEmbeddedSmoke(uiBuilder, "mounted-ui-consumer-smoke.db", "https://example.test/gateway/apps/sql-agent/mcp");
 uiBuilder.Configuration["JwtSettings:SecretKey"] = new string('U', 64);
+uiBuilder.Configuration["Authentication:AllowLoopbackHttp"] = "true";
 uiBuilder.Configuration["EnterpriseIdentity:OidcEnabled"] = "true";
 uiBuilder.Configuration["EnterpriseIdentity:Authority"] = "https://identity.example.test";
 uiBuilder.Configuration["EnterpriseIdentity:ClientId"] = "mounted-client";
@@ -776,6 +780,23 @@ try
 
     Console.WriteLine("Packed mounted OIDC: HTTPS cookies, PKCE redemption, signed token validation, local login, replay rejection and least privilege passed.");
     await RunMountedBrowserAsync("builtin", address, prefix, browserPassword);
+    var localAddress = uiApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
+        .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal));
+    using (var localHttp = new HttpClient { BaseAddress = new Uri(localAddress) })
+    {
+        // Hostnames other than the explicit loopback profile must fail closed.
+        using var remote = new HttpRequestMessage(HttpMethod.Post, browserPath + "/sign-in")
+        {
+            Content = JsonContent.Create(new { email = "mounted-ui@example.test", password = browserPassword })
+        };
+        remote.Headers.Host = "untrusted.example.test";
+        remote.Headers.Add("Origin", "http://untrusted.example.test");
+        remote.Headers.Add("X-HsSqlAgent-Ui", "1");
+        using var deniedHttp = await localHttp.SendAsync(remote);
+        if (deniedHttp.IsSuccessStatusCode || deniedHttp.Headers.Contains("Set-Cookie"))
+            throw new InvalidOperationException("Non-loopback HTTP browser login was accepted.");
+    }
+    await RunMountedBrowserAsync("builtin", localAddress, prefix, browserPassword);
 }
 finally
 {
