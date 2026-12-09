@@ -22,6 +22,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { useAuthStore } from "@/stores/auth";
+import { toast } from "vue-sonner";
 import { hostSessionMode } from "@/lib/hostAdminSession";
 
 const auth = useAuthStore();
@@ -37,8 +38,10 @@ const props = defineProps<{
 const { isMobile } = useSidebar();
 
 const logOut = async () => {
-  await auth.logout();
-  navigateTo("/login");
+  try {
+    await auth.logout();
+    await navigateTo("/login");
+  } catch { toast.error("Could not confirm sign-out. Please try again."); }
 };
 </script>
 

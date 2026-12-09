@@ -1,42 +1,24 @@
-import { readAuthSession } from "@/lib/auth-session";
-import {
-  xiorInstance,
-  xiorInstanceToken,
-  xiorInstanceRefreshToken,
-} from "./xiorInstance";
+import { xiorInstance, xiorInstanceToken } from "./xiorInstance";
 
 export const checkFirstRun = async () => {
   const response = await xiorInstance.get("/auth/first-run");
   return response.data;
 };
 
-export const signIn = async (email: string, password: string) => {
-  const response = await xiorInstance.post("/auth/sign-in", { email, password });
-  return response.data;
-};
+export const signIn = async (email: string, password: string, rememberMe = false) =>
+  (await xiorInstance.post("/auth/browser/sign-in?rememberMe=" + rememberMe, { email, password })).data;
 
-export const signUp = async (email: string, password: string) => {
-  const response = await xiorInstance.post("/auth/sign-up", { email, password });
-  return response.data;
-};
+export const signUp = async (email: string, password: string) =>
+  (await xiorInstance.post("/auth/browser/sign-up", { email, password })).data;
 
-export const refreshToken = async () => {
-  const response = await xiorInstanceRefreshToken.post("/auth/refresh-token");
-  return response.data;
-};
+export const getBrowserSession = async () =>
+  (await xiorInstance.get("/auth/browser/session")).data;
 
 export const signOut = async () => {
-  const { refreshToken: refreshTokenVal, accessToken: accessTokenVal } = readAuthSession();
-  try {
-    await xiorInstance.post("/auth/sign-out", {
-      refreshToken: refreshTokenVal || undefined,
-    }, {
-      headers: accessTokenVal
-        ? { Authorization: `Bearer ${accessTokenVal}` }
-        : undefined,
-    });
-  } catch {
-    // ignore
+  try { await xiorInstance.post("/auth/browser/sign-out"); }
+  catch (error: any) {
+    // An already-invalid session is signed out. Network/server errors are not.
+    if (error.response?.status !== 401) throw error;
   }
 };
 
@@ -100,17 +82,11 @@ export const getOidcStatus = async () => {
   return response.data;
 };
 
-export const exchangeOidcCode = async (code: string) => {
-  const response = await xiorInstance.post("/auth/oidc/exchange", { code });
-  return response.data;
-};
+export const exchangeOidcCode = async (code: string, rememberMe = false) =>
+  (await xiorInstance.post("/auth/browser/oidc/exchange?rememberMe=" + rememberMe, { code })).data;
 
-export const verifyMfa = async (mfaToken: string, code: string) => {
-  const response = await xiorInstance.post("/auth/mfa/verify", { code }, {
-    headers: { Authorization: `Bearer ${mfaToken}` },
-  });
-  return response.data;
-};
+export const verifyMfa = async (code: string) =>
+  (await xiorInstance.post("/auth/browser/mfa/verify", { code })).data;
 
 export interface MfaStatus { enabled: boolean; recoveryCodesRemaining: number }
 export interface MfaSetup { secret: string; otpAuthUri: string }

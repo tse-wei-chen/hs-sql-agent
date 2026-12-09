@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { mountedPath } from "@/lib/mountPath";
+import { mountedPath, mountStorageKey } from "@/lib/mountPath";
 import type { HTMLAttributes } from "vue";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,12 @@ const props = defineProps<{
 
 const submitting = ref(false);
 const oidcEnabled = ref(false);
-const startSso = () => window.location.assign(mountedPath("/api/auth/oidc/login"));
+const rememberMe = ref(false);
+const startSso = () => {
+  // This is a UI preference, never a token or identity.
+  try { sessionStorage.setItem(mountStorageKey("ssoRememberMe"), String(rememberMe.value)); } catch { /* optional preference */ }
+  window.location.assign(mountedPath("/api/auth/oidc/login"));
+};
 
 onMounted(async () => {
   try {
@@ -36,7 +41,7 @@ onMounted(async () => {
 const submit = async (values: any) => {
   submitting.value = true;
   try {
-    const outcome = await auth.login(values.email, values.password);
+    const outcome = await auth.login(values.email, values.password, rememberMe.value);
     if (outcome === "authenticated") return await navigateTo("/home");
     if (outcome === "mfa") return await navigateTo("/mfa");
 
@@ -71,6 +76,10 @@ const submit = async (values: any) => {
             <PasswordInput v-bind="field" id="password" />
           </template>
         </FormField>
+        <label class="flex items-center gap-2 text-sm">
+          <input v-model="rememberMe" type="checkbox" class="size-4 accent-primary" />
+          Remember me
+        </label>
         <NuxtLink to="/forgot-password" class="text-right text-sm text-primary hover:underline">Forgot password?</NuxtLink>
 
         <UIField>
