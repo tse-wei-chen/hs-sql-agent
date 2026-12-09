@@ -8,6 +8,7 @@ public static class HsSqlAgentAuthenticationSchemes
 {
     public const string Bearer = "HsSqlAgent.Jwt";
     public const string BrowserSession = "HsSqlAgent.BrowserSession";
+    public const string BrowserMfaChallenge = "HsSqlAgent.BrowserMfaChallenge";
     public const string ExternalCookie = "HsSqlAgent.ExternalCookie";
     public const string Oidc = "HsSqlAgent.Oidc";
 }

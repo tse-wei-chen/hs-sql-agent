@@ -338,7 +338,7 @@ public class AuthService(
         var roleIds = roleInfos.Select(r => r.Id).ToList();
         var roleNames = roleInfos.Select(r => r.Name).ToList();
 
-        var permissions = await GetPermissionGrantsAsync(roleIds, cancellationToken);
+        var permissions = await GetPermissionGrantsAsync(_context, roleIds, cancellationToken);
         var requiresMfaEnrollment = !member.MfaEnabled && roleNames.Any(role =>
             _enterpriseIdentitySettings.RequireMfaForRoles.Contains(role, StringComparer.OrdinalIgnoreCase));
 
@@ -354,11 +354,11 @@ public class AuthService(
         };
     }
 
-    private async Task<IReadOnlyCollection<PermissionGrant>> GetPermissionGrantsAsync(
-        IReadOnlyCollection<int> roleIds,
+    public static async Task<IReadOnlyCollection<PermissionGrant>> GetPermissionGrantsAsync(
+        IAuthContext context, IReadOnlyCollection<int> roleIds,
         CancellationToken cancellationToken)
     {
-        var rows = await _context.PermissionActions
+        var rows = await context.PermissionActions
             .AsNoTracking()
             .Where(x => roleIds.Contains(x.RoleId))
             .Select(x => new PermissionActionGrantRow(

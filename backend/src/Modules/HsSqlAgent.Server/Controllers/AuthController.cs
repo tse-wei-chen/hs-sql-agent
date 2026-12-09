@@ -101,12 +101,105 @@ public class AuthController(
         Response.Headers.CacheControl = "no-store";
         if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
 
-        var response = await SignIn(request);
+        return await CompleteBrowserAuthenticationAsync(await SignIn(request), context, rememberMe, cancellationToken);
+    }
+
+    [HttpPost("browser/sign-up")]
+    [AllowAnonymous]
+    public async Task<IActionResult> BrowserSignUp([FromBody] SignUpRequest request,
+        [FromServices] IAuthContext context, [FromQuery] bool rememberMe = false,
+        CancellationToken cancellationToken = default)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
+        return await CompleteBrowserAuthenticationAsync(await SignUp(request), context, rememberMe, cancellationToken);
+    }
+
+    [HttpPost("browser/oidc/exchange")]
+    [AllowAnonymous]
+    public async Task<IActionResult> BrowserExchangeOidcCodeAsync([FromBody] ExternalCodeRequest request,
+        [FromServices] IAuthContext context, [FromQuery] bool rememberMe = false,
+        CancellationToken cancellationToken = default)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
+        return await CompleteBrowserAuthenticationAsync(await ExchangeOidcCodeAsync(request, cancellationToken),
+            context, rememberMe, cancellationToken);
+    }
+
+    [HttpPost("browser/mfa/verify")]
+    [AllowAnonymous]
+    public async Task<IActionResult> BrowserVerifyMfaAsync([FromBody] MfaCodeRequest request,
+        [FromServices] IAuthContext context, CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
+        var challenge = await HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge);
+        if (!challenge.Succeeded || challenge.Principal is null) return Unauthorized();
+        HttpContext.User = challenge.Principal;
+        var response = await VerifyMfaChallengeAsync(request, cancellationToken);
         if (response is not OkObjectResult { Value: AuthResult result }) return response;
-        // The existing MFA challenge must be completed before a session can be issued.
-        // Browser-specific MFA completion is a subsequent slice.
+        await HttpContext.SignOutAsync(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge);
+        var rememberMe = challenge.Properties?.Items.TryGetValue(BrowserAdminAuthentication.RememberProperty, out var remember) == true &&
+            remember == "true";
+        await RevokePreviousBrowserSessionAsync(cancellationToken);
+        return await IssueBrowserSessionAsync(result, context, rememberMe, cancellationToken);
+    }
+
+    private async Task<IActionResult> CompleteBrowserAuthenticationAsync(IActionResult response,
+        IAuthContext context, bool rememberMe, CancellationToken cancellationToken)
+    {
+        if (response is not OkObjectResult { Value: AuthResult result }) return response;
+        if ((result.RequiresMfa && string.IsNullOrWhiteSpace(result.MfaToken)) ||
+            (!result.RequiresMfa && (string.IsNullOrEmpty(result.AccessToken) || string.IsNullOrEmpty(result.RefreshToken))))
+            return Unauthorized();
+
+        // An explicit successful login/account switch cannot leave the old
+        // account's session active while a new identity is awaiting MFA.
+        await RevokePreviousBrowserSessionAsync(cancellationToken);
+        if (Request.Cookies.ContainsKey(BrowserAdminAuthentication.MfaCookieName(BrowserAdminAuthentication.PublicPrefix(HttpContext))))
+        {
+            var previous = await HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge);
+            if (previous.Succeeded && previous.Principal?.FindFirstValue(JwtRegisteredClaimNames.Jti) is { Length: > 0 } jti &&
+                long.TryParse(previous.Principal.FindFirstValue(JwtRegisteredClaimNames.Exp), out var exp))
+                await tokenRevocationService.RevokeAsync(jti, DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime, cancellationToken);
+            await HttpContext.SignOutAsync(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge);
+        }
+
         if (result.RequiresMfa)
-            return Conflict(new { code = "browser_mfa_completion_required" });
+        {
+            var token = new JwtSecurityTokenHandler().ReadJwtToken(result.MfaToken!);
+            var claims = token.Claims.Append(new Claim(BrowserAdminAuthentication.MountClaim,
+                BrowserAdminAuthentication.PublicPrefix(HttpContext)));
+            var properties = new AuthenticationProperties
+            {
+                IsPersistent = false,
+                AllowRefresh = false,
+                ExpiresUtc = new DateTimeOffset(token.ValidTo, TimeSpan.Zero)
+            };
+            properties.Items[BrowserAdminAuthentication.RememberProperty] = rememberMe ? "true" : "false";
+            await HttpContext.SignInAsync(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge,
+                new ClaimsPrincipal(new ClaimsIdentity(claims, HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge)), properties);
+            return Ok(new { requiresMfa = true });
+        }
+        return await IssueBrowserSessionAsync(result, context, rememberMe, cancellationToken);
+    }
+
+    private async Task RevokePreviousBrowserSessionAsync(CancellationToken cancellationToken)
+    {
+        if (!Request.Cookies.ContainsKey(BrowserAdminAuthentication.CookieName(BrowserAdminAuthentication.PublicPrefix(HttpContext))))
+            return;
+        var previous = await HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
+        if (previous.Succeeded &&
+            int.TryParse(previous.Principal?.FindFirstValue(JwtRegisteredClaimNames.Sub), out var memberId) &&
+            Guid.TryParse(previous.Principal?.FindFirstValue(AuthService.SessionIdClaim), out var sessionId))
+            await authService.RevokeSessionAsync(memberId, sessionId, "Browser identity replaced.", cancellationToken);
+        await HttpContext.SignOutAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
+    }
+
+    private async Task<IActionResult> IssueBrowserSessionAsync(AuthResult result, IAuthContext context,
+        bool rememberMe, CancellationToken cancellationToken)
+    {
         if (string.IsNullOrEmpty(result.AccessToken) || string.IsNullOrEmpty(result.RefreshToken))
             return Unauthorized();
 
@@ -148,18 +241,36 @@ public class AuthController(
                 AllowRefresh = false,
                 ExpiresUtc = new DateTimeOffset(expiry, TimeSpan.Zero)
             });
-        return Ok(new { result.UserName, result.Email, result.RequiresMfaEnrollment });
+        return Ok(new
+        {
+            result.UserName, result.Email, result.Roles, result.Permissions,
+            requiresMfa = false,
+            requiresPasswordChange = principal.FindFirstValue(AuthService.PasswordChangeRequiredClaim) == "true",
+            result.RequiresMfaEnrollment
+        });
     }
 
     [HttpGet("browser/session")]
     [BrowserSessionAuthorize]
-    public async Task<IActionResult> BrowserSessionAsync(CancellationToken cancellationToken)
+    public async Task<IActionResult> BrowserSessionAsync([FromServices] IAuthContext context, CancellationToken cancellationToken)
     {
         Response.Headers.CacheControl = "no-store";
         if (!IsBrowserSessionRequest(requireOrigin: false)) return StatusCode(StatusCodes.Status403Forbidden);
         if (!TryGetSessionIdentity(out var memberId, out _)) return Unauthorized();
         var account = await memberService.GetAccountAsync(memberId, cancellationToken);
-        return Ok(new { userName = account.Username, email = account.Mail });
+        var roleIds = User.FindAll("role_id").Select(claim => int.TryParse(claim.Value, out var id) ? id : 0)
+            .Where(id => id > 0).Distinct().ToArray();
+        var permissions = await AuthService.GetPermissionGrantsAsync(context, roleIds, cancellationToken);
+        return Ok(new
+        {
+            userName = account.Username,
+            email = account.Mail,
+            roles = User.FindAll(ClaimTypes.Role).Select(claim => claim.Value).ToArray(),
+            permissions,
+            requiresMfa = false,
+            requiresPasswordChange = User.FindFirstValue(AuthService.PasswordChangeRequiredClaim) == "true",
+            requiresMfaEnrollment = User.FindFirstValue(AuthService.MfaEnrollmentRequiredClaim) == "true"
+        });
     }
 
     [HttpPost("browser/sign-out")]
