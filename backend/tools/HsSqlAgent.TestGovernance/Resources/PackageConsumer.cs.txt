@@ -435,10 +435,31 @@ try
     if (before.StatusCode != HttpStatusCode.Unauthorized)
         throw new InvalidOperationException("Mounted built-in identity failed to protect the Admin API.");
     var browserPassword = "Smoke!" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
-    using var signup = await client.PostAsJsonAsync(prefix + "/api/auth/sign-up",
+    // First-run browser registration must not expose tokens. Keep the existing
+    // non-browser sign-in contract as a separate request without cookies.
+    using (var signupClient = new HttpClient(new HttpClientHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false,
+        ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+            certificate?.Thumbprint == uiCertificate.Thumbprint
+    }) { BaseAddress = new Uri(address) })
+    {
+        signupClient.DefaultRequestHeaders.Add("X-HsSqlAgent-Ui", "1");
+        signupClient.DefaultRequestHeaders.Add("Origin", address);
+        using var signup = await signupClient.PostAsJsonAsync(prefix + "/api/auth/browser/sign-up",
+            new { email = "mounted-ui@example.test", password = browserPassword });
+        signup.EnsureSuccessStatusCode();
+        using var signupBody = JsonDocument.Parse(await signup.Content.ReadAsStringAsync());
+        if (signupBody.RootElement.TryGetProperty("accessToken", out _) ||
+            signupBody.RootElement.TryGetProperty("refreshToken", out _) ||
+            !signup.Headers.GetValues("Set-Cookie").Any(value =>
+                value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal)))
+            throw new InvalidOperationException("Browser first-run registration did not issue a token-free session.");
+    }
+    using var apiSignIn = await client.PostAsJsonAsync(prefix + "/api/auth/sign-in",
         new { email = "mounted-ui@example.test", password = browserPassword });
-    signup.EnsureSuccessStatusCode();
-    using var auth = JsonDocument.Parse(await signup.Content.ReadAsStringAsync());
+    apiSignIn.EnsureSuccessStatusCode();
+    using var auth = JsonDocument.Parse(await apiSignIn.Content.ReadAsStringAsync());
     var token = auth.RootElement.GetProperty("accessToken").GetString();
     client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
     using var profile = await client.GetAsync(prefix + "/api/auth/account");
@@ -498,8 +519,13 @@ try
         using var identity = JsonDocument.Parse(await resumed.Content.ReadAsStringAsync());
         if (identity.RootElement.GetProperty("email").GetString() != credentials.email ||
             identity.RootElement.TryGetProperty("accessToken", out _) ||
-            identity.RootElement.TryGetProperty("refreshToken", out _))
-            throw new InvalidOperationException("Browser session restoration returned unexpected data.");
+            identity.RootElement.TryGetProperty("refreshToken", out _) ||
+            identity.RootElement.GetProperty("requiresPasswordChange").GetBoolean() ||
+            identity.RootElement.GetProperty("requiresMfaEnrollment").GetBoolean() ||
+            !identity.RootElement.GetProperty("permissions").EnumerateArray().Any(grant =>
+                grant.GetProperty("path").GetString() == "/runtime/db-management" &&
+                grant.GetProperty("actions").EnumerateArray().Any(action => action.GetProperty("code").GetString() == "view")))
+            throw new InvalidOperationException("Browser session restoration returned unexpected identity or permission data.");
         // The same credential now authorizes real Admin API requests, not just
         // the dedicated session endpoint. It must never replace machine keys.
         var adminPath = prefix + "/api/DbManagement";
@@ -625,6 +651,129 @@ try
     using var forbidden = await client.GetAsync(prefix + "/api/DbManagement");
     if (forbidden.StatusCode != HttpStatusCode.Forbidden)
         throw new InvalidOperationException("Unmapped external identity inherited administrative permissions.");
+    // Exercise the existing OIDC callback again, now exchanging into a browser
+    // session rather than the legacy Bearer contract. The real provider fixture
+    // issues a separate authorization code for each challenge.
+    client.DefaultRequestHeaders.Authorization = null;
+    async Task<string> NewExternalLoginCodeAsync()
+    {
+        using var nextChallenge = await client.GetAsync(prefix + "/api/auth/oidc/login");
+        var nextQuery = QueryHelpers.ParseQuery(nextChallenge.Headers.Location!.Query);
+        oidcProvider.Prepare(nextQuery["nonce"].ToString(), nextQuery["code_challenge"].ToString(),
+            nextQuery["redirect_uri"].ToString());
+        using var nextCallback = await client.PostAsync(prefix + "/api/auth/oidc/signin",
+            new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["code"] = oidcProvider.AuthorizationCode, ["state"] = nextQuery["state"].ToString()
+            }));
+        if (nextCallback.StatusCode != HttpStatusCode.Redirect || oidcProvider.Redemptions != 1)
+            throw new InvalidOperationException("Browser OIDC provider exchange failed.");
+        using var nextLocal = await client.GetAsync(nextCallback.Headers.Location);
+        if (nextLocal.StatusCode != HttpStatusCode.Redirect)
+            throw new InvalidOperationException("Browser OIDC local callback failed.");
+        return QueryHelpers.ParseQuery(new Uri(client.BaseAddress!, nextLocal.Headers.Location!).Query)["code"].ToString();
+    }
+    using (var browserSso = new HttpClient(new HttpClientHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false,
+        ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+            certificate?.Thumbprint == uiCertificate.Thumbprint
+    }) { BaseAddress = new Uri(address) })
+    {
+        browserSso.DefaultRequestHeaders.Add("X-HsSqlAgent-Ui", "1");
+        browserSso.DefaultRequestHeaders.Add("Origin", address);
+        var ssoCode = await NewExternalLoginCodeAsync();
+        using var sso = await browserSso.PostAsJsonAsync(browserPath + "/oidc/exchange", new { code = ssoCode });
+        sso.EnsureSuccessStatusCode();
+        using var ssoBody = JsonDocument.Parse(await sso.Content.ReadAsStringAsync());
+        if (ssoBody.RootElement.GetProperty("email").GetString() != SmokeOidcProvider.Email ||
+            ssoBody.RootElement.GetProperty("permissions").GetArrayLength() != 0 ||
+            ssoBody.RootElement.TryGetProperty("accessToken", out _) ||
+            ssoBody.RootElement.TryGetProperty("refreshToken", out _))
+            throw new InvalidOperationException("Browser OIDC did not preserve its unprivileged token-free identity.");
+        var ssoCookie = sso.Headers.GetValues("Set-Cookie").Single(value =>
+            value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal)).Split(';')[0];
+        browserSso.DefaultRequestHeaders.Add("Cookie", ssoCookie);
+        using var ssoDenied = await browserSso.GetAsync(prefix + "/api/DbManagement");
+        if (ssoDenied.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser OIDC identity obtained unintended privileges.");
+
+        // Enable MFA through the actual account API with a generated TOTP, then
+        // complete the next SSO login with a real recovery code.
+        using var setup = await browserSso.PostAsync(prefix + "/api/auth/mfa/setup", null);
+        setup.EnsureSuccessStatusCode();
+        using var setupBody = JsonDocument.Parse(await setup.Content.ReadAsStringAsync());
+        var encoded = setupBody.RootElement.GetProperty("secret").GetString()!;
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        var bytes = new List<byte>();
+        int buffer = 0, bits = 0;
+        foreach (var character in encoded)
+        {
+            buffer = (buffer << 5) | alphabet.IndexOf(character);
+            bits += 5;
+            if (bits >= 8) { bits -= 8; bytes.Add((byte)(buffer >> bits)); }
+        }
+        var counter = new byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(counter, DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30);
+        var hash = HMACSHA1.HashData(bytes.ToArray(), counter);
+        var offset = hash[^1] & 15;
+        var totp = (System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(hash.AsSpan(offset, 4)) & int.MaxValue) % 1_000_000;
+        using var confirm = await browserSso.PostAsJsonAsync(prefix + "/api/auth/mfa/confirm",
+            new { code = totp.ToString("D6", System.Globalization.CultureInfo.InvariantCulture) });
+        confirm.EnsureSuccessStatusCode();
+        using var recovery = JsonDocument.Parse(await confirm.Content.ReadAsStringAsync());
+        var recoveryCodes = recovery.RootElement.GetProperty("recoveryCodes").EnumerateArray().Select(code => code.GetString()!).ToArray();
+        using var oldSession = await browserSso.GetAsync(browserPath + "/session");
+        if (oldSession.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("MFA security version change did not invalidate the old browser session.");
+        browserSso.DefaultRequestHeaders.Remove("Cookie");
+
+        var mfaCode = await NewExternalLoginCodeAsync();
+        using var mfaStart = await browserSso.PostAsJsonAsync(browserPath + "/oidc/exchange?rememberMe=true", new { code = mfaCode });
+        mfaStart.EnsureSuccessStatusCode();
+        using var challengeBody = JsonDocument.Parse(await mfaStart.Content.ReadAsStringAsync());
+        if (!challengeBody.RootElement.GetProperty("requiresMfa").GetBoolean() ||
+            challengeBody.RootElement.TryGetProperty("mfaToken", out _) ||
+            challengeBody.RootElement.TryGetProperty("accessToken", out _) ||
+            challengeBody.RootElement.TryGetProperty("refreshToken", out _))
+            throw new InvalidOperationException("Browser MFA leaked a token or omitted its challenge state.");
+        var challengeCookie = mfaStart.Headers.GetValues("Set-Cookie").Single(value =>
+            value.StartsWith("hs-sql-agent.mfa.", StringComparison.Ordinal));
+        if (!challengeCookie.Contains("httponly", StringComparison.OrdinalIgnoreCase) ||
+            !challengeCookie.Contains("secure", StringComparison.OrdinalIgnoreCase) ||
+            !challengeCookie.Contains("samesite=strict", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Browser MFA challenge cookie attributes are incorrect.");
+        browserSso.DefaultRequestHeaders.Add("Cookie", challengeCookie.Split(';')[0]);
+        using var notAuthenticated = await browserSso.GetAsync(browserPath + "/session");
+        if (notAuthenticated.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("An MFA challenge authorized a browser session.");
+        using var badMfa = await browserSso.PostAsJsonAsync(browserPath + "/mfa/verify", new { code = "invalid-code" });
+        if (badMfa.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Browser MFA accepted an invalid code.");
+        using var complete = await browserSso.PostAsJsonAsync(browserPath + "/mfa/verify", new { code = recoveryCodes[0] });
+        complete.EnsureSuccessStatusCode();
+        using var completeBody = JsonDocument.Parse(await complete.Content.ReadAsStringAsync());
+        if (completeBody.RootElement.TryGetProperty("accessToken", out _) ||
+            completeBody.RootElement.TryGetProperty("refreshToken", out _) ||
+            completeBody.RootElement.GetProperty("email").GetString() != SmokeOidcProvider.Email)
+            throw new InvalidOperationException("Browser MFA completion did not return the token-free identity.");
+        var completedCookie = complete.Headers.GetValues("Set-Cookie").Single(value =>
+            value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal));
+        if (!completedCookie.Contains("expires=", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Remember Me did not survive browser MFA.");
+        using var challengeReplay = await browserSso.PostAsJsonAsync(browserPath + "/mfa/verify", new { code = recoveryCodes[1] });
+        if (challengeReplay.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Consumed browser MFA challenge was replayable.");
+        browserSso.DefaultRequestHeaders.Remove("Cookie");
+        browserSso.DefaultRequestHeaders.Add("Cookie", completedCookie.Split(';')[0]);
+        using var completedSession = await browserSso.GetAsync(browserPath + "/session");
+        completedSession.EnsureSuccessStatusCode();
+        using var completedLogout = await browserSso.PostAsync(browserPath + "/sign-out", null);
+        if (completedLogout.StatusCode != HttpStatusCode.NoContent)
+            throw new InvalidOperationException("Browser MFA session logout failed.");
+    }
+    Console.WriteLine("Packed browser registration, permission projection, OIDC and MFA lifecycle passed.");
+
     Console.WriteLine("Packed mounted OIDC: HTTPS cookies, PKCE redemption, signed token validation, local login, replay rejection and least privilege passed.");
     await RunMountedBrowserAsync("builtin", address, prefix, browserPassword);
 }
@@ -847,7 +996,7 @@ sealed class SmokeOidcProvider : HttpMessageHandler
     private string _challenge = "";
     private string _redirectUri = "";
     public RsaSecurityKey SigningKey { get; }
-    public string AuthorizationCode { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    public string AuthorizationCode { get; private set; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     public int Redemptions { get; private set; }
 
     public SmokeOidcProvider() =>
@@ -857,6 +1006,8 @@ sealed class SmokeOidcProvider : HttpMessageHandler
     {
         if (string.IsNullOrWhiteSpace(nonce) || string.IsNullOrWhiteSpace(challenge))
             throw new InvalidOperationException("Missing nonce or PKCE challenge.");
+        AuthorizationCode = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        Redemptions = 0;
         _nonce = nonce;
         _challenge = challenge;
         _redirectUri = redirectUri;
