@@ -13,6 +13,8 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.IdentityModel.Tokens.Jwt;
 using Microsoft.IdentityModel.Tokens;
+using Auth.Service.Data;
+using Microsoft.EntityFrameworkCore;
 using Common.Interfaces;
 using Common.Services;
 using HsSqlAgent.Approvals;
@@ -344,6 +346,10 @@ using var oidcProvider = new SmokeOidcProvider();
 ConfigureEmbeddedSmoke(uiBuilder, "mounted-ui-consumer-smoke.db", "https://example.test/gateway/apps/sql-agent/mcp");
 uiBuilder.Configuration["JwtSettings:SecretKey"] = new string('U', 64);
 uiBuilder.Configuration["Authentication:AllowLoopbackHttp"] = "true";
+uiBuilder.Configuration["Authentication:BrowserSessionIdleMinutes"] = "20";
+uiBuilder.Configuration["Authentication:BrowserSessionAbsoluteHours"] = "8";
+uiBuilder.Configuration["Authentication:BrowserRememberMeDays"] = "7";
+uiBuilder.Configuration["JwtSettings:RefreshTokenExpirationDays"] = "30";
 uiBuilder.Configuration["EnterpriseIdentity:OidcEnabled"] = "true";
 uiBuilder.Configuration["EnterpriseIdentity:Authority"] = "https://identity.example.test";
 uiBuilder.Configuration["EnterpriseIdentity:ClientId"] = "mounted-client";
@@ -600,6 +606,48 @@ try
         using var temporaryLogout = await browserClient.PostAsync(browserPath + "/sign-out", null);
         if (temporaryLogout.StatusCode != HttpStatusCode.NoContent)
             throw new InvalidOperationException("Temporary browser session logout failed.");
+        browserClient.DefaultRequestHeaders.Remove("Cookie");
+
+        // Backdate only the test session, not the wall clock or the shared store.
+        async Task VerifyBrowserExpiryAsync(bool absolute)
+        {
+            var expiryCookie = await LoginCookieAsync(!absolute);
+            browserClient.DefaultRequestHeaders.Add("Cookie", expiryCookie);
+            using var sessions = await browserClient.GetAsync(prefix + "/api/auth/sessions");
+            sessions.EnsureSuccessStatusCode();
+            using var sessionList = JsonDocument.Parse(await sessions.Content.ReadAsStringAsync());
+            var current = sessionList.RootElement.EnumerateArray().Single(sessionInfo => sessionInfo.GetProperty("isCurrent").GetBoolean());
+            var id = current.GetProperty("id").GetGuid();
+            using var scope = uiApp.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<IAuthContext>();
+            var row = db.AuthSessions.Where(session => session.Id == id);
+            var originalExpiry = await row.Select(session => session.ExpiresAt).SingleAsync();
+            var expectedExpiry = DateTime.UtcNow.Add(absolute ? TimeSpan.FromHours(8) : TimeSpan.FromDays(7));
+            if ((originalExpiry - expectedExpiry).Duration() > TimeSpan.FromMinutes(2))
+                throw new InvalidOperationException("Configured browser absolute lifetime was not applied.");
+            var recent = DateTime.UtcNow.AddMinutes(-10);
+            await row.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.LastUsedAt, recent));
+            using var active = await browserClient.GetAsync(adminPath);
+            active.EnsureSuccessStatusCode();
+            var touched = await row.AsNoTracking().SingleAsync();
+            if (touched.LastUsedAt <= recent || touched.ExpiresAt != originalExpiry)
+                throw new InvalidOperationException("Browser activity must advance LastUsedAt without extending the absolute lifetime.");
+            var expired = DateTime.UtcNow.AddMinutes(-21);
+            if (absolute)
+                await row.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.ExpiresAt, expired));
+            else
+                await row.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.LastUsedAt, expired));
+            using var denied = await browserClient.GetAsync(adminPath);
+            using var replay = await browserClient.GetAsync(browserPath + "/session");
+            if (denied.StatusCode != HttpStatusCode.Unauthorized || replay.StatusCode != HttpStatusCode.Unauthorized)
+                throw new InvalidOperationException("Expired browser session still authorized a request.");
+            var after = await row.AsNoTracking().SingleAsync();
+            if (!absolute && after.LastUsedAt != expired)
+                throw new InvalidOperationException("Expired idle session activity was revived.");
+            browserClient.DefaultRequestHeaders.Remove("Cookie");
+        }
+        await VerifyBrowserExpiryAsync(absolute: false);
+        await VerifyBrowserExpiryAsync(absolute: true);
     }
     Console.WriteLine("Packed browser session: HTTPS cookie attributes, persistence, Origin checks and revocation passed.");
 
