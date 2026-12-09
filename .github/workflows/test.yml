@@ -1143,7 +1143,8 @@ jobs:
           SQLCORE_ORACLE_EXACT_NUMERIC_LIVE: "true"
 
   sqlagent-package-smoke:
-    runs-on: ubuntu-latest
+    # Keep Playwright system dependencies on a stable Ubuntu LTS runner.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
