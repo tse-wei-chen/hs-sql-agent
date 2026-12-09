@@ -2,6 +2,9 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using Admin.Service.Interfaces;
 using Auth.Service.Interfaces;
+using Auth.Service.Data;
+using HsSqlAgent.Server.Extensions;
+using Microsoft.EntityFrameworkCore;
 using Auth.Service.Models;
 using Auth.Service.Services;
 using HsSqlAgent.Server.Attributes;
@@ -86,6 +89,96 @@ public class AuthController(
             return BadRequest(ex.Message);
         }
     }
+
+    // Explicit browser-only surface; the existing Bearer API is unchanged.
+    // Only this cookie scheme can authenticate these endpoints.
+    [HttpPost("browser/sign-in")]
+    [AllowAnonymous]
+    public async Task<IActionResult> BrowserSignIn([FromBody] SignInRequest request,
+        [FromServices] IAuthContext context, [FromQuery] bool rememberMe = false,
+        CancellationToken cancellationToken = default)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
+
+        var response = await SignIn(request);
+        if (response is not OkObjectResult { Value: AuthResult result }) return response;
+        // The existing MFA challenge must be completed before a session can be issued.
+        // Browser-specific MFA completion is a subsequent slice.
+        if (result.RequiresMfa)
+            return Conflict(new { code = "browser_mfa_completion_required" });
+        if (string.IsNullOrEmpty(result.AccessToken) || string.IsNullOrEmpty(result.RefreshToken))
+            return Unauthorized();
+
+        // These tokens were generated internally by the existing credential service,
+        // not supplied by the caller. Neither token is returned or put in the cookie.
+        var jwt = new JwtSecurityTokenHandler();
+        var access = jwt.ReadJwtToken(result.AccessToken);
+        var refresh = jwt.ReadJwtToken(result.RefreshToken);
+        var claims = access.Claims.Where(claim =>
+            claim.Type == JwtRegisteredClaimNames.Sub ||
+            claim.Type == AuthService.SessionIdClaim ||
+            claim.Type == AuthService.SecurityVersionClaim).ToArray();
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, HsSqlAgentAuthenticationSchemes.BrowserSession));
+        if (!int.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var memberId) ||
+            !int.TryParse(principal.FindFirstValue(AuthService.SecurityVersionClaim), out var securityVersion) ||
+            !Guid.TryParse(principal.FindFirstValue(AuthService.SessionIdClaim), out var sessionId))
+            return Unauthorized();
+
+        var now = DateTime.UtcNow;
+        var requestedExpiry = now.Add(rememberMe ? TimeSpan.FromDays(30) : TimeSpan.FromHours(12));
+        var expiry = requestedExpiry < refresh.ValidTo ? requestedExpiry : refresh.ValidTo;
+        if (expiry <= now) return Unauthorized();
+        // Keep the durable row's maximum lifetime aligned with the browser ticket.
+        // Do not change the refresh hash or issue a new schema/migration.
+        var updated = await context.AuthSessions.Where(session =>
+            session.Id == sessionId && session.MemberId == memberId &&
+            session.RevokedAt == null && session.ExpiresAt > now &&
+            session.Member.IsActive && session.Member.SecurityVersion == securityVersion)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.ExpiresAt,
+                session => session.ExpiresAt < expiry ? session.ExpiresAt : expiry), cancellationToken);
+        if (updated != 1) return Unauthorized();
+
+        await HttpContext.SignInAsync(HsSqlAgentAuthenticationSchemes.BrowserSession, principal,
+            new AuthenticationProperties
+            {
+                IsPersistent = rememberMe,
+                AllowRefresh = false,
+                ExpiresUtc = new DateTimeOffset(expiry, TimeSpan.Zero)
+            });
+        return Ok(new { result.UserName, result.Email, result.RequiresMfaEnrollment });
+    }
+
+    [HttpGet("browser/session")]
+    [BrowserSessionAuthorize]
+    public async Task<IActionResult> BrowserSessionAsync(CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (!IsBrowserSessionRequest(requireOrigin: false)) return StatusCode(StatusCodes.Status403Forbidden);
+        if (!TryGetSessionIdentity(out var memberId, out _)) return Unauthorized();
+        var account = await memberService.GetAccountAsync(memberId, cancellationToken);
+        return Ok(new { userName = account.Username, email = account.Mail });
+    }
+
+    [HttpPost("browser/sign-out")]
+    [BrowserSessionAuthorize]
+    public async Task<IActionResult> BrowserSignOutAsync(CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
+        if (!TryGetSessionIdentity(out var memberId, out var sessionId)) return Unauthorized();
+        await authService.RevokeSessionAsync(memberId, sessionId, "Browser session signed out.", cancellationToken);
+        await HttpContext.SignOutAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
+        await auditService.WriteLogAsync("admin.signout", memberId.ToString(), "success", cancellationToken: cancellationToken);
+        return NoContent();
+    }
+
+    private bool IsBrowserSessionRequest(bool requireOrigin) =>
+        Request.IsHttps &&
+        HostAdminUi.IsBrowserRequest(Request, requireOrigin) &&
+        !Request.Headers.ContainsKey("Authorization") &&
+        !Request.Headers.ContainsKey("X-API-Key") &&
+        !Request.Headers.ContainsKey("X-MCP-Server-Key");
 
     [RefreshAuthorize]
     [HttpPost("refresh-token")]
