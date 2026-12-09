@@ -335,6 +335,7 @@ using var uiTlsKey = RSA.Create(2048);
 var uiCertificateRequest = new CertificateRequest("CN=localhost", uiTlsKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
 var uiCertificateNames = new SubjectAlternativeNameBuilder();
 uiCertificateNames.AddIpAddress(IPAddress.Loopback);
+uiCertificateNames.AddDnsName("localhost");
 uiCertificateRequest.CertificateExtensions.Add(uiCertificateNames.Build());
 using var uiCertificate = uiCertificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
 uiBuilder.WebHost.ConfigureKestrel(options =>
@@ -357,15 +358,16 @@ uiBuilder.AddHsSqlAgentEmbeddedHost("/apps/sql-agent", externalPathBase: "/gatew
 // Deterministic provider metadata and a test-only token endpoint transport.
 // The real OIDC handler still validates issuer, audience, signature, state,
 // nonce, expiration and the normal authorization-code protocol.
+var providerConfiguration = new OpenIdConnectConfiguration
+{
+    Issuer = SmokeOidcProvider.Issuer,
+    AuthorizationEndpoint = SmokeOidcProvider.Issuer + "/authorize",
+    TokenEndpoint = SmokeOidcProvider.Issuer + "/token"
+};
+providerConfiguration.SigningKeys.Add(oidcProvider.SigningKey);
 uiBuilder.Services.Configure<OpenIdConnectOptions>(HsSqlAgentAuthenticationSchemes.Oidc, options =>
 {
-    options.Configuration = new OpenIdConnectConfiguration
-    {
-        Issuer = SmokeOidcProvider.Issuer,
-        AuthorizationEndpoint = SmokeOidcProvider.Issuer + "/authorize",
-        TokenEndpoint = SmokeOidcProvider.Issuer + "/token"
-    };
-    options.Configuration.SigningKeys.Add(oidcProvider.SigningKey);
+    options.Configuration = providerConfiguration;
     options.BackchannelHttpHandler = oidcProvider;
 });
 await using var uiApp = uiBuilder.Build();
@@ -377,11 +379,44 @@ uiApp.UseAuthorization();
 uiApp.UseHsSqlAgentEmbeddedHost();
 uiApp.MapControllers();
 uiApp.MapGet("/api/host-ui-probe", () => "host-ui-api");
+// Test-only authorization endpoint on localhost (a different site from
+// 127.0.0.1). The browser follows the real redirect and form_post; no
+// Playwright interception of the redirected URL or external DNS is needed.
+uiApp.MapGet("/test-only/oidc/authorize", (HttpContext http) =>
+{
+    var query = http.Request.Query;
+    var redirect = query["redirect_uri"].ToString();
+    if (!http.Request.IsHttps || http.Request.Host.Host != "localhost" ||
+        redirect != $"https://127.0.0.1:{http.Request.Host.Port}/gateway/apps/sql-agent/api/auth/oidc/signin" ||
+        query["client_id"] != "mounted-client" || query["response_type"] != "code" ||
+        query["code_challenge_method"] != "S256" || query["response_mode"] != "form_post" ||
+        string.IsNullOrWhiteSpace(query["state"]) || string.IsNullOrWhiteSpace(query["nonce"]) ||
+        string.IsNullOrWhiteSpace(query["code_challenge"]))
+        return Results.BadRequest();
+    oidcProvider.Prepare(query["nonce"].ToString(), query["code_challenge"].ToString(), redirect);
+    var encoder = HtmlEncoder.Default;
+    http.Response.Headers.CacheControl = "no-store";
+    return Results.Content($"""
+        <!doctype html><html><body>
+        <form method="POST" action="{encoder.Encode(redirect)}">
+        <input type="hidden" name="state" value="{encoder.Encode(query["state"].ToString())}">
+        <input type="hidden" name="code" value="{encoder.Encode(oidcProvider.AuthorizationCode)}">
+        <button type="submit">Continue</button>
+        </form></body></html>
+        """, "text/html; charset=utf-8");
+});
 await uiApp.StartAsync();
 try
 {
     var address = uiApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
         .Addresses.Single(value => value.StartsWith("https://127.0.0.1:", StringComparison.Ordinal) && !value.EndsWith(":0", StringComparison.Ordinal));
+    // Configure the provider's browser endpoint after Kestrel selects its port.
+    // The issuer and signed-token backchannel contract remain unchanged.
+    var providerAuthorizationEndpoint = new UriBuilder(address)
+    {
+        Host = "localhost", Path = "/test-only/oidc/authorize"
+    }.Uri.GetLeftPart(UriPartial.Path);
+    providerConfiguration.AuthorizationEndpoint = providerAuthorizationEndpoint;
     using var client = new HttpClient(new HttpClientHandler
     {
         AllowAutoRedirect = false,
@@ -421,7 +456,7 @@ try
     using var challenge = await client.GetAsync(prefix + "/api/auth/oidc/login");
     var location = challenge.Headers.Location;
     if (challenge.StatusCode != HttpStatusCode.Redirect || location is null ||
-        location.GetLeftPart(UriPartial.Path) != "https://identity.example.test/authorize")
+        location.GetLeftPart(UriPartial.Path) != providerAuthorizationEndpoint)
         throw new InvalidOperationException("Mounted OIDC did not challenge the configured provider.");
     var query = QueryHelpers.ParseQuery(location.Query);
     if (query["redirect_uri"].ToString() != address + prefix + "/api/auth/oidc/signin")
@@ -725,6 +760,7 @@ try
             throw new InvalidOperationException("Browser OIDC local callback failed.");
         return QueryHelpers.ParseQuery(new Uri(client.BaseAddress!, nextLocal.Headers.Location!).Query)["code"].ToString();
     }
+    string? chromiumRecoveryCode = null;
     using (var browserSso = new HttpClient(new HttpClientHandler
     {
         AllowAutoRedirect = false, UseCookies = false,
@@ -775,6 +811,7 @@ try
         confirm.EnsureSuccessStatusCode();
         using var recovery = JsonDocument.Parse(await confirm.Content.ReadAsStringAsync());
         var recoveryCodes = recovery.RootElement.GetProperty("recoveryCodes").EnumerateArray().Select(code => code.GetString()!).ToArray();
+        chromiumRecoveryCode = recoveryCodes[2];
         using var oldSession = await browserSso.GetAsync(browserPath + "/session");
         if (oldSession.StatusCode != HttpStatusCode.Unauthorized)
             throw new InvalidOperationException("MFA security version change did not invalidate the old browser session.");
@@ -827,7 +864,7 @@ try
     Console.WriteLine("Packed browser registration, permission projection, OIDC and MFA lifecycle passed.");
 
     Console.WriteLine("Packed mounted OIDC: HTTPS cookies, PKCE redemption, signed token validation, local login, replay rejection and least privilege passed.");
-    await RunMountedBrowserAsync("builtin", address, prefix, browserPassword);
+    await RunMountedBrowserAsync("builtin", address, prefix, browserPassword, chromiumRecoveryCode);
     var localAddress = uiApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
         .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal));
     using (var localHttp = new HttpClient { BaseAddress = new Uri(localAddress) })
@@ -994,7 +1031,7 @@ _ = customStore.TryPromoteAsync(Array.Empty<DmlApprovalChallenge>(),
         DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), "aggregate"));
 Console.WriteLine("Packed modular HsSqlAgent.Server host and v3 custom approval store smoke passed.");
 
-static async Task RunMountedBrowserAsync(string mode, string address, string prefix, string? password = null)
+static async Task RunMountedBrowserAsync(string mode, string address, string prefix, string? password = null, string? recoveryCode = null)
 {
     var script = Environment.GetEnvironmentVariable("HSSQLAGENT_BROWSER_SMOKE");
     if (string.IsNullOrWhiteSpace(script))
@@ -1010,6 +1047,7 @@ static async Task RunMountedBrowserAsync(string mode, string address, string pre
     foreach (var value in new[] { script, mode, address, prefix })
         info.ArgumentList.Add(value);
     if (password is not null) info.Environment["HSSQLAGENT_SMOKE_PASSWORD"] = password;
+    if (recoveryCode is not null) info.Environment["HSSQLAGENT_SMOKE_RECOVERY_CODE"] = recoveryCode;
     using var process = System.Diagnostics.Process.Start(info)
         ?? throw new InvalidOperationException("Could not start mounted browser smoke.");
     using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));

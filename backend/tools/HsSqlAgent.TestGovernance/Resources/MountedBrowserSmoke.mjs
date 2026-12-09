@@ -23,6 +23,7 @@ const safeError = value => String(value)
   })
   .replace(/(?:Bearer\s+)?[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[token]")
   .replace(/Smoke![0-9A-F]+/g, "[fixture password]")
+  .split(process.env.HSSQLAGENT_SMOKE_RECOVERY_CODE || "\\u0000").join("[fixture recovery code]")
   .slice(0, 500);
 try {
   // Only the loopback fixture uses a generated self-signed TLS certificate.
@@ -79,15 +80,15 @@ try {
     const password = process.env.HSSQLAGENT_SMOKE_PASSWORD;
     assert.ok(password, "fixture password required");
     stage = "anonymous built-in deep link and login rendering";
-    await context.addInitScript(({ prefix }) => {
-      // Simulate the old release's mounted credentials without re-seeding on reload.
-      if (sessionStorage.getItem("legacy-fixture-seeded")) return;
+    await context.addInitScript(({ prefix, origin }) => {
+      // Only the Admin UI origin owns this legacy storage fixture.
+      if (location.origin !== origin || sessionStorage.getItem("legacy-fixture-seeded")) return;
       for (const key of ["accessToken", "refreshToken", "permissions", "userEmail", "userName"]) {
         localStorage.setItem("hs-sql-agent:" + prefix + "/:" + key, "obsolete-fixture");
       }
       sessionStorage.setItem("hs-sql-agent:" + prefix + "/:mfaToken", "obsolete-fixture");
       sessionStorage.setItem("legacy-fixture-seeded", "1");
-    }, { prefix });
+    }, { prefix, origin });
     await page.goto(at(databases));
     await page.waitForURL(at("/login"));
     await visible(page.getByRole("heading", { name: "HS Admin Panel" }));
@@ -96,6 +97,7 @@ try {
     stage = "built-in form login";
     await page.locator("input#email").fill("mounted-ui@example.test");
     await page.locator("input#password").fill(password);
+    assert.equal(await page.getByLabel("Remember me", { exact: true }).isChecked(), false);
     await page.getByLabel("Remember me", { exact: true }).check();
     await page.getByRole("button", { name: "Login", exact: true }).click();
     await page.waitForURL(at("/home"));
@@ -121,7 +123,34 @@ try {
     await checkDatabasePage(reload);
     assert.deepEqual(await authKeys(), []);
 
-    stage = "persistent cookie in fresh browser context and revoked-session denial";
+    stage = "browser mutation CSRF boundary";
+    const logoutPath = prefix + "/api/auth/browser/sign-out";
+    const missingMarker = await page.evaluate(async path =>
+      (await fetch(path, { method: "POST", credentials: "same-origin" })).status, logoutPath);
+    assert.ok([401, 403].includes(missingMarker), "same-origin mutation without UI marker was accepted");
+    if (origin.startsWith("https:")) {
+      const foreign = await context.newPage();
+      try {
+        await foreign.route("https://untrusted.example.test/", route => route.fulfill({
+          contentType: "text/html",
+          body: '<form method="POST" action="' + origin + logoutPath + '"><button>Submit</button></form>',
+        }));
+        await foreign.goto("https://untrusted.example.test/");
+        const attempt = foreign.waitForResponse(response => response.url() === origin + logoutPath);
+        await foreign.getByRole("button", { name: "Submit" }).click();
+        const denied = await attempt;
+        assert.ok([401, 403].includes(denied.status()), "cross-site logout was accepted");
+        const sent = await denied.request().allHeaders();
+        assert.equal(sent.origin, "https://untrusted.example.test");
+        assert.ok(!(sent.cookie ?? "").includes(cookie.name), "Strict cookie crossed site boundary");
+      } finally { await foreign.close(); }
+    }
+    const stillValid = await page.evaluate(async path =>
+      (await fetch(path, { headers: { "X-HsSqlAgent-Ui": "1" } })).status,
+      prefix + "/api/auth/browser/session");
+    assert.equal(stillValid, 200, "rejected CSRF changed the authenticated session");
+
+    stage = "persistent cookie in fresh browser context and cross-tab logout";
     const state = await context.storageState();
     const restoredContext = await browser.newContext({
       ignoreHTTPSErrors: true, storageState: { cookies: state.cookies, origins: [] },
@@ -130,14 +159,96 @@ try {
       const restoredPage = await restoredContext.newPage();
       await restoredPage.goto(at(databases));
       await visible(restoredPage.getByText("Registered Database Connections", { exact: true }));
-      await restoredPage.getByRole("button", { name: /mounted-ui/i }).click();
-      await restoredPage.getByText("Log out", { exact: true }).click();
-      await restoredPage.waitForURL(at("/login"));
-      // The first context still holds its original cookie bytes, now revoked.
-      await page.reload();
-      await page.waitForURL(at("/login"));
-      assert.deepEqual(await authKeys(), []);
+      const sibling = await context.newPage();
+      try {
+        await sibling.goto(at(databases));
+        await visible(sibling.getByText("Registered Database Connections", { exact: true }));
+        const invalidated = page.waitForURL(at("/login"));
+        await sibling.getByRole("button", { name: /mounted-ui/i }).click();
+        await sibling.getByText("Log out", { exact: true }).click();
+        await sibling.waitForURL(at("/login"));
+        await invalidated; // BroadcastChannel must clear the first tab without a manual reload.
+        // Independent context retains the original cookie, now revoked on the server.
+        await restoredPage.reload();
+        await restoredPage.waitForURL(at("/login"));
+        assert.deepEqual(await authKeys(), []);
+      } finally { await sibling.close(); }
     } finally { await restoredContext.close(); }
+
+    stage = "unchecked Remember Me session cookie";
+    await visible(page.getByRole("heading", { name: "HS Admin Panel" }));
+    assert.equal(await page.getByLabel("Remember me", { exact: true }).isChecked(), false);
+    await page.locator("input#email").fill("mounted-ui@example.test");
+    await page.locator("input#password").fill(password);
+    await page.getByRole("button", { name: "Login", exact: true }).click();
+    await page.waitForURL(at("/home"));
+    const transient = (await context.cookies()).find(value => value.name.startsWith("hs-sql-agent.browser."));
+    assert.ok(transient?.httpOnly && transient.secure && transient.sameSite === "Strict");
+    assert.equal(transient.expires, -1, "unchecked Remember Me must not persist a cookie");
+    await page.getByRole("button", { name: /mounted-ui/i }).click();
+    await page.getByText("Log out", { exact: true }).click();
+    await page.waitForURL(at("/login"));
+
+    if (origin.startsWith("https:")) {
+      stage = "actual browser SSO authorization and MFA challenge";
+      const recovery = process.env.HSSQLAGENT_SMOKE_RECOVERY_CODE;
+      assert.ok(recovery, "fixture recovery code required");
+      const provider = new URL(origin);
+      provider.hostname = "localhost";
+      provider.pathname = "/test-only/oidc/authorize";
+      await page.getByLabel("Remember me", { exact: true }).check();
+      await page.getByRole("button", { name: "Sign in with SSO" }).click();
+      await page.waitForURL(url => url.origin === provider.origin && url.pathname === provider.pathname);
+      const query = new URL(page.url()).searchParams;
+      assert.equal(query.get("redirect_uri"), at("/api/auth/oidc/signin"));
+      assert.equal(query.get("code_challenge_method"), "S256");
+      assert.ok(query.get("nonce") && query.get("state") && query.get("code_challenge"));
+      const sso = page.waitForResponse(response =>
+        new URL(response.url()).origin === origin &&
+        new URL(response.url()).pathname === prefix + "/api/auth/browser/oidc/exchange");
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      const exchanged = await sso;
+      assert.equal(exchanged.status(), 200);
+      const ssoBody = await exchanged.json();
+      assert.equal(ssoBody.requiresMfa, true);
+      assert.ok(!["accessToken", "refreshToken", "mfaToken"].some(key => key in ssoBody));
+      await page.waitForURL(at("/mfa"));
+      const challenge = (await context.cookies()).find(value => value.name.startsWith("hs-sql-agent.mfa."));
+      assert.ok(challenge?.httpOnly && challenge.secure && challenge.sameSite === "Strict");
+      assert.equal(challenge.path, prefix + "/api/auth/browser");
+      assert.ok(!(await context.cookies()).some(value => value.name.startsWith("hs-sql-agent.browser.")));
+      const preMfa = await page.evaluate(async path =>
+        (await fetch(path, { headers: { "X-HsSqlAgent-Ui": "1" } })).status,
+        prefix + "/api/auth/browser/session");
+      assert.equal(preMfa, 401, "challenge cookie granted full session");
+      assert.deepEqual(await authKeys(), []);
+      assert.ok(!(await page.evaluate(() => Object.keys(sessionStorage))).some(key => key.endsWith("ssoRememberMe")));
+
+      stage = "browser MFA failure then success and least privilege";
+      const verifyResponse = () => page.waitForResponse(response =>
+        new URL(response.url()).pathname === prefix + "/api/auth/browser/mfa/verify");
+      await page.getByLabel("Verification code").fill("invalid-code");
+      const invalid = verifyResponse();
+      await page.getByRole("button", { name: "Verify" }).click();
+      assert.equal((await invalid).status(), 401);
+      await page.getByLabel("Verification code").fill(recovery);
+      const valid = verifyResponse();
+      await page.getByRole("button", { name: "Verify" }).click();
+      const verified = await valid;
+      assert.equal(verified.status(), 200);
+      const identity = await verified.json();
+      assert.equal(identity.email, "external-mounted@example.test");
+      assert.equal(identity.permissions.length, 0);
+      assert.ok(!["accessToken", "refreshToken", "mfaToken"].some(key => key in identity));
+      await page.waitForURL(at("/403"));
+      const remembered = (await context.cookies()).find(value => value.name.startsWith("hs-sql-agent.browser."));
+      assert.ok(remembered?.httpOnly && remembered.secure && remembered.expires > Date.now() / 1000);
+      assert.ok(!(await context.cookies()).some(value => value.name.startsWith("hs-sql-agent.mfa.")));
+      assert.deepEqual(await authKeys(), []);
+      const deniedAdmin = await page.evaluate(async path =>
+        (await fetch(path, { headers: { "X-HsSqlAgent-Ui": "1" } })).status, dbApi);
+      assert.equal(deniedAdmin, 403, "unmapped SSO identity gained administrator permissions");
+    }
   } else {
     stage = "anonymous host deep link";
     await page.goto(at(databases));
@@ -194,7 +305,7 @@ try {
   console.error("Failed requests:", failedRequests.slice(-30));
   console.error("Browser console:", browserErrors.slice(-20));
   console.error("Uncaught page errors:", pageErrors.slice(-20));
-  throw error;
+  throw new Error(safeError(error?.message ?? error));
 } finally {
   await browser.close();
 }
