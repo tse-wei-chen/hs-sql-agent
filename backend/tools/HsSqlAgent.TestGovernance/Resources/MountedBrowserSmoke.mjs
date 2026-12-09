@@ -11,6 +11,7 @@ const escaped = [];
 const pageErrors = [];
 const browserErrors = [];
 const failedRequests = [];
+const cspViolations = [];
 // The fixture uses generated credentials; never log request/response bodies,
 // headers, URL queries, browser storage values or form input values.
 const safePath = value => {
@@ -29,6 +30,14 @@ try {
   // Only the loopback fixture uses a generated self-signed TLS certificate.
   const context = await browser.newContext({ ignoreHTTPSErrors: mode === "builtin",
     viewport: { width: 1440, height: 1000 } });
+  await context.exposeBinding("recordAdminCspViolation", (_, directive) => cspViolations.push(directive));
+  await context.addInitScript(({ origin }) => {
+    if (location.origin !== origin) return;
+    document.addEventListener("securitypolicyviolation", event => {
+      if (event.disposition === "enforce")
+        void window.recordAdminCspViolation(event.effectiveDirective);
+    });
+  }, { origin });
   page = await context.newPage();
   page.setDefaultTimeout(20000);
   page.on("pageerror", error => {
@@ -291,6 +300,22 @@ try {
     assert.ok(!(await storageKeys()).some(key => /(?:accessToken|refreshToken|permissions)$/.test(key)),
       "host mode persisted local identity credentials or grants");
   }
+  stage = "enforced CSP rejects unapproved inline script";
+  assert.deepEqual(cspViolations, [], "ordinary Admin UI navigation violated its CSP");
+  const blocked = await page.evaluate(() => new Promise(resolve => {
+    const script = document.createElement("script");
+    script.textContent = "document.documentElement.dataset.cspProbe = 'executed'";
+    const timer = setTimeout(() => resolve(false), 3000);
+    document.addEventListener("securitypolicyviolation", event => {
+      if (event.disposition === "enforce" && event.effectiveDirective.startsWith("script-src") &&
+          event.blockedURI === "inline") {
+        clearTimeout(timer);
+        resolve(!document.documentElement.dataset.cspProbe);
+      }
+    });
+    document.body.appendChild(script);
+  }));
+  assert.equal(blocked, true, "unapproved inline script was not blocked by CSP");
   assert.deepEqual(escaped, [], "browser requested root API or Nuxt assets");
   assert.deepEqual(pageErrors, [], "uncaught browser errors");
   console.log("Mounted Chromium browser smoke passed: " + mode);
