@@ -11,10 +11,10 @@ const options = {
 };
 
 // Both clients use same-origin browser cookies. No token refresh or automatic
-// replay of a failed mutation. Keep the existing protected-client import name.
+// replay of a failed mutation.
 export const xiorInstance = xior.create(options);
-export const xiorInstanceToken = xior.create(options);
-xiorInstanceToken.interceptors.response.use(
+export const xiorInstanceSession = xior.create(options);
+xiorInstanceSession.interceptors.response.use(
   response => response,
   (error: any) => {
     if (error.response?.status === 401) {

@@ -1,4 +1,4 @@
-import { xiorInstance, xiorInstanceToken } from "./xiorInstance";
+import { xiorInstance, xiorInstanceSession } from "./xiorInstance";
 
 export const checkFirstRun = async () => {
   const response = await xiorInstance.get("/auth/first-run");
@@ -33,16 +33,16 @@ export interface AuthSession {
 }
 
 export const listSessions = async () => {
-  const response = await xiorInstanceToken.get<AuthSession[]>("/auth/sessions");
+  const response = await xiorInstanceSession.get<AuthSession[]>("/auth/sessions");
   return response.data;
 };
 
 export const revokeSession = async (sessionId: string) => {
-  await xiorInstanceToken.delete(`/auth/sessions/${sessionId}`);
+  await xiorInstanceSession.delete(`/auth/sessions/${sessionId}`);
 };
 
 export const revokeOtherSessions = async () => {
-  await xiorInstanceToken.delete("/auth/sessions");
+  await xiorInstanceSession.delete("/auth/sessions");
 };
 
 export interface AccountProfile {
@@ -55,17 +55,17 @@ export interface AccountProfile {
 }
 
 export const getAccount = async () => {
-  const response = await xiorInstanceToken.get<AccountProfile>("/auth/account");
+  const response = await xiorInstanceSession.get<AccountProfile>("/auth/account");
   return response.data;
 };
 
 export const updateAccount = async (username: string, email: string) => {
-  const response = await xiorInstanceToken.put<AccountProfile>("/auth/account", { username, email });
+  const response = await xiorInstanceSession.put<AccountProfile>("/auth/account", { username, email });
   return response.data;
 };
 
 export const changePassword = async (currentPassword: string, newPassword: string) => {
-  await xiorInstanceToken.put("/auth/account/password", { currentPassword, newPassword });
+  await xiorInstanceSession.put("/auth/account/password", { currentPassword, newPassword });
 };
 
 export const forgotPassword = async (email: string) => {
@@ -90,7 +90,7 @@ export const verifyMfa = async (code: string) =>
 
 export interface MfaStatus { enabled: boolean; recoveryCodesRemaining: number }
 export interface MfaSetup { secret: string; otpAuthUri: string }
-export const getMfaStatus = async () => (await xiorInstanceToken.get<MfaStatus>("/auth/mfa/status")).data;
-export const beginMfaSetup = async () => (await xiorInstanceToken.post<MfaSetup>("/auth/mfa/setup")).data;
-export const confirmMfaSetup = async (code: string) => (await xiorInstanceToken.post<{ recoveryCodes: string[] }>("/auth/mfa/confirm", { code })).data;
-export const disableMfa = async (code: string) => { await xiorInstanceToken.post("/auth/mfa/disable", { code }); };
+export const getMfaStatus = async () => (await xiorInstanceSession.get<MfaStatus>("/auth/mfa/status")).data;
+export const beginMfaSetup = async () => (await xiorInstanceSession.post<MfaSetup>("/auth/mfa/setup")).data;
+export const confirmMfaSetup = async (code: string) => (await xiorInstanceSession.post<{ recoveryCodes: string[] }>("/auth/mfa/confirm", { code })).data;
+export const disableMfa = async (code: string) => { await xiorInstanceSession.post("/auth/mfa/disable", { code }); };
