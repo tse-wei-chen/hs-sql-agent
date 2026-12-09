@@ -300,6 +300,7 @@ public static class HsSqlAgentApplicationExtensions
         using var reader = new StreamReader(index.CreateReadStream());
         RequireConfiguredPathBase(app);
         var shell = MountedAdminShell.Relocate(reader.ReadToEnd(), ExternalPathBase(app) + prefix, hostUi);
+        var documentPolicy = AdminDocumentSecurity.CreatePolicy(shell);
 
         // Never serve raw generated HTML for a prefixed mount. All SPA routes
         // use the relocated shell, while only known asset surfaces serve files.
@@ -325,7 +326,7 @@ public static class HsSqlAgentApplicationExtensions
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
-            context.Response.Headers.CacheControl = "no-store";
+            AdminDocumentSecurity.Apply(context.Response, documentPolicy);
             context.Response.ContentType = "text/html; charset=utf-8";
             await context.Response.WriteAsync(shell, context.RequestAborted);
         }).AllowAnonymous();
@@ -341,7 +342,8 @@ public static class HsSqlAgentApplicationExtensions
         endpoints.MapFallbackToFile("index.html", new StaticFileOptions
         {
             FileProvider = fileProvider,
-            RequestPath = string.Empty
+            RequestPath = string.Empty,
+            OnPrepareResponse = AdminDocumentSecurity.PrepareStaticDocument
         }).AllowAnonymous();
     }
 
@@ -359,7 +361,8 @@ public static class HsSqlAgentApplicationExtensions
         app.UseStaticFiles(new StaticFileOptions
         {
             FileProvider = fileProvider,
-            RequestPath = string.Empty
+            RequestPath = string.Empty,
+            OnPrepareResponse = AdminDocumentSecurity.PrepareStaticDocument
         });
     }
 
