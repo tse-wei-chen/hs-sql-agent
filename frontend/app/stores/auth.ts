@@ -5,7 +5,7 @@ import {
   signIn as requestSignIn, signOut as requestSignOut,
   signUp as requestSignUp, verifyMfa as requestVerifyMfa,
 } from "@/api/auth"
-import { authSessionRevision, clearLegacyAuthStorage } from "@/lib/auth-session"
+import { advanceAuthRequestEpoch, authSessionRevision, clearLegacyAuthStorage } from "@/lib/auth-session"
 import { mountedPath } from "@/lib/mountPath"
 import { fetchHostSession, hostSessionMode } from "@/lib/hostAdminSession"
 import type { PermissionGrant } from "@/lib/permissions"
@@ -44,11 +44,17 @@ export const useAuthStore = defineStore("auth", () => {
   const requiresMfaEnrollment = ref(false)
   let generation = 0
   let restoring: Promise<boolean> | null = null
+  let mutating = false
   clearLegacyAuthStorage()
 
-  function reset() {
+  function fence(advanceEpoch = true) {
     generation++
     restoring = null
+    if (advanceEpoch) advanceAuthRequestEpoch()
+  }
+
+  function reset(advanceEpoch = true) {
+    fence(advanceEpoch)
     isAuthenticated.value = false
     permissions.value = []
     userName.value = ""
@@ -74,7 +80,7 @@ export const useAuthStore = defineStore("auth", () => {
   }
   // A 401 may be produced by a stale request in another tab. Do not broadcast
   // it recursively; explicit identity changes/logout do broadcast.
-  watch(authSessionRevision, reset, { flush: "sync" })
+  watch(authSessionRevision, () => reset(), { flush: "sync" })
 
   function apply(session: BrowserSession) {
     permissions.value = session.permissions
@@ -86,7 +92,9 @@ export const useAuthStore = defineStore("auth", () => {
   }
 
   async function loadHostSession() {
-    reset()
+    // Host-owned session projections run on navigation; they do not themselves
+    // change the browser cookie or invalidate unrelated in-flight requests.
+    reset(false)
     const version = generation
     try {
       const session = await fetchHostSession()
@@ -99,6 +107,7 @@ export const useAuthStore = defineStore("auth", () => {
   }
 
   function restore(): Promise<boolean> {
+    if (mutating) return Promise.resolve(false)
     if (restoring) return restoring
     const version = generation
     const pending = (async () => {
@@ -133,22 +142,42 @@ export const useAuthStore = defineStore("auth", () => {
     return "invalid"
   }
 
+  function beginMutation() {
+    if (mutating) throw new Error("Authentication operation already in progress.")
+    mutating = true
+    fence()
+    return generation
+  }
+
+  async function authenticate(request: () => Promise<unknown>): Promise<SignInOutcome> {
+    const version = beginMutation()
+    try {
+      const response = await request()
+      if (version !== generation) return "invalid"
+      return complete(response)
+    } finally { mutating = false }
+  }
+
   async function login(email: string, password: string, rememberMe = false): Promise<SignInOutcome> {
-    return complete(await requestSignIn(email.trim(), password, rememberMe))
+    return authenticate(() => requestSignIn(email.trim(), password, rememberMe))
   }
   async function register(email: string, password: string): Promise<boolean> {
-    return complete(await requestSignUp(email.trim(), password)) === "authenticated"
+    return await authenticate(() => requestSignUp(email.trim(), password)) === "authenticated"
   }
   async function completeMfa(code: string): Promise<void> {
-    if (complete(await requestVerifyMfa(code)) !== "authenticated")
+    if (await authenticate(() => requestVerifyMfa(code)) !== "authenticated")
       throw new Error("MFA verification returned no session.")
   }
   async function completeSso(code: string, rememberMe = false): Promise<SignInOutcome> {
-    return complete(await exchangeOidcCode(code, rememberMe))
+    return authenticate(() => exchangeOidcCode(code, rememberMe))
   }
   async function logout() {
-    await requestSignOut()
-    clear()
+    const version = beginMutation()
+    try {
+      await requestSignOut()
+      if (version !== generation) throw new Error("Session changed during sign-out.")
+      clear()
+    } finally { mutating = false }
   }
   return {
     permissions, userName, userEmail, requiresPasswordChange, requiresMfaEnrollment,

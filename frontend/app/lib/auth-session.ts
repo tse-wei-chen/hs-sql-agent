@@ -5,6 +5,11 @@ import { mountStorageKey } from "./mountPath"
 export const authSessionRevision = ref(0)
 export function invalidateAuthSession() { authSessionRevision.value += 1 }
 
+// Local request ordering only; never transmitted or persisted.
+let authRequestEpoch = 0
+export function getAuthRequestEpoch() { return authRequestEpoch }
+export function advanceAuthRequestEpoch() { authRequestEpoch += 1 }
+
 export function clearLegacyAuthStorage() {
   if (typeof window === "undefined") return
   for (const storageName of ["localStorage", "sessionStorage"] as const) {
