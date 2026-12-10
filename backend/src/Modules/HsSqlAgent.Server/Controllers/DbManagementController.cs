@@ -4,6 +4,7 @@ using Admin.Service.Models;
 using Common.Interfaces;
 using HsSqlAgent.Server.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SqlAgent.Service.Factories;
 
@@ -57,7 +58,14 @@ public class DbManagementController(
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Name))
             return BadRequest("Name is required.");
-        await dbManagementService.UpdateDbAsync(id, request, cancellationToken);
+        try
+        {
+            await dbManagementService.UpdateDbAsync(id, request, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict("The database connection changed concurrently. Reload it before editing.");
+        }
         await auditService.WriteLogAsync("db.management.updated", id.ToString(), "success", $"Name: {request.Name}", cancellationToken);
         return NoContent();
     }

@@ -78,14 +78,26 @@ public class DbManagementService(
         if (existingDbManagement != null)
         {
             EnsureNotBootstrapManaged(existingDbManagement);
+            var identityChanged = DbManagementPasswordPolicy.ConnectionIdentityChanged(existingDbManagement,
+                dbManagement.SqlProvider, dbManagement.Host, dbManagement.Port, dbManagement.Username,
+                dbManagement.Database, dbManagement.ExtraSettings);
+            var hasReplacement = !string.IsNullOrWhiteSpace(dbManagement.Password);
+            if (identityChanged && !hasReplacement && DbManagementPasswordPolicy.RequiresPassword(dbManagement.SqlProvider))
+                throw new ArgumentException("A replacement password is required when the database connection identity or transport settings change.");
+
             existingDbManagement.Name = dbManagement.Name;
             existingDbManagement.SqlProvider = dbManagement.SqlProvider;
             existingDbManagement.Host = dbManagement.Host;
             existingDbManagement.Port = dbManagement.Port;
             existingDbManagement.Username = dbManagement.Username;
-            if (!string.IsNullOrWhiteSpace(dbManagement.Password))
+            if (hasReplacement)
             {
                 existingDbManagement.PasswordHash = _cryptoService.EncryptText(dbManagement.Password, "db-password:" + existingDbManagement.SecretBindingId);
+            }
+            else if (identityChanged)
+            {
+                // Passwordless SQLite must not inherit a credential from a different destination.
+                existingDbManagement.PasswordHash = null;
             }
             existingDbManagement.Database = dbManagement.Database;
             existingDbManagement.ExtraSettings = dbManagement.ExtraSettings;

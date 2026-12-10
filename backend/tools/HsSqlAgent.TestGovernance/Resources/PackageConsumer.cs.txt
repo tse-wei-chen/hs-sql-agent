@@ -720,6 +720,36 @@ try
             protectedRow.RootElement.TryGetProperty("password", out _))
             throw new InvalidOperationException("Rejected connection update changed target or returned a credential.");
 
+        // Concurrent password-only changes must not overwrite a new destination's credential.
+        using (var staleScope = uiApp.Services.CreateScope())
+        {
+            var staleDb = staleScope.ServiceProvider.GetRequiredService<Admin.Service.Data.IAdminContext>();
+            var staleRow = await staleDb.DbManagement.SingleAsync(row => row.Id == protectedId);
+            var replacement = new { redirected.name, redirected.sqlProvider, redirected.database,
+                redirected.host, redirected.port, redirected.username, password = "fixture-replacement-credential",
+                redirected.extraSettings };
+            using var acceptedRedirect = await browserClient.PutAsJsonAsync(protectedPath, replacement);
+            acceptedRedirect.EnsureSuccessStatusCode();
+            staleRow.PasswordHash = staleScope.ServiceProvider.GetRequiredService<ICryptoService>()
+                .EncryptText("fixture-stale-credential", "db-password:" + staleRow.SecretBindingId);
+            try
+            {
+                await staleDb.SaveChangesAsync();
+                throw new InvalidOperationException("Concurrent stale password rotation was accepted.");
+            }
+            catch (DbUpdateConcurrencyException) { }
+        }
+        using (var readScope = uiApp.Services.CreateScope())
+        {
+            var readDb = readScope.ServiceProvider.GetRequiredService<Admin.Service.Data.IAdminContext>();
+            var row = await readDb.DbManagement.SingleAsync(item => item.Id == protectedId);
+            if (row.Host != redirected.host ||
+                readScope.ServiceProvider.GetRequiredService<ICryptoService>()
+                    .DecryptText(row.PasswordHash, "db-password:" + row.SecretBindingId) != "fixture-replacement-credential")
+                throw new InvalidOperationException("Replacement credential did not remain bound to the changed connection.");
+        }
+        Console.WriteLine("Database credential destination boundary: rejected reuse, accepted replacement, rejected stale rotation.");
+
         browserClient.DefaultRequestHeaders.Remove("Origin");
         using var rejectedLogout = await browserClient.PostAsync(browserPath + "/sign-out", null);
         if (rejectedLogout.StatusCode != HttpStatusCode.Forbidden)

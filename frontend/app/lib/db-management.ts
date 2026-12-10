@@ -14,6 +14,18 @@ export interface DbConnectionFormValues {
 export const requiresDbPassword = (sqlProvider: string): boolean =>
   sqlProvider !== "Sqlite";
 
+export const connectionIdentityChanged = (
+  current: DbConnectionFormValues,
+  saved: DbConnectionFormValues,
+): boolean =>
+  current.sqlProvider !== saved.sqlProvider ||
+  current.host !== saved.host ||
+  current.port !== saved.port ||
+  current.username !== saved.username ||
+  current.database !== saved.database ||
+  current.TrustServerCertificate !== saved.TrustServerCertificate ||
+  current.Encrypt !== saved.Encrypt;
+
 export const buildDbConnectionTestRequest = (
   values: DbConnectionFormValues,
   editingId: number | null,
