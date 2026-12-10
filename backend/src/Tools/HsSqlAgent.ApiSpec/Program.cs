@@ -96,9 +96,11 @@ foreach (var name in new[] { "admin", "management" })
                     });
                 if (mvc.MethodInfo.GetCustomAttribute<ManagementApiOperationAttribute>(true) is { } machine)
                 {
-                    operation.Description += machine.DatabaseCollection || machine.DatabaseRouteParameter != null
-                        ? "\nManagement key: explicit global access or authorized database scope."
-                        : "\nManagement key: explicit global access required.";
+                    operation.Description += machine.ScopedGitOps
+                        ? "\nManagement key: explicit global access or authorized draft, manifest and published revision database scope; draft reconciliation only."
+                        : machine.DatabaseCollection || machine.DatabaseRouteParameter != null
+                            ? "\nManagement key: explicit global access or authorized database scope."
+                            : "\nManagement key: explicit global access required.";
                     operation.Security.Add(new OpenApiSecurityRequirement
                     {
                         [new OpenApiSecuritySchemeReference("ManagementApiKey", document)] = []

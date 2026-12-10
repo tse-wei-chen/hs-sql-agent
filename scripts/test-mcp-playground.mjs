@@ -97,8 +97,7 @@ const publishedExport = await admin(toolPath + "/export?revisionId=" + published
 
 const management = await admin("/runtime/management-api-keys", auth.accessToken, {
   name: "GitOps smoke", expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
-  // GitOps is still an explicitly global administrative operation in this slice.
-  globalAccess: true,
+  databaseIds: [database.id],
   permissions: ["/runtime/custom-tools.view", "/runtime/custom-tools.edit"],
 });
 require(typeof management.plaintextKey === "string" && Number.isInteger(management.key?.id), "GitOps fixture management key was not issued");
@@ -155,6 +154,47 @@ try {
   require(typeof customKey.plaintextKey === "string" && Number.isInteger(customKey.id),
     "GitOps fixture MCP key was not issued");
   await expectPublishedQuery("order_count", 4);
+
+  // Exercise real object bindings rather than accepting the manifest database ID as authority.
+  const outsideDb = await admin("/DbManagement", auth.accessToken, {
+    ...database, name: "GitOps outside scope", password: "",
+  });
+  require(outsideDb.id !== database.id, "GitOps boundary requires two distinct database records");
+  const outsideDefinition = { ...definition, name: "gitops_outside_scope" };
+  const outsideTool = await admin("/CustomSqlTool/import", auth.accessToken, {
+    dbManagementId: outsideDb.id, definition: outsideDefinition,
+  });
+  const outsidePath = "/CustomSqlTool/" + outsideTool.id;
+  const outsidePublished = await admin(outsidePath + "/publish", auth.accessToken, {});
+  async function denyScoped(path, body) {
+    const response = await fetch(origin + "/api" + path, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
+      headers: { "Content-Type": "application/json", "X-API-Key": management.plaintextKey },
+      body: JSON.stringify(body),
+    });
+    require(response.status === 403, "Scoped GitOps unexpectedly admitted an excluded operation: " + response.status);
+  }
+  await denyScoped(toolPath + "/gitops/plan", { dbManagementId: outsideDb.id, definition });
+  await denyScoped(outsidePath + "/gitops/plan", { dbManagementId: database.id, definition: outsideDefinition });
+  // A draft inside the scope can still have a published revision outside it.
+  const rebound = await fetch(origin + "/api" + outsidePath, {
+    method: "PUT", redirect: "error", signal: AbortSignal.timeout(30_000),
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + auth.accessToken },
+    body: JSON.stringify({ ...outsidePublished, dbManagementId: database.id }),
+  });
+  require(rebound.ok, "Human draft rebind fixture failed");
+  await denyScoped(outsidePath + "/gitops/plan", { dbManagementId: database.id, definition: outsideDefinition });
+  await denyScoped(toolPath + "/gitops/apply", {
+    dbManagementId: outsideDb.id, definition, planToken: "0".repeat(64),
+  });
+  await denyScoped(toolPath + "/publish", {});
+  const outsideAfter = await admin(outsidePath, auth.accessToken);
+  require(outsideAfter.dbManagementId === database.id &&
+    outsideAfter.publishedRevisionId === outsidePublished.publishedRevisionId &&
+    outsideAfter.sqlTemplate === outsideDefinition.sqlTemplate,
+    "Denied requests changed the cross-scope tool");
+  console.log("Scoped GitOps boundary: denied foreign manifest, forged binding, foreign published revision, apply and publication.");
+
   await writeManifest({ ...definition, description: "Stale competing edit" });
   gitops(0, "plan", manifest, stale);
   await writeManifest(desired);

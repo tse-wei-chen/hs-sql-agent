@@ -204,8 +204,9 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
         if (ids.Length > 100 || ids.Any(id => id <= 0) || globalAccess == (ids.Length > 0))
             throw new ArgumentException("Select either explicit global access or 1–100 database IDs, never both.");
         if (!globalAccess && grants.Any(grant => grant != "/runtime/db-management.view" &&
-                grant != "/runtime/db-management/semantic.view"))
-            throw new ArgumentException("Database-scoped keys currently support only database and semantic read permissions.");
+                grant != "/runtime/db-management/semantic.view" &&
+                grant != "/runtime/custom-tools.view" && grant != "/runtime/custom-tools.edit"))
+            throw new ArgumentException("Database-scoped keys support database and semantic reads and Custom Tool GitOps plan/apply permissions.");
         return new(1, grants, globalAccess, ids.Distinct().Order().ToArray());
     }
 

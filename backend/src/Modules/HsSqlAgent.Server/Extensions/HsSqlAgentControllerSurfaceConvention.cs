@@ -42,6 +42,13 @@ internal sealed class HsSqlAgentControllerSurfaceConvention(HsSqlAgentRegistrati
                     continue;
                 }
 
+                var operation = action.Attributes.OfType<ManagementApiOperationAttribute>().Single();
+                if (operation.ScopedGitOps &&
+                    (controllerType != typeof(CustomSqlToolController) ||
+                     (action.ActionMethod.Name != nameof(CustomSqlToolController.PlanGitOps) &&
+                      action.ActionMethod.Name != nameof(CustomSqlToolController.ApplyGitOps))))
+                    throw new InvalidOperationException("Scoped GitOps is reserved for the draft reconciliation actions.");
+
                 var permissions = action.Attributes.OfType<HasPermissionAttribute>()
                     .Select(attribute => attribute.Permission).ToArray();
                 if (permissions.Length == 0 ||

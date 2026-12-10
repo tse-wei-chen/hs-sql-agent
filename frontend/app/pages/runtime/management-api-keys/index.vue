@@ -19,7 +19,8 @@ const globalAccess = ref(false);
 const databaseIds = ref("");
 const selectableGrants = computed(() => globalAccess.value ? catalog.value :
   catalog.value.filter(grant => grant === "/runtime/db-management.view" ||
-    grant === "/runtime/db-management/semantic.view"));
+    grant === "/runtime/db-management/semantic.view" ||
+    grant === "/runtime/custom-tools.view" || grant === "/runtime/custom-tools.edit"));
 watch(globalAccess, () => {
   selected.value = selected.value.filter(grant => selectableGrants.value.includes(grant));
 });
@@ -151,10 +152,10 @@ onBeforeUnmount(() => { plaintext.value = ""; });
             <input v-model="globalAccess" type="checkbox" />
             Explicit global access (all resources within the selected permissions)
           </label>
-          <label v-if="!globalAccess" class="space-y-1 text-sm">Allowed database IDs (read-only)
+          <label v-if="!globalAccess" class="space-y-1 text-sm">Allowed database IDs
             <Input v-model="databaseIds" placeholder="1, 4, 9" />
           </label>
-          <p class="text-xs text-muted-foreground">Database-scoped keys can read only the selected database metadata and semantic models. Global access is privileged and enables selected administrative operations across all resources.</p>
+          <p class="text-xs text-muted-foreground">Database-scoped keys can read selected database metadata and semantic models and reconcile Custom Tool drafts via GitOps when granted. Publication, rollback, other mutations and key delegation require global access. Global access is privileged.</p>
         </fieldset>
         <fieldset class="space-y-2">
           <legend class="text-sm font-medium">Allowed API permissions ({{ selected.length }} selected)</legend>

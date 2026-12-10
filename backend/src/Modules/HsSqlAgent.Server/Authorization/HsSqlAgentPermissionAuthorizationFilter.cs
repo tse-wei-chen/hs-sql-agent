@@ -47,13 +47,15 @@ internal sealed class HsSqlAgentPermissionAuthorizationFilter(
             if (!valid.GlobalAccess)
             {
                 var operation = httpContext.GetEndpoint()?.Metadata.GetMetadata<ManagementApiOperationAttribute>();
-                if (!HttpMethods.IsGet(httpContext.Request.Method) ||
-                    valid.DatabaseIds.Length == 0 || operation is null ||
-                    (!operation.DatabaseCollection &&
-                     (operation.DatabaseRouteParameter is not { } parameter ||
-                      !httpContext.Request.RouteValues.TryGetValue(parameter, out var routeValue) ||
-                      !int.TryParse(Convert.ToString(routeValue, System.Globalization.CultureInfo.InvariantCulture), out var databaseId) ||
-                      !valid.DatabaseIds.Contains(databaseId))))
+                if (valid.DatabaseIds.Length == 0 || operation is null ||
+                    !(operation.ScopedGitOps
+                        ? HttpMethods.IsPost(httpContext.Request.Method)
+                        : HttpMethods.IsGet(httpContext.Request.Method) &&
+                          (operation.DatabaseCollection ||
+                           (operation.DatabaseRouteParameter is { } parameter &&
+                            httpContext.Request.RouteValues.TryGetValue(parameter, out var routeValue) &&
+                            int.TryParse(Convert.ToString(routeValue, System.Globalization.CultureInfo.InvariantCulture), out var databaseId) &&
+                            valid.DatabaseIds.Contains(databaseId)))))
                 {
                     context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
                     return;
