@@ -558,7 +558,39 @@ try
     client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
     using var profile = await client.GetAsync(prefix + "/api/auth/account");
     profile.EnsureSuccessStatusCode();
+
+    // Same canonical permission, different intended operation audience.
+    using var humanRetention = await client.GetAsync(prefix + "/api/runtime/audit/retention");
+    humanRetention.EnsureSuccessStatusCode();
     client.DefaultRequestHeaders.Authorization = null;
+    string machineKey;
+    using (var scope = uiApp.Services.CreateScope())
+    {
+        var managementKeys = scope.ServiceProvider.GetRequiredService<HsSqlAgent.Server.Services.IManagementApiKeyService>();
+        var issued = await managementKeys.IssueAsync(new("machine-operation-boundary",
+            DateTime.UtcNow.AddHours(1), ["/runtime/db-management.view", "/runtime/audit.view",
+                "/runtime/custom-tools.edit", "/runtime/mcp-keys.create", "/runtime/operability.view"]),
+            "fixture", CancellationToken.None);
+        machineKey = issued.PlaintextKey;
+    }
+    client.DefaultRequestHeaders.Add("X-API-Key", machineKey);
+    using var allowedMachineRead = await client.GetAsync(prefix + "/api/DbManagement");
+    allowedMachineRead.EnsureSuccessStatusCode();
+    foreach (var excluded in new[] { "/api/runtime/audit/retention", "/api/runtime/operability/doctor",
+        "/api/runtime/operability/deliveries", "/api/auth/first-run" })
+    {
+        using var deniedMachine = await client.GetAsync(prefix + excluded);
+        if (deniedMachine.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Management key accessed a human-only operation.");
+    }
+    foreach (var excluded in new[] { "/api/runtime/mcp-keys/test-db-connection", "/api/CustomSqlTool/test-execute" })
+    {
+        using var deniedMachine = await client.PostAsJsonAsync(prefix + excluded, new { });
+        if (deniedMachine.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Management key accessed an interactive test operation.");
+    }
+    client.DefaultRequestHeaders.Remove("X-API-Key");
+    Console.WriteLine("Management operation boundary: permitted machine read, refused human-only and interactive operations, retained human access.");
 
     // Browser session foundation: real HTTPS, same existing mounted host and store.
     var browserPath = prefix + "/api/auth/browser";
