@@ -35,7 +35,7 @@ public sealed class ManagementApiKeyPermissionTests
         var ct = TestContext.Current.CancellationToken;
         var issued = await service.IssueAsync(new ManagementApiKeyRequest(
             "provisioner", DateTime.UtcNow.AddDays(1),
-            ["/runtime/custom-tools.create", "/runtime/mcp-keys.create"]), "admin:1", ct);
+            ["/runtime/custom-tools.create", "/runtime/mcp-keys.create"]) { GlobalAccess = true }, "admin:1", ct);
 
         Assert.StartsWith("hsa_mgmt_", issued.PlaintextKey, StringComparison.Ordinal);
         Assert.DoesNotContain(issued.PlaintextKey,
@@ -68,7 +68,7 @@ public sealed class ManagementApiKeyPermissionTests
         await winner.Database.EnsureCreatedAsync(ct);
         var service = new ManagementApiKeyService(winner);
         var issued = await service.IssueAsync(new("concurrent", DateTime.UtcNow.AddHours(1),
-            ["/runtime/custom-tools.view"]), "issuer", ct);
+            ["/runtime/custom-tools.view"]) { GlobalAccess = true }, "issuer", ct);
 
         // An independently loaded row represents the exact stale-read
         // interleaving, without scheduling races or sleeps.
@@ -115,11 +115,49 @@ public sealed class ManagementApiKeyPermissionTests
         await context.Database.EnsureCreatedAsync(ct);
         var service = new ManagementApiKeyService(context);
         var issued = await service.IssueAsync(new("corrupt", DateTime.UtcNow.AddHours(1),
-            ["/runtime/custom-tools.view"]), null, ct);
+            ["/runtime/custom-tools.view"]) { GlobalAccess = true }, null, ct);
         var row = await context.ManagementApiKeys.SingleAsync(ct);
         row.PermissionsJson = "{malformed";
         await context.SaveChangesAsync(ct);
         Assert.Null(await service.ValidateAsync(issued.PlaintextKey, ct));
+    }
+
+    [Fact]
+    public async Task Scope_RequiresExplicitAuthorityAndPreservesBoundedGrantDuringRotation()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        await using var context = new AdminContext(
+            new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options);
+        await context.Database.EnsureCreatedAsync(ct);
+        var database = new Admin.Service.Data.Entites.DbManagement { Name = "Scoped target" };
+        context.DbManagement.Add(database);
+        await context.SaveChangesAsync(ct);
+        var service = new ManagementApiKeyService(context);
+        var request = new ManagementApiKeyRequest("bounded", DateTime.UtcNow.AddHours(1),
+            ["/runtime/db-management.view"]);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.IssueAsync(request, null, ct));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.IssueAsync(
+            request with { GlobalAccess = true, DatabaseIds = [database.Id] }, null, ct));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.IssueAsync(
+            request with { DatabaseIds = [database.Id], Permissions = ["/runtime/mcp-keys.create"] }, null, ct));
+        var issued = await service.IssueAsync(request with { DatabaseIds = [database.Id] }, null, ct);
+        var validated = Assert.IsType<ValidManagementApiKey>(await service.ValidateAsync(issued.PlaintextKey, ct));
+        Assert.False(validated.GlobalAccess);
+        Assert.Equal(new[] { database.Id }, validated.DatabaseIds);
+        var rotated = Assert.IsType<IssuedManagementApiKey>(await service.RotateAsync(issued.Key.Id, null, ct));
+        Assert.Equal(new[] { database.Id }, rotated.Key.DatabaseIds);
+        Assert.False(rotated.Key.GlobalAccess);
+        Assert.Null(await service.ValidateAsync(issued.PlaintextKey, ct));
+
+        // Legacy permission arrays never become implicit global grants.
+        var row = await context.ManagementApiKeys.SingleAsync(x => x.Id == rotated.Key.Id, ct);
+        row.PermissionsJson = "[\"/runtime/db-management.view\"]";
+        await context.SaveChangesAsync(ct);
+        Assert.Null(await service.ValidateAsync(rotated.PlaintextKey, ct));
+        Assert.True((await service.ListAsync(ct)).Single(x => x.Id == row.Id).RequiresReissue);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RotateAsync(row.Id, null, ct));
     }
 
     [Fact]
@@ -135,8 +173,8 @@ public sealed class ManagementApiKeyPermissionTests
         await Assert.ThrowsAsync<ArgumentException>(() => service.IssueAsync(
             new("invalid", DateTime.UtcNow.AddDays(1), ["/auth/role.edit"]), null, ct));
         await Assert.ThrowsAsync<ArgumentException>(() => service.IssueAsync(
-            new("expired", DateTime.UtcNow.AddDays(-1), ["/runtime/mcp-keys.create"]), null, ct));
+            new("expired", DateTime.UtcNow.AddDays(-1), ["/runtime/mcp-keys.create"]) { GlobalAccess = true }, null, ct));
         await Assert.ThrowsAsync<ArgumentException>(() => service.IssueAsync(
-            new("long lived", DateTime.UtcNow.AddDays(400), ["/runtime/mcp-keys.create"]), null, ct));
+            new("long lived", DateTime.UtcNow.AddDays(400), ["/runtime/mcp-keys.create"]) { GlobalAccess = true }, null, ct));
     }
 }

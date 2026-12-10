@@ -97,6 +97,8 @@ const publishedExport = await admin(toolPath + "/export?revisionId=" + published
 
 const management = await admin("/runtime/management-api-keys", auth.accessToken, {
   name: "GitOps smoke", expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+  // GitOps is still an explicitly global administrative operation in this slice.
+  globalAccess: true,
   permissions: ["/runtime/custom-tools.view", "/runtime/custom-tools.edit"],
 });
 require(typeof management.plaintextKey === "string" && Number.isInteger(management.key?.id), "GitOps fixture management key was not issued");

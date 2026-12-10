@@ -94,11 +94,16 @@ foreach (var name in new[] { "admin", "management" })
                     {
                         [new OpenApiSecuritySchemeReference("AdminBearer", document)] = []
                     });
-                if (mvc.MethodInfo.IsDefined(typeof(ManagementApiOperationAttribute), true))
+                if (mvc.MethodInfo.GetCustomAttribute<ManagementApiOperationAttribute>(true) is { } machine)
+                {
+                    operation.Description += machine.DatabaseCollection || machine.DatabaseRouteParameter != null
+                        ? "\nManagement key: explicit global access or authorized database scope."
+                        : "\nManagement key: explicit global access required.";
                     operation.Security.Add(new OpenApiSecurityRequirement
                     {
                         [new OpenApiSecuritySchemeReference("ManagementApiKey", document)] = []
                     });
+                }
             }
             return Task.CompletedTask;
         });

@@ -37,12 +37,25 @@ public static class ManagementApiKeyPermissions
     public static bool IsGrantable(string permission) => Allowed.Contains(permission);
 }
 
-public sealed record ManagementApiKeyRequest(string Name, DateTime ExpiresAt, string[] Permissions);
+public sealed record ManagementApiKeyRequest(string Name, DateTime ExpiresAt, string[] Permissions)
+{
+    public bool GlobalAccess { get; init; }
+    public int[]? DatabaseIds { get; init; }
+}
 public sealed record ManagementApiKeyView(int Id, string Name, string KeyPrefix,
     string[] Permissions, DateTime CreatedAt, DateTime ExpiresAt,
-    DateTime? LastUsedAt, DateTime? RevokedAt, string? CreatedBy);
+    DateTime? LastUsedAt, DateTime? RevokedAt, string? CreatedBy)
+{
+    public bool GlobalAccess { get; init; }
+    public int[] DatabaseIds { get; init; } = [];
+    public bool RequiresReissue { get; init; }
+}
 public sealed record IssuedManagementApiKey(ManagementApiKeyView Key, string PlaintextKey);
-public sealed record ValidManagementApiKey(int Id, string Name, string[] Permissions);
+public sealed record ValidManagementApiKey(int Id, string Name, string[] Permissions)
+{
+    public bool GlobalAccess { get; init; }
+    public int[] DatabaseIds { get; init; } = [];
+}
 
 public interface IManagementApiKeyService
 {
@@ -69,7 +82,10 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
         if (request is null) throw new ArgumentNullException(nameof(request));
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 100)
             throw new ArgumentException("Key name must have between 1 and 100 characters.");
-        var grants = ManagementApiKeyPermissions.Validate(request.Permissions);
+        var grants = ValidateScope(request.Permissions, request.GlobalAccess, request.DatabaseIds);
+        if (!grants.GlobalAccess &&
+            await context.DbManagement.CountAsync(db => grants.DatabaseIds.Contains(db.Id), cancellationToken) != grants.DatabaseIds.Length)
+            throw new ArgumentException("Every selected database must exist.");
         var now = DateTime.UtcNow;
         var expiration = request.ExpiresAt.ToUniversalTime();
         if (expiration <= now || expiration > now + MaximumLifetime)
@@ -88,8 +104,9 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
         var now = DateTime.UtcNow;
         if (entity.RevokedAt is not null || entity.ExpiresAt <= now)
             throw new InvalidOperationException("Only active keys can be rotated.");
-        var replacement = Create(entity.Name, entity.ExpiresAt,
-            ManagementApiKeyPermissions.Validate(JsonSerializer.Deserialize<string[]>(entity.PermissionsJson)), actor, now);
+        var grants = ReadScope(entity.PermissionsJson)
+            ?? throw new InvalidOperationException("Management key requires explicit reissue with a valid resource scope.");
+        var replacement = Create(entity.Name, entity.ExpiresAt, grants, actor, now);
         entity.RevokedAt = now;
         entity.RevokedBy = actor;
         context.ManagementApiKeys.Add(replacement.Entity);
@@ -135,9 +152,8 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
             try { expected = Convert.FromHexString(item.KeyHash); }
             catch (FormatException) { continue; }
             if (!CryptographicOperations.FixedTimeEquals(suppliedHash, expected)) continue;
-            string[] grants;
-            try { grants = ManagementApiKeyPermissions.Validate(JsonSerializer.Deserialize<string[]>(item.PermissionsJson)); }
-            catch (Exception ex) when (ex is JsonException or ArgumentException) { return null; }
+            var grants = ReadScope(item.PermissionsJson);
+            if (grants is null) return null;
 
             var now = DateTime.UtcNow;
             if (item.ExpiresAt <= now) return null;
@@ -150,13 +166,17 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
                 if (touched != 1) return null;
             }
 
-            return new(item.Id, item.Name, grants);
+            return new(item.Id, item.Name, grants.Permissions)
+            {
+                GlobalAccess = grants.GlobalAccess,
+                DatabaseIds = grants.DatabaseIds
+            };
         }
         return null;
     }
 
     private static (ManagementApiKey Entity, string RawKey) Create(
-        string name, DateTime expiresAt, string[] grants, string? actor, DateTime now)
+        string name, DateTime expiresAt, ManagementGrant grants, string? actor, DateTime now)
     {
         var secret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -173,8 +193,48 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
         }, rawKey);
     }
 
+    // Use the existing bounded PermissionsJson column as a versioned grant.
+    // Legacy arrays have no resource authority and must be explicitly reissued.
+    private sealed record ManagementGrant(int Version, string[] Permissions, bool GlobalAccess, int[] DatabaseIds);
+
+    private static ManagementGrant ValidateScope(IEnumerable<string>? permissions, bool globalAccess, int[]? databaseIds)
+    {
+        var grants = ManagementApiKeyPermissions.Validate(permissions);
+        var ids = databaseIds ?? [];
+        if (ids.Length > 100 || ids.Any(id => id <= 0) || globalAccess == (ids.Length > 0))
+            throw new ArgumentException("Select either explicit global access or 1–100 database IDs, never both.");
+        if (!globalAccess && grants.Any(grant => grant != "/runtime/db-management.view" &&
+                grant != "/runtime/db-management/semantic.view"))
+            throw new ArgumentException("Database-scoped keys currently support only database and semantic read permissions.");
+        return new(1, grants, globalAccess, ids.Distinct().Order().ToArray());
+    }
+
+    private static ManagementGrant? ReadScope(string json)
+    {
+        try
+        {
+            var grant = JsonSerializer.Deserialize<ManagementGrant>(json);
+            if (grant is not { Version: 1, DatabaseIds: not null }) return null;
+            return ValidateScope(grant.Permissions, grant.GlobalAccess, grant.DatabaseIds);
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException) { return null; }
+    }
+
     private static ManagementApiKeyView ToView(ManagementApiKey x)
-        => new(x.Id, x.Name, x.KeyPrefix,
-            JsonSerializer.Deserialize<string[]>(x.PermissionsJson) ?? [],
-            x.CreatedAt, x.ExpiresAt, x.LastUsedAt, x.RevokedAt, x.CreatedBy);
+    {
+        var grant = ReadScope(x.PermissionsJson);
+        string[] permissions = grant?.Permissions ?? [];
+        if (grant is null)
+        {
+            try { permissions = ManagementApiKeyPermissions.Validate(JsonSerializer.Deserialize<string[]>(x.PermissionsJson)); }
+            catch (Exception ex) when (ex is JsonException or ArgumentException) { }
+        }
+        return new(x.Id, x.Name, x.KeyPrefix, permissions,
+            x.CreatedAt, x.ExpiresAt, x.LastUsedAt, x.RevokedAt, x.CreatedBy)
+        {
+            GlobalAccess = grant?.GlobalAccess == true,
+            DatabaseIds = grant?.DatabaseIds ?? [],
+            RequiresReissue = grant is null
+        };
+    }
 }

@@ -5,6 +5,9 @@ export interface ManagementApiKey {
   name: string;
   keyPrefix: string;
   permissions: string[];
+  globalAccess: boolean;
+  databaseIds: number[];
+  requiresReissue: boolean;
   createdAt: string;
   expiresAt: string;
   lastUsedAt: string | null;
@@ -25,6 +28,7 @@ export const listManagementKeyPermissions = async () =>
 
 export const issueManagementApiKey = async (payload: {
   name: string; expiresAt: string; permissions: string[];
+  globalAccess: boolean; databaseIds?: number[];
 }) => (await xiorInstanceSession.post<IssuedManagementApiKey>("/runtime/management-api-keys", payload)).data;
 
 export const rotateManagementApiKey = async (id: number) =>

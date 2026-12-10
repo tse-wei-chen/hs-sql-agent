@@ -44,6 +44,23 @@ internal sealed class HsSqlAgentPermissionAuthorizationFilter(
                 context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
                 return;
             }
+            if (!valid.GlobalAccess)
+            {
+                var operation = httpContext.GetEndpoint()?.Metadata.GetMetadata<ManagementApiOperationAttribute>();
+                if (!HttpMethods.IsGet(httpContext.Request.Method) ||
+                    valid.DatabaseIds.Length == 0 || operation is null ||
+                    (!operation.DatabaseCollection &&
+                     (operation.DatabaseRouteParameter is not { } parameter ||
+                      !httpContext.Request.RouteValues.TryGetValue(parameter, out var routeValue) ||
+                      !int.TryParse(Convert.ToString(routeValue, System.Globalization.CultureInfo.InvariantCulture), out var databaseId) ||
+                      !valid.DatabaseIds.Contains(databaseId))))
+                {
+                    context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
+                    return;
+                }
+                // Request-local validated authority; never trust a client claim/header for scope.
+                httpContext.Items[typeof(ValidManagementApiKey)] = valid;
+            }
             var identity = new ClaimsIdentity(
             [
                 new Claim(JwtRegisteredClaimNames.Sub, $"management-api-key:{valid.Id}"),

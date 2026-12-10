@@ -17,7 +17,7 @@ public sealed class ManagementApiKeyFilterTests
     [Fact]
     public async Task AllowedMachineKey_AuthorizesExistingCanonicalPermissionWithoutHumanJwt()
     {
-        var valid = new ValidManagementApiKey(14, "saaS", ["/runtime/custom-tools.create"]);
+        var valid = new ValidManagementApiKey(14, "saaS", ["/runtime/custom-tools.create"]) { GlobalAccess = true };
         var (context, human, machine) = await Invoke(
             "/runtime/custom-tools", "create", "hsa_mgmt_" + new string('A', 43), valid);
         Assert.Null(context.Result);
@@ -34,7 +34,7 @@ public sealed class ManagementApiKeyFilterTests
     {
         var (context, human, _) = await Invoke(
             "/runtime/custom-tools", "edit", "hsa_mgmt_" + new string('A', 43),
-            new ValidManagementApiKey(9, "restricted", ["/runtime/custom-tools.view"]));
+            new ValidManagementApiKey(9, "restricted", ["/runtime/custom-tools.view"]) { GlobalAccess = true });
         Assert.IsType<StatusCodeResult>(context.Result);
         Assert.Equal(StatusCodes.Status403Forbidden, ((StatusCodeResult)context.Result!).StatusCode);
         human.Verify(h => h.AuthorizeAsync(It.IsAny<HttpContext>(),
@@ -58,7 +58,7 @@ public sealed class ManagementApiKeyFilterTests
         {
             var (context, _, _) = await Invoke(
                 path, "edit", "hsa_mgmt_" + new string('A', 43),
-                new ValidManagementApiKey(1, "malformed", [path + ".edit"]));
+                new ValidManagementApiKey(1, "malformed", [path + ".edit"]) { GlobalAccess = true });
             Assert.Equal(StatusCodes.Status403Forbidden, ((StatusCodeResult)context.Result!).StatusCode);
         }
     }
@@ -102,7 +102,7 @@ public sealed class ManagementApiKeyFilterTests
     {
         var (context, human, machine) = await Invoke(
             "/runtime/custom-tools", "create", "hsa_mgmt_" + new string('A', 43),
-            new ValidManagementApiKey(14, "integration", ["/runtime/custom-tools.create"]),
+            new ValidManagementApiKey(14, "integration", ["/runtime/custom-tools.create"]) { GlobalAccess = true },
             humanAllowed: true,
             authorization: "Bearer regular.jwt.token");
         Assert.IsType<UnauthorizedResult>(context.Result);
@@ -116,7 +116,7 @@ public sealed class ManagementApiKeyFilterTests
     {
         var (context, human, machine) = await Invoke(
             "/runtime/custom-tools", "create", "hsa_mgmt_" + new string('A', 43),
-            new ValidManagementApiKey(14, "integration", ["/runtime/custom-tools.create"]),
+            new ValidManagementApiKey(14, "integration", ["/runtime/custom-tools.create"]) { GlobalAccess = true },
             apiKeys: ["hsa_mgmt_" + new string('A', 43), "hsa_mgmt_" + new string('B', 43)]);
         Assert.IsType<UnauthorizedResult>(context.Result);
         human.Verify(h => h.AuthorizeAsync(It.IsAny<HttpContext>(),

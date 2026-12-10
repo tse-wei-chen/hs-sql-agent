@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Explicit Management resource scope
+
+- Management key issuance requires explicit global authority or a nonempty list of existing database IDs. Database-scoped keys initially support database and semantic read grants only; list results are filtered and explicit route metadata enforces database scope before detail/metadata/semantic actions. Global-only actions (including delegation, revision history, writes and aggregate audit) cannot be reached by bounded keys. Existing permission-array keys fail closed and must be reissued with reviewed authority; rotation preserves the versioned scope. All nodes must upgrade together. No new database column, hash or ciphertext format. Global keys remain privileged; fine-grained write and delegation policies are not yet provided.
+
 ### Management credential lifecycle concurrency
 
 - Make Management API key revocation state an EF optimistic concurrency token. Concurrent rotations cannot create two valid successors; a stale rotation/revocation returns conflict instead of overwriting a committed security decision. Preserve the existing atomic SaveChanges transaction, hash format, permission/expiry contract and schema columns. Malformed stored permission JSON fails closed; activity touches reject a concurrently revoked or expired row when the touch is due and do not move activity backwards. Requests already admitted before revocation are not cancelled.

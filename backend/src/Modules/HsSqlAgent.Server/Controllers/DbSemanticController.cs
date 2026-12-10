@@ -9,13 +9,13 @@ namespace HsSqlAgent.Server.Controllers;
 [Route("api/[controller]")]
 public class DbSemanticController(IDbSemanticService semanticService) : ControllerBase
 {
-    [ManagementApiOperation]
+    [ManagementApiOperation(DatabaseRouteParameter = "dbManagementId")]
     [HttpGet("{dbManagementId}")]
     [HasPermission("/runtime/db-management/semantic", "view")]
     public async Task<ActionResult<List<DbSemanticVM>>> GetByDbId(int dbManagementId)
         => Ok(await semanticService.GetSemanticsByDbIdAsync(dbManagementId));
 
-    [ManagementApiOperation]
+    [ManagementApiOperation(DatabaseRouteParameter = "dbManagementId")]
     [HttpGet("{dbManagementId}/model")]
     [HasPermission("/runtime/db-management/semantic", "view")]
     public async Task<ActionResult<DbSemanticModel>> GetModel(int dbManagementId)
