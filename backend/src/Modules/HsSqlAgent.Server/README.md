@@ -207,7 +207,7 @@ app.UseHsSqlAgentAdminUi();
 app.Run();
 ```
 
-Built-in schemes are namespaced (`HsSqlAgent.Jwt`, `HsSqlAgent.ExternalCookie`, `HsSqlAgent.Oidc`) and do not replace the host application's default authentication schemes or default authorization policy. Built-in identity and host-authorization mode are mutually exclusive.
+Built-in schemes are namespaced (`HsSqlAgent.Jwt`, `HsSqlAgent.ExternalCookie`, `HsSqlAgent.Oidc`, plus dedicated browser session and MFA challenge cookie schemes) and do not replace the host application's default authentication schemes or default authorization policy. Built-in identity and host-authorization mode are mutually exclusive.
 
 ## Capability ownership
 
@@ -924,8 +924,16 @@ app.UseHsSqlAgentAdminUi();
 ```
 
 The packaged UI serves a relocated shell for deep links under the prefix, with
-API/MCP and frontend session storage scoped to the same mount. The existing
-root deployment keeps its storage keys. Use one prefix per service collection.
+API/MCP and browser cookies scoped to the public mount. Built-in browser identity
+is restored from the server into memory; legacy auth storage for the active
+mount is cleared. Both root and mounted Admin UI use Secure, HttpOnly,
+SameSite=Strict cookies. Browser API requests require the explicit UI marker,
+matching Origin on unsafe methods, and HTTPS unless an explicit local-only
+loopback exception is enabled. The Admin Store remains authoritative for
+revocation and request-idle/absolute expiry; the configured Cache provider
+(IMemoryCache or Redis) caches runtime state, not the cookie ticket.
+Explicit Bearer, management keys and MCP credentials remain separate. Use one
+prefix per service collection.
 Built-in OIDC and an explicitly declared external ASP.NET Core PathBase are supported by the mounted contract below. Host authorization with the packaged UI requires the separate opt-in.
 
 ### Host-authenticated packaged Admin UI (develop)
@@ -1009,5 +1017,8 @@ equal the exact public callback path. The external login cookie is scoped
 to the public OIDC path. Use HTTPS in production, unique secrets and persisted
 data protection keys. If SMTP is enabled, configure the absolute public
 `/gateway/sql-agent/reset-password` URL. Host-auth mode continues to use the
-host's own OIDC/login lifecycle. The packaged smoke covers the real OIDC
-challenge and routes, not identity-provider token redemption or browser SSO.
+host's own OIDC/login lifecycle. The packed consumer and real Chromium smoke
+cover challenge, cross-site form_post, PKCE redemption, signed-token validation,
+local identity projection, MFA and least privilege against a controlled test
+provider. Production IdP configuration and deployment-specific interoperability
+still require operator verification.
