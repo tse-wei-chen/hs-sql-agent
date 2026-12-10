@@ -23,6 +23,10 @@ async function admin(path, token, body) {
     signal: AbortSignal.timeout(30_000),
   });
   require(response.ok, `Demo fixture API ${path} returned HTTP ${response.status}`);
+  if (body !== undefined && ["/auth/sign-up", "/runtime/mcp-keys", "/runtime/management-api-keys"].includes(path)) {
+    require(response.headers.get("cache-control")?.split(",").some(value => value.trim().toLowerCase() === "no-store"),
+      "Credential issuance response did not enforce no-store.");
+  }
   return response.json();
 }
 
