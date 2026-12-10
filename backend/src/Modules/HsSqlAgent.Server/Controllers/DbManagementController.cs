@@ -16,6 +16,7 @@ public class DbManagementController(
     IDbManagementService dbManagementService,
     IAuditService auditService) : ControllerBase
 {
+    [ManagementApiOperation]
     [HttpPost]
     [ProducesResponseType(typeof(DbManagementVM), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -34,6 +35,7 @@ public class DbManagementController(
         return Ok(result);
     }
 
+    [ManagementApiOperation]
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(DbManagementVM), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -44,12 +46,14 @@ public class DbManagementController(
         return result == null ? NotFound() : Ok(result);
     }
 
+    [ManagementApiOperation]
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<DbManagementVM>), StatusCodes.Status200OK)]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetAllDbs(CancellationToken cancellationToken)
         => Ok(await dbManagementService.GetAllDbsAsync(cancellationToken));
 
+    [ManagementApiOperation]
     [HttpPut("{id}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -70,6 +74,7 @@ public class DbManagementController(
         return NoContent();
     }
 
+    [ManagementApiOperation]
     [HttpDelete("{id}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [HasPermission("/runtime/db-management", "delete")]
@@ -80,6 +85,7 @@ public class DbManagementController(
         return NoContent();
     }
 
+    [ManagementApiOperation]
     [HttpGet("{id}/schemas")]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetSchemas(
@@ -98,6 +104,7 @@ public class DbManagementController(
         return Ok(await provider.Metadata.GetSchemasAsync(connectionString, cancellationToken));
     }
 
+    [ManagementApiOperation]
     [HttpGet("{id}/tables")]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetTables(
@@ -119,6 +126,7 @@ public class DbManagementController(
             cancellationToken));
     }
 
+    [ManagementApiOperation]
     [HttpGet("{id}/columns")]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetColumns(

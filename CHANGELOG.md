@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Management API operation boundary
+
+- Require explicit operation opt-in in addition to existing canonical machine permissions. Deny Management API key headers on human-only controller actions, including interactive connection/SQL tests, runtime doctor, delivery diagnostics, retention and identity workflows. Retain existing authorized resource CRUD, GitOps, audit and metric endpoints, and preserve host-owned controller routing. Export a separate Management OpenAPI artifact with only machine operations and X-API-Key; the full Admin specification remains build-only. Direct denied requests are tested independently of documentation. Resource scoping and transport hardening remain separate work.
+
 ### Database credential destination boundary
 
 - Require an explicitly supplied replacement password before changing a credential-bearing database connection's provider, host, port, username, database or transport settings. A passwordless SQLite destination never inherits a previous destination's credential. Unchanged identity can retain its existing encrypted password. Apply the same protection to existing bootstrap-managed secrets, and use optimistic concurrency checks on connection identity and ciphertext to reject stale concurrent rotation. Admin UI requires the replacement password and tests edited settings rather than silently testing the saved destination. Existing AES-GCM envelopes and database columns are unchanged; this does not replace resource-level authorization or trusted network/TLS deployment controls.

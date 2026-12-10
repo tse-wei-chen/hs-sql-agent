@@ -103,6 +103,39 @@ public static class AdminOpenApiProof
         Require(operations.TryGetValue(("GET", "/api/Auth/first-run"), out var firstRun),
             "Missing GET /api/Auth/first-run");
         Require(!Requires(firstRun, "ManagementApiKey"), "First-run cannot require a ManagementApiKey");
+        var excluded = new (string Method, string Path)[]
+        {
+            ("POST", "/api/CustomSqlTool/test-execute"),
+            ("POST", "/api/runtime/mcp-keys/test-db-connection"),
+            ("GET", "/api/runtime/audit/retention"),
+            ("GET", "/api/runtime/operability/doctor"),
+            ("GET", "/api/runtime/operability/deliveries"),
+            ("GET", "/api/runtime/client-config"),
+            ("GET", "/api/Auth/first-run"),
+            ("POST", "/api/runtime/management-api-keys")
+        };
+        foreach (var key in excluded)
+            Require(operations.TryGetValue(key, out var excludedOperation) &&
+                !Requires(excludedOperation, "ManagementApiKey"), $"Human-only operation advertised to machines: {key}");
+
+        var expectedMachine = operations.Where(item => Requires(item.Value, "ManagementApiKey"))
+            .Select(item => item.Key).ToHashSet();
+        var managementFile = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!,
+            "HsSqlAgent.ApiSpec_management.json");
+        using var management = JsonDocument.Parse(File.ReadAllText(managementFile));
+        var machineSchemes = RequireObject(RequireObject(management.RootElement, "components"), "securitySchemes");
+        Require(machineSchemes.EnumerateObject().Count() == 1 &&
+            machineSchemes.TryGetProperty("ManagementApiKey", out var machineScheme) &&
+            Text(machineScheme, "name") == "X-API-Key", "Management document must advertise only the machine credential");
+        var actualMachine = new HashSet<(string Method, string Path)>();
+        foreach (var route in RequireObject(management.RootElement, "paths").EnumerateObject())
+            foreach (var method in route.Value.EnumerateObject().Where(item => methods.Contains(item.Name)))
+            {
+                var key = (method.Name.ToUpperInvariant(), route.Name);
+                Require(actualMachine.Add(key) && Requires(method.Value, "ManagementApiKey") &&
+                    !Requires(method.Value, "AdminBearer"), $"Invalid Management operation security: {key}");
+            }
+        Require(expectedMachine.SetEquals(actualMachine), "Management document does not match the explicitly advertised operation allowlist");
         return operations.Count;
     }
 

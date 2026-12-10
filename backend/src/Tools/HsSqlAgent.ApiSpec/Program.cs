@@ -13,11 +13,15 @@ builder.Services
     .AddControllers()
     .AddApplicationPart(typeof(ManagementApiKeysController).Assembly);
 
-builder.Services.AddOpenApi("admin", options =>
+foreach (var name in new[] { "admin", "management" })
 {
+    var machineOnly = name == "management";
+    builder.Services.AddOpenApi(name, options =>
+    {
     options.ShouldInclude = description =>
         description.ActionDescriptor is ControllerActionDescriptor action &&
-        action.ControllerTypeInfo.Assembly == typeof(ManagementApiKeysController).Assembly;
+        action.ControllerTypeInfo.Assembly == typeof(ManagementApiKeysController).Assembly &&
+        (!machineOnly || action.MethodInfo.IsDefined(typeof(ManagementApiOperationAttribute), true));
 
     options.AddDocumentTransformer((document, context, _) =>
     {
@@ -41,6 +45,9 @@ builder.Services.AddOpenApi("admin", options =>
                 Description = "Scoped Management API Key issued by an administrator."
             }
         };
+
+        if (machineOnly)
+            document.Components.SecuritySchemes.Remove("AdminBearer");
 
         foreach (var description in context.DescriptionGroups.SelectMany(group => group.Items)
                      .Where(options.ShouldInclude))
@@ -83,11 +90,12 @@ builder.Services.AddOpenApi("admin", options =>
                 string.Join(", ", permissions));
 
             operation.Security ??= [];
-            operation.Security.Add(new OpenApiSecurityRequirement
-            {
-                [new OpenApiSecuritySchemeReference("AdminBearer", document)] = []
-            });
-            if (permissions.Any(ManagementApiKeyPermissions.IsGrantable))
+            if (!machineOnly)
+                operation.Security.Add(new OpenApiSecurityRequirement
+                {
+                    [new OpenApiSecuritySchemeReference("AdminBearer", document)] = []
+                });
+            if (mvc.MethodInfo.IsDefined(typeof(ManagementApiOperationAttribute), true))
                 operation.Security.Add(new OpenApiSecurityRequirement
                 {
                     [new OpenApiSecuritySchemeReference("ManagementApiKey", document)] = []
@@ -95,7 +103,8 @@ builder.Services.AddOpenApi("admin", options =>
         }
         return Task.CompletedTask;
     });
-});
+    });
+}
 
 var app = builder.Build();
 app.MapControllers();

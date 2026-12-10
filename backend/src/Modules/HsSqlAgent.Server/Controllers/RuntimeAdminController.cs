@@ -26,6 +26,7 @@ public class RuntimeAdminController(
     IAuditRetentionService auditRetentionService,
     ICustomSqlToolService customSqlToolService) : ControllerBase
 {
+    [ManagementApiOperation]
     [HttpGet("mcp-keys")]
     [ProducesResponseType(typeof(IReadOnlyCollection<McpAccessKeyListItem>), StatusCodes.Status200OK)]
     [HasPermission("/runtime/mcp-keys", "view")]
@@ -34,6 +35,7 @@ public class RuntimeAdminController(
         return Ok(await keyService.ListKeysAsync(cancellationToken));
     }
 
+    [ManagementApiOperation]
     [HttpGet("mcp-keys/available-tools")]
     [HasPermission("/runtime/mcp-keys", "view")]
     public async Task<IActionResult> ListAvailableTools(
@@ -60,6 +62,7 @@ public class RuntimeAdminController(
         return Ok(McpBuiltInTools.AdminSelectableCatalog.Concat(customTools));
     }
 
+    [ManagementApiOperation]
     [HttpPost("mcp-keys")]
     [ProducesResponseType(typeof(McpAccessKeyIssueResult), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -89,6 +92,7 @@ public class RuntimeAdminController(
         return Ok(result);
     }
 
+    [ManagementApiOperation]
     [HttpPost("mcp-keys/{id:int}/revoke")]
     [HasPermission("/runtime/mcp-keys", "revoke")]
     public async Task<IActionResult> RevokeKey(int id, CancellationToken cancellationToken)
@@ -101,6 +105,7 @@ public class RuntimeAdminController(
         return Ok(new { success = true });
     }
 
+    [ManagementApiOperation]
     [HttpPut("mcp-keys/{id:int}")]
     [ProducesResponseType(typeof(McpAccessKeyListItem), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -121,6 +126,7 @@ public class RuntimeAdminController(
         return Ok(result);
     }
 
+    [ManagementApiOperation]
     [HttpPost("mcp-keys/{id:int}/rotate")]
     [ProducesResponseType(typeof(McpAccessKeyIssueResult), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -141,6 +147,7 @@ public class RuntimeAdminController(
         return Ok(result);
     }
 
+    [ManagementApiOperation]
     [HttpPost("mcp-keys/{id:int}/clone")]
     [ProducesResponseType(typeof(McpAccessKeyIssueResult), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -209,6 +216,7 @@ public class RuntimeAdminController(
     }
 
     [HasPermission("/runtime/audit", "view")]
+    [ManagementApiOperation]
     [HttpGet("audit")]
     public async Task<IActionResult> GetAudit(
         [FromQuery] int page = 1, [FromQuery] int pageSize = 20,
@@ -236,6 +244,7 @@ public class RuntimeAdminController(
     }
 
     [HasPermission("/runtime/audit", "view")]
+    [ManagementApiOperation]
     [HttpGet("audit/daily-summary")]
     public async Task<IActionResult> GetAuditDailySummary([FromQuery] int days = 7, CancellationToken cancellationToken = default)
     {
@@ -244,6 +253,7 @@ public class RuntimeAdminController(
     }
 
     [HasPermission("/runtime/audit", "export")]
+    [ManagementApiOperation]
     [HttpGet("audit/export")]
     public async Task<IActionResult> ExportAudit(
         [FromQuery] AuditLogFilter filter,
@@ -271,16 +281,19 @@ public class RuntimeAdminController(
     }
 
     [HasPermission("/runtime/operability", "view")]
+    [ManagementApiOperation]
     [HttpGet("operability/metrics")]
     public async Task<IActionResult> GetMetrics([FromQuery] OperabilityFilter filter, CancellationToken cancellationToken)
         => Ok(await operabilityService.GetMetricsAsync(filter, cancellationToken));
 
     [HasPermission("/runtime/operability", "view")]
+    [ManagementApiOperation]
     [HttpGet("operability/db-health")]
     public async Task<IActionResult> GetDbHealth(CancellationToken cancellationToken)
         => Ok(await operabilityService.GetDbHealthAsync(cancellationToken));
 
     [HasPermission("/runtime/operability", "view")]
+    [ManagementApiOperation]
     [HttpGet("operability/key-usage")]
     public async Task<IActionResult> GetKeyUsage([FromQuery] OperabilityFilter filter, CancellationToken cancellationToken)
         => Ok(await operabilityService.GetKeyUsageAsync(filter, cancellationToken));

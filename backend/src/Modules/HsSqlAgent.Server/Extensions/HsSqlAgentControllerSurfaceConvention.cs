@@ -1,4 +1,8 @@
 using HsSqlAgent.Server.Controllers;
+using HsSqlAgent.Server.Authorization;
+using HsSqlAgent.Server.Services;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc.Filters;
 using HsSqlAgent.Server.Filters;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ApplicationModels;
@@ -26,6 +30,25 @@ internal sealed class HsSqlAgentControllerSurfaceConvention(HsSqlAgentRegistrati
             {
                 application.Controllers.RemoveAt(index);
                 continue;
+            }
+
+            foreach (var action in controller.Actions)
+            {
+                if (!action.Attributes.OfType<ManagementApiOperationAttribute>().Any())
+                {
+                    // Machine credentials are explicit. A human-only action
+                    // must not accept them even if its canonical grant is shared.
+                    action.Filters.Add(new HumanOnlyOperationFilter());
+                    continue;
+                }
+
+                var permissions = action.Attributes.OfType<HasPermissionAttribute>()
+                    .Select(attribute => attribute.Permission).ToArray();
+                if (permissions.Length == 0 ||
+                    permissions.Any(permission => !ManagementApiKeyPermissions.IsGrantable(permission)) ||
+                    action.Attributes.OfType<IAllowAnonymous>().Any() ||
+                    controller.Attributes.OfType<IAllowAnonymous>().Any())
+                    throw new InvalidOperationException("Management operations require explicit grantable permissions and cannot be anonymous.");
             }
 
             if (registration.MountPrefix.Length != 0)
@@ -63,6 +86,17 @@ internal sealed class HsSqlAgentControllerSurfaceConvention(HsSqlAgentRegistrati
 
             controller.Filters.Add(new ServiceFilterAttribute(typeof(HsSqlAgentValidationFilter)));
             controller.Filters.Add(new ServiceFilterAttribute(typeof(HsSqlAgentExceptionFilter)));
+        }
+    }
+
+    private sealed class HumanOnlyOperationFilter : IAuthorizationFilter, IOrderedFilter
+    {
+        public int Order => int.MinValue + 90;
+
+        public void OnAuthorization(AuthorizationFilterContext context)
+        {
+            if (context.HttpContext.Request.Headers.ContainsKey("X-API-Key"))
+                context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
         }
     }
 }
