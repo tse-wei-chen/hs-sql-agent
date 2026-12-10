@@ -123,12 +123,24 @@ standardBuilder.Configuration["DmlApproval:Webhook:CallbackUrl"] =
 standardBuilder.Configuration["DmlApproval:Webhook:SigningSecret"] =
     "smoke-webhook-secret-that-is-at-least-32-bytes";
 
+standardBuilder.WebHost.UseUrls("http://127.0.0.1:0");
 standardBuilder.AddHsSqlAgentStandardHost();
 await using var standardApp = standardBuilder.Build();
 standardApp.UseHsSqlAgentStandardHost();
 
 if (standardApp.Services.GetService<IDmlApprovalProvider>() is not WebhookDmlApprovalProvider)
     throw new InvalidOperationException("Packed Hosting package did not select the Webhook approval provider.");
+
+await standardApp.StartAsync();
+try
+{
+    var address = standardApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
+        .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal));
+    using var rootClient = new HttpClient { BaseAddress = new Uri(address) };
+    foreach (var route in new[] { "/", "/index.html", "/login" })
+        await VerifyAdminDocumentAsync(rootClient, route);
+}
+finally { await standardApp.StopAsync(); }
 
 var validation = new SqlPlanValidationContext(
     "nuget-consumer-smoke-v2",
@@ -425,7 +437,7 @@ try
             certificate?.Thumbprint == uiCertificate.Thumbprint
     }) { BaseAddress = new Uri(address) };
     const string prefix = "/gateway/apps/sql-agent";
-    var shell = await client.GetStringAsync(prefix + "/login");
+    var shell = await VerifyAdminDocumentAsync(client, prefix + "/login");
     if (Regex.IsMatch(shell, """<script\b[^>]*\btype=["']importmap["']""", RegexOptions.IgnoreCase))
         throw new InvalidOperationException("Mounted Nuxt shell contains a build-time import map; the packed SPA must use relocatable module imports.");
     if (!shell.Contains("content=\"/gateway/apps/sql-agent/\"", StringComparison.Ordinal))
@@ -445,8 +457,10 @@ try
     }
     using var favicon = await client.GetAsync(prefix + "/favicon.svg");
     if (!favicon.IsSuccessStatusCode) throw new InvalidOperationException("Mounted favicon is unavailable.");
-    if (await client.GetStringAsync("/api/host-ui-probe") != "host-ui-api")
-        throw new InvalidOperationException("Mounted UI intercepted host API.");
+    using var hostProbe = await client.GetAsync("/api/host-ui-probe");
+    if (await hostProbe.Content.ReadAsStringAsync() != "host-ui-api" ||
+        hostProbe.Headers.Contains("Content-Security-Policy"))
+        throw new InvalidOperationException("Mounted UI intercepted host API or changed its document policy.");
     foreach (var missing in new[] { "/login", "/api/auth/first-run", "/apps/sql-agent/login", "/apps/sql-agent/api/auth/first-run", "/apps/sql-agent/_nuxt/missing.js", prefix + "/api/no-such-endpoint", prefix + "/_nuxt/missing.js", prefix + "/index.html" })
     {
         using var response = await client.GetAsync(missing);
@@ -931,7 +945,7 @@ try
     const string sessionPath = "/gateway/embedded/api/host-ui/session";
     const string databasePath = "/gateway/embedded/api/DbManagement";
     const string uiHeader = "X-HsSqlAgent-Ui";
-    var shell = await client.GetStringAsync("/gateway/embedded/");
+    var shell = await VerifyAdminDocumentAsync(client, "/gateway/embedded/");
     if (!shell.Contains("""<meta name="hs-sql-agent-auth" content="host">""", StringComparison.Ordinal))
         throw new InvalidOperationException("Host UI shell lacks its authentication mode.");
     client.DefaultRequestHeaders.Add(uiHeader, "1");
@@ -1030,6 +1044,25 @@ _ = customStore.TryPromoteAsync(Array.Empty<DmlApprovalChallenge>(),
     new DmlApprovalChallenge("plan", null, 0, "policy", "context",
         DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), "aggregate"));
 Console.WriteLine("Packed modular HsSqlAgent.Server host and v3 custom approval store smoke passed.");
+
+static async Task<string> VerifyAdminDocumentAsync(HttpClient client, string route)
+{
+    using var response = await client.GetAsync(route);
+    response.EnsureSuccessStatusCode();
+    var html = await response.Content.ReadAsStringAsync();
+    var policy = response.Headers.GetValues("Content-Security-Policy").Single();
+    if (!policy.Contains("frame-ancestors 'none'", StringComparison.Ordinal) ||
+        !policy.Contains("object-src 'none'", StringComparison.Ordinal) ||
+        !policy.Contains("base-uri 'none'", StringComparison.Ordinal) ||
+        response.Headers.GetValues("Referrer-Policy").Single() != "no-referrer" ||
+        response.Headers.GetValues("X-Content-Type-Options").Single() != "nosniff" ||
+        response.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Admin document security headers missing.");
+    var script = policy.Split(';').Single(value => value.TrimStart().StartsWith("script-src ", StringComparison.Ordinal));
+    if (script.Contains("'unsafe-inline'") || script.Contains("'unsafe-eval'") || !script.Contains("'sha256-"))
+        throw new InvalidOperationException("Admin document must use exact script hashes, not unsafe script execution.");
+    return html;
+}
 
 static async Task RunMountedBrowserAsync(string mode, string address, string prefix, string? password = null, string? recoveryCode = null)
 {
