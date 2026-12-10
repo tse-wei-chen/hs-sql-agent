@@ -54,6 +54,7 @@ import { useForm } from "vee-validate";
 import {
   buildDbConnectionTestRequest,
   requiresDbPassword,
+  connectionIdentityChanged,
 } from "@/lib/db-management";
 
 definePageMeta({
@@ -96,11 +97,16 @@ const loading = ref(false);
 const saving = ref(false);
 const editingId = ref<number | null>(null);
 const testing = ref(false);
+const savedConnection = ref<DbFormValues | null>(null);
+const savedExtraSettings = ref<string | undefined>();
+const changedIdentity = computed(() =>
+  savedConnection.value !== null && connectionIdentityChanged(values, savedConnection.value),
+);
 const passwordRequired = computed(
-  () => !editingId.value && requiresDbPassword(values.sqlProvider),
+  () => requiresDbPassword(values.sqlProvider) && (!editingId.value || changedIdentity.value),
 );
 const testsSavedConnection = computed(
-  () => editingId.value !== null && !values.password.trim(),
+  () => editingId.value !== null && !changedIdentity.value && !values.password.trim(),
 );
 
 const connectionTestResult = ref<{
@@ -123,6 +129,8 @@ const load = async () => {
 const resetForm = () => {
   resetVeeForm()
   editingId.value = null;
+  savedConnection.value = null;
+  savedExtraSettings.value = undefined;
   connectionTestResult.value = null;
 };
 
@@ -130,7 +138,7 @@ const startEdit = (db: DbManagement) => {
   connectionTestResult.value = null;
   editingId.value = db.id;
   const extraSettings = db.extraSettings ? JSON.parse(db.extraSettings) : {}
-  setValues({
+  const saved: DbFormValues = {
     name: db.name,
     sqlProvider: db.sqlProvider || "Mysql",
     host: db.host || "",
@@ -140,7 +148,10 @@ const startEdit = (db: DbManagement) => {
     database: db.database || "",
     TrustServerCertificate: extraSettings.TrustServerCertificate ?? false,
     Encrypt: extraSettings.Encrypt ?? false,
-  })
+  };
+  savedConnection.value = saved;
+  savedExtraSettings.value = db.extraSettings ?? undefined;
+  setValues(saved);
   window.scrollTo({ top: 0, behavior: "smooth" });
 };
 
@@ -157,7 +168,11 @@ const save = async () => {
       username: v.username,
       password: v.password,
       database: v.database,
-      extraSettings: JSON.stringify({ TrustServerCertificate: v.TrustServerCertificate, Encrypt: v.Encrypt }),
+      extraSettings: savedConnection.value &&
+        v.TrustServerCertificate === savedConnection.value.TrustServerCertificate &&
+        v.Encrypt === savedConnection.value.Encrypt
+        ? savedExtraSettings.value
+        : JSON.stringify({ TrustServerCertificate: v.TrustServerCertificate, Encrypt: v.Encrypt }),
     };
 
     if (editingId.value) {
@@ -169,7 +184,7 @@ const save = async () => {
     resetForm();
     await load();
   } catch (error: any) {
-    toast.error(error?.response?.data || "Failed to save DB connection.");
+    toast.error(error?.response?.data?.error || error?.response?.data || "Failed to save DB connection.");
   } finally {
     saving.value = false;
   }
@@ -190,11 +205,15 @@ const remove = async (id: number) => {
 };
 
 const test = async () => {
+  if (passwordRequired.value && !values.password.trim()) {
+    toast.error("Enter the replacement database password before testing edited connection settings.");
+    return;
+  }
   try {
     testing.value = true;
     connectionTestResult.value = null;
     const result = await testDbConnection(
-      buildDbConnectionTestRequest(values, editingId.value),
+      buildDbConnectionTestRequest(values, changedIdentity.value ? null : editingId.value),
     );
     connectionTestResult.value = {
       success: result.success,
@@ -316,7 +335,7 @@ onMounted(load);
                 :rules="passwordRequired ? 'required' : undefined"
                 label="Password"
                 rightAddon
-                :helpText="editingId ? 'Leave blank to keep the saved password. Enter a value only to replace it.' : undefined"
+                :helpText="editingId ? (changedIdentity ? 'Connection settings changed. Enter a replacement password.' : 'Leave blank to keep the saved password.') : undefined"
               >
                 <template #default="{ field }">
                   <PasswordInput v-bind="field" id="password" placeholder="Database password" />

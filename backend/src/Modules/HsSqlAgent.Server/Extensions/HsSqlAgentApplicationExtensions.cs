@@ -530,6 +530,14 @@ public static class HsSqlAgentApplicationExtensions
                 dbEntity = new DbManagement { BootstrapId = bootstrapId, CreatedAt = now, CreatedBy = "Bootstrap" };
                 adminDb.DbManagement.Add(dbEntity);
             }
+            var identityChanged = Admin.Service.Models.DbManagementPasswordPolicy.ConnectionIdentityChanged(dbEntity,
+                dbConfig.Provider.Trim(), Normalize(dbConfig.Host), Normalize(dbConfig.Port),
+                Normalize(dbConfig.Username), Normalize(dbConfig.Database), Normalize(dbConfig.ExtraSettings));
+            if (identityChanged && !string.IsNullOrEmpty(dbEntity.PasswordHash) &&
+                string.IsNullOrWhiteSpace(dbConfig.Password) &&
+                Admin.Service.Models.DbManagementPasswordPolicy.RequiresPassword(dbConfig.Provider.Trim()))
+                throw new InvalidOperationException("Bootstrap connection identity changed. Supply its replacement password through secure configuration.");
+
             dbEntity.Name = dbName;
             dbEntity.SqlProvider = dbConfig.Provider.Trim();
             dbEntity.Host = Normalize(dbConfig.Host);
@@ -540,6 +548,8 @@ public static class HsSqlAgentApplicationExtensions
             dbEntity.ExtraSettings = Normalize(dbConfig.ExtraSettings);
             if (!string.IsNullOrWhiteSpace(dbConfig.Password))
                 dbEntity.PasswordHash = cryptoService.EncryptText(dbConfig.Password, "db-password:" + dbEntity.SecretBindingId);
+            else if (identityChanged)
+                dbEntity.PasswordHash = null;
             dbEntity.UpdatedAt = now;
             dbEntity.UpdatedBy = "Bootstrap";
             adminDb.SaveChanges();

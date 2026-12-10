@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildDbConnectionTestRequest,
   requiresDbPassword,
+  connectionIdentityChanged,
   type DbConnectionFormValues,
 } from "./db-management";
 
@@ -55,5 +56,18 @@ describe("buildDbConnectionTestRequest", () => {
       host: "new-host",
       password: "",
     });
+  });
+});
+
+describe("connectionIdentityChanged", () => {
+  it("requires a replacement credential when the saved destination or TLS policy changes", () => {
+    const original = { ...values, host: "old-host" };
+    expect(connectionIdentityChanged(values, original)).toBe(true);
+    expect(connectionIdentityChanged({ ...original, Encrypt: false }, original)).toBe(true);
+    expect(connectionIdentityChanged({ ...original, password: "replacement" }, original)).toBe(false);
+  });
+
+  it("does not change connection identity when only the password is edited", () => {
+    expect(connectionIdentityChanged(values, { ...values, password: "not-part-of-identity" })).toBe(false);
   });
 });

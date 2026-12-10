@@ -341,6 +341,43 @@ public class DbManagementServiceTests
             Times.Once);
     }
 
+    [Theory]
+    [InlineData("destination")]
+    [InlineData("username")]
+    [InlineData("database")]
+    [InlineData("provider")]
+    [InlineData("transport")]
+    public async Task UpdateDbAsync_RejectsCredentialReuseAcrossConnectionIdentity(string changed)
+    {
+        var existing = new DbManagement
+        {
+            Id = 17, Name = "Original", SqlProvider = "Postgres",
+            Host = "original.example.test", Port = "5432", Username = "original-user",
+            Database = "original-db", PasswordHash = "existing-envelope",
+            ExtraSettings = """{"Encrypt":true,"TrustServerCertificate":false}"""
+        };
+        _contextMock.Setup(c => c.DbManagement).ReturnsDbSet(new List<DbManagement> { existing });
+        var request = new DbManagementRequest
+        {
+            Name = "Edited", SqlProvider = existing.SqlProvider!,
+            Host = existing.Host!, Port = existing.Port!, Username = existing.Username!,
+            Database = existing.Database!, ExtraSettings = existing.ExtraSettings, Password = ""
+        };
+        switch (changed)
+        {
+            case "destination": request.Host = "replacement.example.test"; request.Port = "5433"; break;
+            case "username": request.Username = "replacement-user"; break;
+            case "database": request.Database = "replacement-db"; break;
+            case "provider": request.SqlProvider = "Mysql"; break;
+            case "transport": request.ExtraSettings = """{"Encrypt":false,"TrustServerCertificate":true}"""; break;
+        }
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _service.UpdateDbAsync(existing.Id, request, TestContext.Current.CancellationToken));
+        Assert.Equal("Original", existing.Name);
+        Assert.Equal("existing-envelope", existing.PasswordHash);
+        _contextMock.Verify(c => c.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task UpdateDbAsync_ShouldSilentlyFailAndNotSaveChanges_WhenDbDoesNotExist()
     {
