@@ -146,7 +146,7 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
                 var touched = await context.ManagementApiKeys
                     .Where(x => x.Id == item.Id && x.RevokedAt == null && x.ExpiresAt > now)
                     .ExecuteUpdateAsync(x => x.SetProperty(y => y.LastUsedAt,
-                        y.LastUsedAt == null || y.LastUsedAt < now ? now : y.LastUsedAt), cancellationToken);
+                        y => y.LastUsedAt == null || y.LastUsedAt < now ? now : y.LastUsedAt), cancellationToken);
                 if (touched != 1) return null;
             }
 
