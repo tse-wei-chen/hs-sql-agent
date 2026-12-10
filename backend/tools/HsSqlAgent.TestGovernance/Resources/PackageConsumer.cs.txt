@@ -697,6 +697,29 @@ try
             row.GetProperty("name").GetString() == browserDatabase.name) != 1)
             throw new InvalidOperationException("Cookie database mutation was not persisted exactly once.");
 
+        // A secret-bearing connection need not be reachable to verify its update contract.
+        var protectedDatabase = new { name = "Credential destination boundary", sqlProvider = "Postgres",
+            database = "original_db", host = "original.example.test", port = "5432", username = "original_user",
+            password = "fixture-only-credential", extraSettings = "{\"Encrypt\":true,\"TrustServerCertificate\":false}" };
+        using var protectedCreate = await browserClient.PostAsJsonAsync(adminPath, protectedDatabase);
+        protectedCreate.EnsureSuccessStatusCode();
+        using var protectedCreated = JsonDocument.Parse(await protectedCreate.Content.ReadAsStringAsync());
+        var protectedId = protectedCreated.RootElement.GetProperty("id").GetInt32();
+        var protectedPath = adminPath + "/" + protectedId;
+        var redirected = new { protectedDatabase.name, protectedDatabase.sqlProvider, protectedDatabase.database,
+            host = "replacement.example.test", protectedDatabase.port, protectedDatabase.username,
+            password = "", protectedDatabase.extraSettings };
+        using var rejectedRedirect = await browserClient.PutAsJsonAsync(protectedPath, redirected);
+        if (rejectedRedirect.StatusCode != HttpStatusCode.BadRequest)
+            throw new InvalidOperationException("Saved database credential could be redirected without replacement.");
+        using var protectedReadBack = await browserClient.GetAsync(protectedPath);
+        protectedReadBack.EnsureSuccessStatusCode();
+        using var protectedRow = JsonDocument.Parse(await protectedReadBack.Content.ReadAsStringAsync());
+        if (protectedRow.RootElement.GetProperty("host").GetString() != protectedDatabase.host ||
+            protectedRow.RootElement.TryGetProperty("passwordHash", out _) ||
+            protectedRow.RootElement.TryGetProperty("password", out _))
+            throw new InvalidOperationException("Rejected connection update changed target or returned a credential.");
+
         browserClient.DefaultRequestHeaders.Remove("Origin");
         using var rejectedLogout = await browserClient.PostAsync(browserPath + "/sign-out", null);
         if (rejectedLogout.StatusCode != HttpStatusCode.Forbidden)
