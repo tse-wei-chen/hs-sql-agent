@@ -196,7 +196,20 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                         .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.LastUsedAt,
                             session => session.LastUsedAt < now ? now : session.LastUsedAt),
                             context.HttpContext.RequestAborted);
-                    if (updated != 1) context.RejectPrincipal();
+                    if (updated == 1) return;
+
+                    context.RejectPrincipal();
+                    // Observed expiry is terminal, even if an administrator later
+                    // relaxes the idle policy. Recheck expiry in the write so a
+                    // concurrent successful touch cannot be revoked by a stale read.
+                    await db.AuthSessions.Where(session =>
+                        session.Id == sessionId && session.MemberId == memberId &&
+                        session.RevokedAt == null &&
+                        (session.ExpiresAt <= now || session.LastUsedAt <= idleCutoff))
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(session => session.RevokedAt, now)
+                            .SetProperty(session => session.RevocationReason, "Browser session expired."),
+                            context.HttpContext.RequestAborted);
                 };
             })
             .AddCookie(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge, cookie =>
