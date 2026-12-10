@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Management credential lifecycle concurrency
+
+- Make Management API key revocation state an EF optimistic concurrency token. Concurrent rotations cannot create two valid successors; a stale rotation/revocation returns conflict instead of overwriting a committed security decision. Preserve the existing atomic SaveChanges transaction, hash format, permission/expiry contract and schema columns. Malformed stored permission JSON fails closed; activity touches reject a concurrently revoked or expired row when the touch is due and do not move activity backwards. Requests already admitted before revocation are not cancelled.
+
 ### Management API operation boundary
 
 - Require explicit operation opt-in in addition to existing canonical machine permissions. Deny Management API key headers on human-only controller actions, including interactive connection/SQL tests, runtime doctor, delivery diagnostics, retention and identity workflows. Retain existing authorized resource CRUD, GitOps, audit and metric endpoints, and preserve host-owned controller routing. Export a separate Management OpenAPI artifact with only machine operations and X-API-Key; the full Admin specification remains build-only. Direct denied requests are tested independently of documentation. Resource scoping and transport hardening remain separate work.

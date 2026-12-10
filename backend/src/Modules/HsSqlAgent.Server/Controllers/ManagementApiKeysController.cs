@@ -65,12 +65,17 @@ public sealed class ManagementApiKeysController(
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [HasPermission("/runtime/security", "edit")]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Revoke(int id, CancellationToken cancellationToken)
     {
-        if (!await keys.RevokeAsync(id, Actor(), cancellationToken)) return NotFound();
-        await audit.WriteLogAsync("management-api-key.revoked", id.ToString(), "success",
-            cancellationToken: cancellationToken);
-        return NoContent();
+        try
+        {
+            if (!await keys.RevokeAsync(id, Actor(), cancellationToken)) return NotFound();
+            await audit.WriteLogAsync("management-api-key.revoked", id.ToString(), "success",
+                cancellationToken: cancellationToken);
+            return NoContent();
+        }
+        catch (InvalidOperationException ex) { return Conflict(new { error = ex.Message }); }
     }
 
     private string? Actor() => User.FindFirstValue(JwtRegisteredClaimNames.Sub)
