@@ -8,8 +8,19 @@ public class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logger) : IE
 {
     public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
     {
-        logger.LogError(exception, "Unhandled exception: {Message}", exception.Message);
+        var (statusCode, response) = CreateSafeResponse(httpContext, exception, logger);
+        httpContext.Response.StatusCode = statusCode;
+        httpContext.Response.ContentType = "application/json";
+        httpContext.Response.Headers.CacheControl = "no-store";
+        await httpContext.Response.WriteAsJsonAsync(response, cancellationToken);
+        return true;
+    }
 
+    // Shared by standalone exception middleware and HsSqlAgent-owned MVC actions.
+    // Do not hand raw provider exceptions or messages to either response or ILogger.
+    internal static (int StatusCode, object Response) CreateSafeResponse(
+        HttpContext httpContext, Exception exception, ILogger logger)
+    {
         var statusCode = exception switch
         {
             DmlCommitOutcomeUnknownException or DmlRollbackOutcomeUnknownException =>
@@ -21,12 +32,9 @@ public class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logger) : IE
             _ => StatusCodes.Status500InternalServerError
         };
 
-        httpContext.Response.StatusCode = statusCode;
-        httpContext.Response.ContentType = "application/json";
-
         // Provider and application exceptions may contain credentials, raw SQL,
-        // parameters and connection paths. Keep those details in server logs only.
-        // Preserve the HTTP status and legacy JSON field shape, not exception.Message.
+        // parameters and connection paths. Keep the HTTP status and legacy JSON
+        // fields, but classify them without raw messages, types or stack traces.
         var safeMessage = exception switch
         {
             DmlCommitOutcomeUnknownException =>
@@ -45,27 +53,38 @@ public class GlobalExceptionHandler(ILogger<GlobalExceptionHandler> logger) : IE
             DmlRollbackOutcomeUnknownException => "dml.rollback_outcome_unknown",
             _ => null
         };
+        var category = unknownCode is not null ? "outcome_unknown" : statusCode switch
+        {
+            StatusCodes.Status401Unauthorized => "access_denied",
+            StatusCodes.Status400BadRequest => "invalid_request",
+            StatusCodes.Status404NotFound => "not_found",
+            StatusCodes.Status409Conflict => "conflict",
+            _ => "internal_error"
+        };
+        var traceId = Activity.Current?.Id ?? httpContext.TraceIdentifier;
+        logger.LogError("Unhandled HsSqlAgent error: {Category}, HTTP {StatusCode}, trace {TraceId}",
+            category, statusCode, traceId);
+
         object response = unknownCode is not null
             ? new
             {
                 error = safeMessage,
-                type = exception.GetType().Name,
+                type = category,
                 code = unknownCode,
                 status = "outcome_unknown",
                 committed = (bool?)null,
                 retryable = false,
-                traceId = Activity.Current?.Id ?? httpContext.TraceIdentifier,
+                traceId,
                 detail = (string?)null
             }
             : new
             {
                 error = safeMessage,
-                type = exception.GetType().Name,
-                traceId = Activity.Current?.Id ?? httpContext.TraceIdentifier,
+                type = category,
+                traceId,
                 detail = (string?)null
             };
 
-        await httpContext.Response.WriteAsJsonAsync(response, cancellationToken);
-        return true;
+        return (statusCode, response);
     }
 }

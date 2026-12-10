@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Admin response and unhandled error boundary
+
+- All HsSqlAgent-owned MVC controller responses are marked no-store before authorization and at response start, covering credential issuance, MFA, legacy Bearer, Management responses, validation failures and denials without changing host-owned routes or static assets. The standalone global exception handler and embedded MVC exception filter now share safe error classification, preserve status, trace ID and the nonretryable DML unknown-outcome contract, and do not expose or log raw exception messages, provider exception types or stack traces. The existing JSON type field now contains a stable error category. Explicit action catches, upstream host/framework logging, audit payloads and MCP protocol errors remain separately reviewed.
+
 ### Database-scoped Custom Tool GitOps
 
 - Permit bounded Management keys to plan and apply Custom Tool draft reconciliation with existing custom-tools.view/edit grants, without global access. Check both manifest and persisted draft database, including any current published revision, before revealing a definition or changing a draft. Preserve conditional apply, stale-plan detection and explicit human publication in the existing live GitOps smoke. Generic CRUD, publication, rollback, historical revision export and MCP key delegation remain global-only. No new endpoint, schema or key format.

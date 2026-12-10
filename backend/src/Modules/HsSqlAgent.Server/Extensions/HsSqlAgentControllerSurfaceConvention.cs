@@ -91,8 +91,28 @@ internal sealed class HsSqlAgentControllerSurfaceConvention(HsSqlAgentRegistrati
                 });
             }
 
+            controller.Filters.Add(new AdminNoStoreFilter());
             controller.Filters.Add(new ServiceFilterAttribute(typeof(HsSqlAgentValidationFilter)));
             controller.Filters.Add(new ServiceFilterAttribute(typeof(HsSqlAgentExceptionFilter)));
+        }
+    }
+
+    // Run before identity and permission filters so authorization failures,
+    // validation failures and successful credential responses are noncacheable.
+    // The convention only attaches this to HsSqlAgent-owned controllers.
+    private sealed class AdminNoStoreFilter : IAuthorizationFilter, IOrderedFilter
+    {
+        public int Order => int.MinValue;
+
+        public void OnAuthorization(AuthorizationFilterContext context)
+        {
+            var response = context.HttpContext.Response;
+            response.Headers.CacheControl = "no-store";
+            response.OnStarting(() =>
+            {
+                response.Headers.CacheControl = "no-store";
+                return Task.CompletedTask;
+            });
         }
     }
 
