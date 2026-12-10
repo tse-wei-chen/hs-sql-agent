@@ -464,7 +464,7 @@ try
     if (!favicon.IsSuccessStatusCode) throw new InvalidOperationException("Mounted favicon is unavailable.");
     using var hostProbe = await client.GetAsync("/api/host-ui-probe");
     if (await hostProbe.Content.ReadAsStringAsync() != "host-ui-api" ||
-        hostProbe.Headers.Contains("Content-Security-Policy"))
+        hostProbe.Headers.Contains("Content-Security-Policy") || hostProbe.Headers.CacheControl?.NoStore == true)
         throw new InvalidOperationException("Mounted UI intercepted host API or changed its document policy.");
     foreach (var missing in new[] { "/login", "/api/auth/first-run", "/apps/sql-agent/login", "/apps/sql-agent/api/auth/first-run", "/apps/sql-agent/_nuxt/missing.js", prefix + "/api/no-such-endpoint", prefix + "/_nuxt/missing.js", prefix + "/index.html" })
     {
@@ -496,8 +496,8 @@ try
     if (aliasMcp.StatusCode != HttpStatusCode.NotFound)
         throw new InvalidOperationException("MCP accepted a request missing its declared external PathBase.");
     using var before = await client.GetAsync(prefix + "/api/runtime/client-config");
-    if (before.StatusCode != HttpStatusCode.Unauthorized)
-        throw new InvalidOperationException("Mounted built-in identity failed to protect the Admin API.");
+    if (before.StatusCode != HttpStatusCode.Unauthorized || before.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Mounted Admin API denial failed authorization or no-store policy.");
     var browserPassword = "Smoke!" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
     // First-run browser registration must not expose tokens. Keep the existing
     // non-browser sign-in contract as a separate request without cookies.
@@ -523,6 +523,8 @@ try
     using var apiSignIn = await client.PostAsJsonAsync(prefix + "/api/auth/sign-in",
         new { email = "mounted-ui@example.test", password = browserPassword });
     apiSignIn.EnsureSuccessStatusCode();
+    if (apiSignIn.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Legacy Bearer sign-in exposed a cacheable credential response.");
     using var auth = JsonDocument.Parse(await apiSignIn.Content.ReadAsStringAsync());
     var token = auth.RootElement.GetProperty("accessToken").GetString()!;
     var legacyRefresh = auth.RootElement.GetProperty("refreshToken").GetString();
@@ -553,6 +555,8 @@ try
         currentAuth.RootElement.GetProperty("refreshToken").GetString());
     using var currentRenewal = await client.PostAsync(prefix + "/api/auth/refresh-token", null);
     currentRenewal.EnsureSuccessStatusCode();
+    if (currentRenewal.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Bearer refresh exposed a cacheable credential response.");
     using var currentTokens = JsonDocument.Parse(await currentRenewal.Content.ReadAsStringAsync());
     token = currentTokens.RootElement.GetProperty("accessToken").GetString()!;
     client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
@@ -576,12 +580,14 @@ try
     client.DefaultRequestHeaders.Add("X-API-Key", machineKey);
     using var allowedMachineRead = await client.GetAsync(prefix + "/api/DbManagement");
     allowedMachineRead.EnsureSuccessStatusCode();
+    if (allowedMachineRead.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Management response is cacheable.");
     foreach (var excluded in new[] { "/api/runtime/audit/retention", "/api/runtime/operability/doctor",
         "/api/runtime/operability/deliveries", "/api/auth/first-run" })
     {
         using var deniedMachine = await client.GetAsync(prefix + excluded);
-        if (deniedMachine.StatusCode != HttpStatusCode.Forbidden)
-            throw new InvalidOperationException("Management key accessed a human-only operation.");
+        if (deniedMachine.StatusCode != HttpStatusCode.Forbidden || deniedMachine.Headers.CacheControl?.NoStore != true)
+            throw new InvalidOperationException("Management denial failed isolation or no-store policy.");
     }
     foreach (var excluded in new[] { "/api/runtime/mcp-keys/test-db-connection", "/api/CustomSqlTool/test-execute" })
     {
@@ -591,6 +597,8 @@ try
     }
     client.DefaultRequestHeaders.Remove("X-API-Key");
     Console.WriteLine("Management operation boundary: permitted machine read, refused human-only and interactive operations, retained human access.");
+
+    Console.WriteLine("Admin response cache boundary: Bearer login and refresh, Management success and denials are no-store; host API unchanged.");
 
     // Browser session foundation: real HTTPS, same existing mounted host and store.
     var browserPath = prefix + "/api/auth/browser";

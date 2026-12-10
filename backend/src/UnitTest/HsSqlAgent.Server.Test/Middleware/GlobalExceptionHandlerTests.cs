@@ -1,5 +1,10 @@
 using System.Text.Json;
 using HsSqlAgent.Server.Middleware;
+using HsSqlAgent.Server.Filters;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -84,6 +89,55 @@ public sealed class GlobalExceptionHandlerTests
             StringComparison.OrdinalIgnoreCase);
         Assert.False(result.TryGetProperty("detail", out var detail) &&
                      detail.ValueKind == JsonValueKind.String);
+    }
+
+    [Theory]
+    [InlineData(400)]
+    [InlineData(409)]
+    [InlineData(500)]
+    public async Task AdminException_UsesSafeContractAndDoesNotLogRawException(int status)
+    {
+        const string secret = "fixture-only-secret-in-provider-exception";
+        Exception error = status switch
+        {
+            400 => new ArgumentException(secret),
+            409 => new InvalidOperationException(secret),
+            _ => new IOException(secret)
+        };
+        var http = new DefaultHttpContext();
+        var logger = new Mock<ILogger<HsSqlAgentExceptionFilter>>();
+        var context = new ExceptionContext(new ActionContext(http, new RouteData(), new ActionDescriptor()), [])
+        {
+            Exception = error
+        };
+        await new HsSqlAgentExceptionFilter(logger.Object).OnExceptionAsync(context);
+        Assert.True(context.ExceptionHandled);
+        var result = Assert.IsType<ObjectResult>(context.Result);
+        Assert.Equal(status, result.StatusCode);
+        var json = JsonSerializer.Serialize(result.Value);
+        Assert.DoesNotContain(secret, json, StringComparison.Ordinal);
+        Assert.DoesNotContain(error.GetType().Name, json, StringComparison.Ordinal);
+        Assert.Contains("traceId", json, StringComparison.Ordinal);
+        Assert.NotEmpty(logger.Invocations);
+        Assert.DoesNotContain(logger.Invocations.SelectMany(call => call.Arguments),
+            argument => argument is Exception || (argument?.ToString()?.Contains(secret, StringComparison.Ordinal) ?? false));
+    }
+
+    [Fact]
+    public async Task AdminCommitOutcomeUnknown_PreservesNonRetryableContract()
+    {
+        var http = new DefaultHttpContext();
+        var context = new ExceptionContext(new ActionContext(http, new RouteData(), new ActionDescriptor()), [])
+        {
+            Exception = new DmlCommitOutcomeUnknownException(new IOException("fixture-only-provider-detail"))
+        };
+        await new HsSqlAgentExceptionFilter(Mock.Of<ILogger<HsSqlAgentExceptionFilter>>()).OnExceptionAsync(context);
+        var result = Assert.IsType<ObjectResult>(context.Result);
+        Assert.Equal(500, result.StatusCode);
+        using var document = JsonDocument.Parse(JsonSerializer.Serialize(result.Value));
+        Assert.Equal("dml.commit_outcome_unknown", document.RootElement.GetProperty("code").GetString());
+        Assert.False(document.RootElement.GetProperty("retryable").GetBoolean());
+        Assert.DoesNotContain("fixture-only-provider-detail", document.RootElement.GetRawText(), StringComparison.Ordinal);
     }
 
     [Fact]
