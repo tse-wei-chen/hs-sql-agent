@@ -175,7 +175,7 @@ public class CustomSqlToolController(
         // Authorize the persisted resource before returning binding mismatch,
         // draft content, or even the published revision identifier.
         if (scoped != null &&
-            (current?.DbManagementId is not int currentDbId ||
+            (current is null || current.DbManagementId is not int currentDbId ||
              !scoped.DatabaseIds.Contains(currentDbId) ||
              (current.PublishedRevisionId.HasValue &&
               (current.PublishedRevision is not { } revision ||
