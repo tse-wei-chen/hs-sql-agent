@@ -3,6 +3,7 @@ using Admin.Service.Interfaces;
 using Admin.Service.Models;
 using Common.Interfaces;
 using HsSqlAgent.Server.Authorization;
+using HsSqlAgent.Server.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -35,7 +36,7 @@ public class DbManagementController(
         return Ok(result);
     }
 
-    [ManagementApiOperation]
+    [ManagementApiOperation(DatabaseRouteParameter = "id")]
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(DbManagementVM), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -46,12 +47,18 @@ public class DbManagementController(
         return result == null ? NotFound() : Ok(result);
     }
 
-    [ManagementApiOperation]
+    [ManagementApiOperation(DatabaseCollection = true)]
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<DbManagementVM>), StatusCodes.Status200OK)]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetAllDbs(CancellationToken cancellationToken)
-        => Ok(await dbManagementService.GetAllDbsAsync(cancellationToken));
+    {
+        var databases = await dbManagementService.GetAllDbsAsync(cancellationToken);
+        if (HttpContext?.Items.TryGetValue(typeof(ValidManagementApiKey), out var authority) == true &&
+            authority is ValidManagementApiKey scoped)
+            return Ok(databases.Where(db => scoped.DatabaseIds.Contains(db.Id)).ToArray());
+        return Ok(databases);
+    }
 
     [ManagementApiOperation]
     [HttpPut("{id}")]
@@ -85,7 +92,7 @@ public class DbManagementController(
         return NoContent();
     }
 
-    [ManagementApiOperation]
+    [ManagementApiOperation(DatabaseRouteParameter = "id")]
     [HttpGet("{id}/schemas")]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetSchemas(
@@ -104,7 +111,7 @@ public class DbManagementController(
         return Ok(await provider.Metadata.GetSchemasAsync(connectionString, cancellationToken));
     }
 
-    [ManagementApiOperation]
+    [ManagementApiOperation(DatabaseRouteParameter = "id")]
     [HttpGet("{id}/tables")]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetTables(
@@ -126,7 +133,7 @@ public class DbManagementController(
             cancellationToken));
     }
 
-    [ManagementApiOperation]
+    [ManagementApiOperation(DatabaseRouteParameter = "id")]
     [HttpGet("{id}/columns")]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetColumns(
