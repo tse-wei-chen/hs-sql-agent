@@ -369,6 +369,9 @@ uiBuilder.Configuration["EnterpriseIdentity:OidcEnabled"] = "true";
 uiBuilder.Configuration["EnterpriseIdentity:Authority"] = "https://identity.example.test";
 uiBuilder.Configuration["EnterpriseIdentity:ClientId"] = "mounted-client";
 uiBuilder.AddHsSqlAgentEmbeddedHost("/apps/sql-agent", externalPathBase: "/gateway");
+var sessionWrites = new SmokeSessionWriteCounter();
+uiBuilder.Logging.AddProvider(sessionWrites);
+uiBuilder.Logging.AddFilter<SmokeSessionWriteCounter>("Microsoft.EntityFrameworkCore.Database.Command", LogLevel.Information);
 // Deterministic provider metadata and a test-only token endpoint transport.
 // The real OIDC handler still validates issuer, audience, signature, state,
 // nonce, expiration and the normal authorization-code protocol.
@@ -634,6 +637,21 @@ try
         var adminPath = prefix + "/api/DbManagement";
         using var cookieRead = await browserClient.GetAsync(adminPath);
         cookieRead.EnsureSuccessStatusCode();
+        // Measure the warm, real HTTPS protected-request path. Exact idle
+        // accounting needs one durable touch, never two, per accepted request.
+        const int burstSize = 8;
+        var writesBefore = sessionWrites.Count;
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        for (var requestIndex = 0; requestIndex < burstSize; requestIndex++)
+        {
+            using var protectedRead = await browserClient.GetAsync(adminPath);
+            protectedRead.EnsureSuccessStatusCode();
+        }
+        elapsed.Stop();
+        var writes = sessionWrites.Count - writesBefore;
+        if (writes != burstSize)
+            throw new InvalidOperationException($"Browser session touch budget: expected {burstSize}, observed {writes}.");
+        Console.WriteLine($"Browser session operating budget: {burstSize} warm HTTPS reads, {writes} durable activity updates, {elapsed.Elapsed.TotalMilliseconds:F1} ms total (SQLite fixture, no latency SLO).");
         using var cookieAccount = await browserClient.GetAsync(prefix + "/api/auth/account");
         cookieAccount.EnsureSuccessStatusCode();
         using var cookieRefresh = await browserClient.PostAsync(prefix + "/api/auth/refresh-token", null);
@@ -1258,6 +1276,26 @@ sealed class SmokeOidcProvider : HttpMessageHandler
         if (disposing) _rsa.Dispose();
         base.Dispose(disposing);
     }
+}
+
+// Test-only command counter; do not retain SQL text or parameter values.
+sealed class SmokeSessionWriteCounter : ILoggerProvider, ILogger
+{
+    private int _count;
+    public int Count => System.Threading.Volatile.Read(ref _count);
+    public ILogger CreateLogger(string categoryName) => this;
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Information;
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+        Func<TState, Exception?, string> formatter)
+    {
+        if (!IsEnabled(logLevel) || eventId.Id != 20101) return;
+        var command = formatter(state, exception);
+        if (command.Contains("UPDATE \"AuthSessions\"", StringComparison.Ordinal) &&
+            command.Contains("SET \"LastUsedAt\"", StringComparison.Ordinal))
+            System.Threading.Interlocked.Increment(ref _count);
+    }
+    public void Dispose() { }
 }
 
 sealed class SmokeHostAuthenticationHandler(
