@@ -121,7 +121,7 @@ public class CustomSqlToolController(
         return CreatedAtAction(nameof(GetTool), new { id = created.Id }, created);
     }
 
-    [ManagementApiOperation]
+    [ManagementApiOperation(ScopedGitOps = true)]
     [HttpPost("{id:int}/gitops/plan")]
     [RequestSizeLimit(2 * 1024 * 1024)]
     [ProducesResponseType(typeof(CustomToolGitOpsPlan), StatusCodes.Status200OK)]
@@ -137,7 +137,7 @@ public class CustomSqlToolController(
         CancellationToken cancellationToken)
         => ReconcileDraftAsync(id, request, context, policy, databases, false, cancellationToken);
 
-    [ManagementApiOperation]
+    [ManagementApiOperation(ScopedGitOps = true)]
     [HttpPost("{id:int}/gitops/apply")]
     [RequestSizeLimit(2 * 1024 * 1024)]
     [ProducesResponseType(typeof(CustomToolGitOpsPlan), StatusCodes.Status200OK)]
@@ -163,8 +163,25 @@ public class CustomSqlToolController(
             (apply && (request.PlanToken == null || request.PlanToken.Length != 64)))
             return BadRequest(new { error = "An explicit destination, definition and (for apply) reviewed plan token are required." });
 
-        var current = await context.CustomSqlTools.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        var scoped = HttpContext.Items.TryGetValue(typeof(ValidManagementApiKey), out var authority)
+            ? authority as ValidManagementApiKey : null;
+        if (scoped != null && !scoped.DatabaseIds.Contains(request.DbManagementId))
+            return StatusCode(StatusCodes.Status403Forbidden);
+
+        var query = context.CustomSqlTools.AsNoTracking();
+        if (scoped != null)
+            query = query.Include(x => x.PublishedRevision);
+        var current = await query.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        // Authorize the persisted resource before returning binding mismatch,
+        // draft content, or even the published revision identifier.
+        if (scoped != null &&
+            (current?.DbManagementId is not int currentDbId ||
+             !scoped.DatabaseIds.Contains(currentDbId) ||
+             (current.PublishedRevisionId.HasValue &&
+              (current.PublishedRevision is not { } revision ||
+               revision.CustomSqlToolId != current.Id ||
+               !scoped.DatabaseIds.Contains(revision.DbManagementId)))))
+            return StatusCode(StatusCodes.Status403Forbidden);
         if (current == null) return NotFound();
         if (current.DbManagementId != request.DbManagementId ||
             !string.Equals(current.Name, request.Definition.Name, StringComparison.Ordinal))

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Database-scoped Custom Tool GitOps
+
+- Permit bounded Management keys to plan and apply Custom Tool draft reconciliation with existing custom-tools.view/edit grants, without global access. Check both manifest and persisted draft database, including any current published revision, before revealing a definition or changing a draft. Preserve conditional apply, stale-plan detection and explicit human publication in the existing live GitOps smoke. Generic CRUD, publication, rollback, historical revision export and MCP key delegation remain global-only. No new endpoint, schema or key format.
+
 ### Explicit Management resource scope
 
 - Management key issuance requires explicit global authority or a nonempty list of existing database IDs. Database-scoped keys initially support database and semantic read grants only; list results are filtered and explicit route metadata enforces database scope before detail/metadata/semantic actions. Global-only actions (including delegation, revision history, writes and aggregate audit) cannot be reached by bounded keys. Existing permission-array keys fail closed and must be reissued with reviewed authority; rotation preserves the versioned scope. All nodes must upgrade together. No new database column, hash or ciphertext format. Global keys remain privileged; fine-grained write and delegation policies are not yet provided.
