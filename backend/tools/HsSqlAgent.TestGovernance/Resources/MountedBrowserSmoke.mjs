@@ -132,6 +132,31 @@ try {
     await checkDatabasePage(reload);
     assert.deepEqual(await authKeys(), []);
 
+    // A quiet page must not silently keep the durable idle deadline alive.
+    // Use a separate page and a virtual five-minute timer advance; the server
+    // clock and cookie expiry remain real, and no fixture credential is logged.
+    if (origin.startsWith("https:")) {
+      stage = "idle dashboard does not poll authenticated APIs";
+      const idlePage = await context.newPage();
+      try {
+        await idlePage.clock.install();
+        await idlePage.goto(at("/home"));
+        await idlePage.waitForURL(at("/home"));
+        await visible(idlePage.getByRole("navigation", { name: "Administration" }));
+        await idlePage.waitForLoadState("networkidle");
+        const backgroundRequests = [];
+        idlePage.on("request", request => {
+          const url = new URL(request.url());
+          if (url.origin === origin && url.pathname.startsWith(prefix + "/api/"))
+            backgroundRequests.push(request.method() + " " + url.pathname);
+        });
+        await idlePage.clock.fastForward(5 * 60 * 1000);
+        await idlePage.waitForLoadState("networkidle");
+        assert.deepEqual(backgroundRequests, [], "idle dashboard issued background Admin API requests");
+        console.log("Idle dashboard: five virtual minutes without authenticated API polling.");
+      } finally { await idlePage.close(); }
+    }
+
     stage = "browser mutation CSRF boundary";
     const logoutPath = prefix + "/api/auth/browser/sign-out";
     const missingMarker = await page.evaluate(async path =>
