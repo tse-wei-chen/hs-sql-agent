@@ -27,12 +27,14 @@ public class CustomSqlToolController(
     IAuditService auditService,
     ISqlCompileEvidenceObserver? compileEvidenceObserver = null) : ControllerBase
 {
+    [ManagementApiOperation]
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<CustomSqlTool>), StatusCodes.Status200OK)]
     [HasPermission("/runtime/custom-tools", "view")]
     public async Task<IActionResult> GetAllTools()
         => Ok(await toolService.GetAllToolsAsync());
 
+    [ManagementApiOperation]
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -43,12 +45,14 @@ public class CustomSqlToolController(
         return tool == null ? NotFound() : Ok(tool);
     }
 
+    [ManagementApiOperation]
     [HttpGet("templates")]
     [ProducesResponseType(typeof(IReadOnlyList<CustomToolTemplateDefinition>), StatusCodes.Status200OK)]
     [HasPermission("/runtime/custom-tools", "view")]
     public IActionResult GetTemplates()
         => Ok(CustomToolTemplateDefinition.GetCatalog());
 
+    [ManagementApiOperation]
     [HttpGet("{id:int}/export")]
     [ProducesResponseType(typeof(PortableCustomToolDefinition), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -82,6 +86,7 @@ public class CustomSqlToolController(
         }
     }
 
+    [ManagementApiOperation]
     [HttpPost("import")]
     [RequestSizeLimit(2 * 1024 * 1024)]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status201Created)]
@@ -116,6 +121,7 @@ public class CustomSqlToolController(
         return CreatedAtAction(nameof(GetTool), new { id = created.Id }, created);
     }
 
+    [ManagementApiOperation]
     [HttpPost("{id:int}/gitops/plan")]
     [RequestSizeLimit(2 * 1024 * 1024)]
     [ProducesResponseType(typeof(CustomToolGitOpsPlan), StatusCodes.Status200OK)]
@@ -131,6 +137,7 @@ public class CustomSqlToolController(
         CancellationToken cancellationToken)
         => ReconcileDraftAsync(id, request, context, policy, databases, false, cancellationToken);
 
+    [ManagementApiOperation]
     [HttpPost("{id:int}/gitops/apply")]
     [RequestSizeLimit(2 * 1024 * 1024)]
     [ProducesResponseType(typeof(CustomToolGitOpsPlan), StatusCodes.Status200OK)]
@@ -223,6 +230,7 @@ public class CustomSqlToolController(
         return Ok(plan);
     }
 
+    [ManagementApiOperation]
     [HttpPost]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -239,6 +247,7 @@ public class CustomSqlToolController(
         return CreatedAtAction(nameof(GetTool), new { id = created.Id }, created);
     }
 
+    [ManagementApiOperation]
     [HttpPut("{id}")]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -258,6 +267,7 @@ public class CustomSqlToolController(
         return Ok(updated);
     }
 
+    [ManagementApiOperation]
     [HttpDelete("{id}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -270,6 +280,7 @@ public class CustomSqlToolController(
         return NoContent();
     }
 
+    [ManagementApiOperation]
     [HttpGet("{id}/revisions")]
     [ProducesResponseType(typeof(IReadOnlyList<CustomSqlToolRevision>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -279,6 +290,7 @@ public class CustomSqlToolController(
             ? NotFound()
             : Ok(await toolService.GetRevisionsAsync(id, cancellationToken));
 
+    [ManagementApiOperation]
     [HttpGet("{id}/impact")]
     [ProducesResponseType(typeof(CustomSqlToolImpact), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -289,6 +301,7 @@ public class CustomSqlToolController(
         return impact == null ? NotFound() : Ok(impact);
     }
 
+    [ManagementApiOperation]
     [HttpPost("{id}/publish")]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -328,6 +341,7 @@ public class CustomSqlToolController(
         }
     }
 
+    [ManagementApiOperation]
     [HttpPost("{id}/disable")]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -340,6 +354,7 @@ public class CustomSqlToolController(
         return Ok(disabled);
     }
 
+    [ManagementApiOperation]
     [HttpPost("{id}/rollback/{revisionId}")]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
