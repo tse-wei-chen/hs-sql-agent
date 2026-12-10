@@ -46,9 +46,9 @@ internal sealed class HsSqlAgentPermissionAuthorizationFilter(
             }
             if (!valid.GlobalAccess)
             {
-                var operation = context.ActionDescriptor.EndpointMetadata
-                    .OfType<ManagementApiOperationAttribute>().SingleOrDefault();
-                if (valid.DatabaseIds.Length == 0 || operation is null ||
+                var operation = httpContext.GetEndpoint()?.Metadata.GetMetadata<ManagementApiOperationAttribute>();
+                if (!HttpMethods.IsGet(httpContext.Request.Method) ||
+                    valid.DatabaseIds.Length == 0 || operation is null ||
                     (!operation.DatabaseCollection &&
                      (operation.DatabaseRouteParameter is not { } parameter ||
                       !httpContext.Request.RouteValues.TryGetValue(parameter, out var routeValue) ||
