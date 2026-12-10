@@ -691,8 +691,26 @@ try
             if (denied.StatusCode != HttpStatusCode.Unauthorized || replay.StatusCode != HttpStatusCode.Unauthorized)
                 throw new InvalidOperationException("Expired browser session still authorized a request.");
             var after = await row.AsNoTracking().SingleAsync();
-            if (!absolute && after.LastUsedAt != expired)
-                throw new InvalidOperationException("Expired idle session activity was revived.");
+            if (after.RevokedAt is null)
+                throw new InvalidOperationException("Observed browser session expiry must be terminal.");
+            if (!absolute)
+            {
+                if (after.LastUsedAt != expired)
+                    throw new InvalidOperationException("Expired idle session activity was revived.");
+
+                // Simulate a later, more permissive idle policy while retaining
+                // the original protected ticket and durable session row.
+                var authOptions = uiApp.Services.GetRequiredService<HsSqlAgent.Server.Models.HsSqlAgentBuiltInAuthOptions>();
+                var previousIdleMinutes = authOptions.BrowserSessionIdleMinutes;
+                try
+                {
+                    authOptions.BrowserSessionIdleMinutes = 60;
+                    using var relaxedPolicyReplay = await browserClient.GetAsync(browserPath + "/session");
+                    if (relaxedPolicyReplay.StatusCode != HttpStatusCode.Unauthorized)
+                        throw new InvalidOperationException("Relaxing idle policy revived an already-expired browser session.");
+                }
+                finally { authOptions.BrowserSessionIdleMinutes = previousIdleMinutes; }
+            }
             browserClient.DefaultRequestHeaders.Remove("Cookie");
         }
         await VerifyBrowserExpiryAsync(absolute: false);
