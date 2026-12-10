@@ -7,6 +7,7 @@ using HsSqlAgent.Server.Authorization;
 using HsSqlAgent.Server.Extensions;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace HsSqlAgent.Server.Middleware;
 
@@ -68,6 +69,12 @@ public class TokenRevocationMiddleware(RequestDelegate next)
             }
 
             var now = DateTime.UtcNow;
+            // The durable session's creation time survives token rotation.
+            // The browser cookie scheme has its own expiry/revocation policy.
+            var cutoff = context.User.Identity?.AuthenticationType == HsSqlAgentAuthenticationSchemes.BrowserSession
+                ? null
+                : (context.RequestServices?.GetService(typeof(IOptions<JwtSettings>)) as IOptions<JwtSettings>)
+                    ?.Value.BearerSessionNotBeforeUtc?.UtcDateTime;
             if (authRuntimeStateCache is not null)
             {
                 var authState = await authRuntimeStateCache.GetOrLoadAsync(
@@ -97,7 +104,8 @@ public class TokenRevocationMiddleware(RequestDelegate next)
                 }
                 if (!authState.ActiveSessions.Any(session =>
                         session.Id == sessionId &&
-                        session.ExpiresAt > now))
+                        session.ExpiresAt > now &&
+                        (!cutoff.HasValue || session.CreatedAt >= cutoff.Value)))
                 {
                     await WriteAuthFailureAsync(context, "session_expired", "This session expired or was revoked.");
                     return;
@@ -115,7 +123,8 @@ public class TokenRevocationMiddleware(RequestDelegate next)
                         SessionIsActive = member.AuthSessions.Any(session =>
                             session.Id == sessionId &&
                             session.RevokedAt == null &&
-                            session.ExpiresAt > now)
+                            session.ExpiresAt > now &&
+                            (!cutoff.HasValue || session.CreatedAt >= cutoff.Value))
                     })
                     .FirstOrDefaultAsync(context.RequestAborted);
 

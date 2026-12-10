@@ -157,7 +157,8 @@ public class AuthService(
         var session = await _context.AuthSessions
             .FirstOrDefaultAsync(x => x.Id == sessionId && x.MemberId == memberId, cancellationToken);
         var now = DateTime.UtcNow;
-        if (session is null || session.RevokedAt is not null || session.ExpiresAt <= now)
+        if (session is null || session.RevokedAt is not null || session.ExpiresAt <= now ||
+            (_jwtSettings.BearerSessionNotBeforeUtc is { } cutoff && session.CreatedAt < cutoff.UtcDateTime))
             throw new UnauthorizedAccessException("Session is no longer valid.");
 
         if (!CryptographicOperations.FixedTimeEquals(

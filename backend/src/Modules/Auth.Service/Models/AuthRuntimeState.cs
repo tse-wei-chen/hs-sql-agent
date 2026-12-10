@@ -3,6 +3,7 @@ namespace Auth.Service.Models;
 public sealed class AuthRuntimeSessionState
 {
     public Guid Id { get; init; }
+    public DateTime CreatedAt { get; init; }
     public DateTime ExpiresAt { get; init; }
 }
 
