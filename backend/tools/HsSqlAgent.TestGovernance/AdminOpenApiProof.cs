@@ -120,6 +120,7 @@ public static class AdminOpenApiProof
 
         var expectedMachine = operations.Where(item => Requires(item.Value, "ManagementApiKey"))
             .Select(item => item.Key).ToHashSet();
+        Require(expectedMachine.Count == 44, $"Expected 44 explicitly approved machine operations, found {expectedMachine.Count}");
         var managementFile = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!,
             "HsSqlAgent.ApiSpec_management.json");
         using var management = JsonDocument.Parse(File.ReadAllText(managementFile));
