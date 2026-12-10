@@ -93,8 +93,9 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
         entity.RevokedAt = now;
         entity.RevokedBy = actor;
         context.ManagementApiKeys.Add(replacement.Entity);
-        // Both changes commit in one SaveChanges transaction. No overlapping key grace period.
-        await context.SaveChangesAsync(cancellationToken);
+        // Both changes commit in one SaveChanges transaction. A concurrency
+        // conflict rolls back the replacement insert as well as the stale update.
+        await CommitLifecycleAsync(cancellationToken);
         return new(ToView(replacement.Entity), replacement.RawKey);
     }
 
@@ -105,8 +106,17 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
         if (entity.RevokedAt is not null) return true;
         entity.RevokedAt = DateTime.UtcNow;
         entity.RevokedBy = actor;
-        await context.SaveChangesAsync(cancellationToken);
+        await CommitLifecycleAsync(cancellationToken);
         return true;
+    }
+
+    private async Task CommitLifecycleAsync(CancellationToken cancellationToken)
+    {
+        try { await context.SaveChangesAsync(cancellationToken); }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            throw new InvalidOperationException("Management key changed concurrently. Reload its current state.", ex);
+        }
     }
 
     public async Task<ValidManagementApiKey?> ValidateAsync(string token, CancellationToken cancellationToken)
@@ -125,13 +135,20 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
             try { expected = Convert.FromHexString(item.KeyHash); }
             catch (FormatException) { continue; }
             if (!CryptographicOperations.FixedTimeEquals(suppliedHash, expected)) continue;
-            var grants = JsonSerializer.Deserialize<string[]>(item.PermissionsJson);
-            if (grants is null || grants.Length == 0 || grants.Any(p => !ManagementApiKeyPermissions.IsGrantable(p)))
-                return null;
+            string[] grants;
+            try { grants = ManagementApiKeyPermissions.Validate(JsonSerializer.Deserialize<string[]>(item.PermissionsJson)); }
+            catch (Exception ex) when (ex is JsonException or ArgumentException) { return null; }
 
-            if (item.LastUsedAt is null || item.LastUsedAt < DateTime.UtcNow.AddMinutes(-1))
-                await context.ManagementApiKeys.Where(x => x.Id == item.Id && x.RevokedAt == null)
-                    .ExecuteUpdateAsync(x => x.SetProperty(y => y.LastUsedAt, DateTime.UtcNow), cancellationToken);
+            var now = DateTime.UtcNow;
+            if (item.ExpiresAt <= now) return null;
+            if (item.LastUsedAt is null || item.LastUsedAt < now.AddMinutes(-1))
+            {
+                var touched = await context.ManagementApiKeys
+                    .Where(x => x.Id == item.Id && x.RevokedAt == null && x.ExpiresAt > now)
+                    .ExecuteUpdateAsync(x => x.SetProperty(y => y.LastUsedAt,
+                        y => y.LastUsedAt == null || y.LastUsedAt < now ? now : y.LastUsedAt), cancellationToken);
+                if (touched != 1) return null;
+            }
 
             return new(item.Id, item.Name, grants);
         }

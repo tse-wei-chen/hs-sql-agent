@@ -54,6 +54,74 @@ public sealed class ManagementApiKeyPermissionTests
         Assert.Null(await service.ValidateAsync(rotated.PlaintextKey, ct));
     }
 
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Lifecycle_RejectsStaleConcurrentRotationOrRevocation(bool rotateWinner, bool rotateLoser)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var winner = new AdminContext(options);
+        await winner.Database.EnsureCreatedAsync(ct);
+        var service = new ManagementApiKeyService(winner);
+        var issued = await service.IssueAsync(new("concurrent", DateTime.UtcNow.AddHours(1),
+            ["/runtime/custom-tools.view"]), "issuer", ct);
+
+        // An independently loaded row represents the exact stale-read
+        // interleaving, without scheduling races or sleeps.
+        await using var loser = new AdminContext(options);
+        await loser.ManagementApiKeys.SingleAsync(x => x.Id == issued.Key.Id, ct);
+        var staleService = new ManagementApiKeyService(loser);
+        IssuedManagementApiKey? replacement = null;
+        if (rotateWinner)
+            replacement = await service.RotateAsync(issued.Key.Id, "winner", ct);
+        else
+            Assert.True(await service.RevokeAsync(issued.Key.Id, "winner", ct));
+
+        if (rotateLoser)
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                staleService.RotateAsync(issued.Key.Id, "loser", ct));
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                staleService.RevokeAsync(issued.Key.Id, "loser", ct));
+
+        await using var verify = new AdminContext(options);
+        var rows = await verify.ManagementApiKeys.AsNoTracking().ToListAsync(ct);
+        Assert.Equal(rotateWinner ? 2 : 1, rows.Count);
+        var original = Assert.Single(rows, row => row.Id == issued.Key.Id);
+        Assert.Equal("winner", original.RevokedBy);
+        Assert.NotNull(original.RevokedAt);
+        var verifier = new ManagementApiKeyService(verify);
+        Assert.Null(await verifier.ValidateAsync(issued.PlaintextKey, ct));
+        if (replacement is not null)
+        {
+            Assert.Equal(issued.Key.ExpiresAt, replacement.Key.ExpiresAt);
+            Assert.Equal(issued.Key.Permissions, replacement.Key.Permissions);
+            Assert.NotNull(await verifier.ValidateAsync(replacement.PlaintextKey, ct));
+        }
+    }
+
+    [Fact]
+    public async Task Validation_RejectsCorruptStoredPermissionJsonWithoutThrowing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        await using var context = new AdminContext(
+            new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options);
+        await context.Database.EnsureCreatedAsync(ct);
+        var service = new ManagementApiKeyService(context);
+        var issued = await service.IssueAsync(new("corrupt", DateTime.UtcNow.AddHours(1),
+            ["/runtime/custom-tools.view"]), null, ct);
+        var row = await context.ManagementApiKeys.SingleAsync(ct);
+        row.PermissionsJson = "{malformed";
+        await context.SaveChangesAsync(ct);
+        Assert.Null(await service.ValidateAsync(issued.PlaintextKey, ct));
+    }
+
     [Fact]
     public async Task Issue_RejectsMissingAndUnsafePermissionsAndExpiry()
     {
