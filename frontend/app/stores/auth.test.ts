@@ -59,6 +59,30 @@ describe("Browser Cookie session store", () => {
     expect(auth.isAuthenticated).toBe(false)
   })
 
+  it("rejects overlapping identity mutations and does not restore during a pending sign-in", async () => {
+    let resolve!: (value: typeof session) => void
+    vi.mocked(signIn).mockImplementation(() => new Promise(done => { resolve = done }))
+    const pending = auth.login("operator@example.com", "secret")
+    await expect(auth.logout()).rejects.toThrow("Authentication operation already in progress")
+    expect(signOut).not.toHaveBeenCalled()
+    expect(await auth.restore()).toBe(false)
+    expect(getBrowserSession).not.toHaveBeenCalled()
+    resolve(session)
+    expect(await pending).toBe("authenticated")
+    expect(auth.userName).toBe("Operator")
+  })
+
+  it("does not apply an identity mutation that finishes after explicit invalidation", async () => {
+    let resolve!: (value: typeof session) => void
+    vi.mocked(signIn).mockImplementation(() => new Promise(done => { resolve = done }))
+    const pending = auth.login("operator@example.com", "secret")
+    auth.clear()
+    resolve(session)
+    expect(await pending).toBe("invalid")
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.permissions).toEqual([])
+  })
+
   it("signs in with explicit Remember Me and does not expose JWT fields", async () => {
     vi.mocked(signIn).mockResolvedValue(session)
     expect(await auth.login(" operator@example.com ", "secret", true)).toBe("authenticated")
