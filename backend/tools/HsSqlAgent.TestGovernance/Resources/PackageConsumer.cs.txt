@@ -569,7 +569,7 @@ try
         var managementKeys = scope.ServiceProvider.GetRequiredService<HsSqlAgent.Server.Services.IManagementApiKeyService>();
         var issued = await managementKeys.IssueAsync(new("machine-operation-boundary",
             DateTime.UtcNow.AddHours(1), ["/runtime/db-management.view", "/runtime/audit.view",
-                "/runtime/custom-tools.edit", "/runtime/mcp-keys.create", "/runtime/operability.view"]),
+                "/runtime/custom-tools.edit", "/runtime/mcp-keys.create", "/runtime/operability.view"]) { GlobalAccess = true },
             "fixture", CancellationToken.None);
         machineKey = issued.PlaintextKey;
     }
@@ -781,6 +781,42 @@ try
                 throw new InvalidOperationException("Replacement credential did not remain bound to the changed connection.");
         }
         Console.WriteLine("Database credential destination boundary: rejected reuse, accepted replacement, rejected stale rotation.");
+
+        var otherId = databaseRows.RootElement.EnumerateArray()
+            .Single(row => row.GetProperty("name").GetString() == browserDatabase.name).GetProperty("id").GetInt32();
+        string boundedKey;
+        using (var scope = uiApp.Services.CreateScope())
+        {
+            var keys = scope.ServiceProvider.GetRequiredService<HsSqlAgent.Server.Services.IManagementApiKeyService>();
+            var issued = await keys.IssueAsync(new("bounded-metadata", DateTime.UtcNow.AddHours(1),
+                ["/runtime/db-management.view", "/runtime/db-management/semantic.view"])
+                { DatabaseIds = [protectedId] }, "fixture", CancellationToken.None);
+            boundedKey = issued.PlaintextKey;
+        }
+        client.DefaultRequestHeaders.Add("X-API-Key", boundedKey);
+        using var scopedList = await client.GetAsync(adminPath);
+        scopedList.EnsureSuccessStatusCode();
+        using var scopedRows = JsonDocument.Parse(await scopedList.Content.ReadAsStringAsync());
+        if (scopedRows.RootElement.GetArrayLength() != 1 ||
+            scopedRows.RootElement[0].GetProperty("id").GetInt32() != protectedId)
+            throw new InvalidOperationException("Scoped Management key listed out-of-scope databases.");
+        using var scopedRead = await client.GetAsync(protectedPath);
+        scopedRead.EnsureSuccessStatusCode();
+        using var scopedSemantic = await client.GetAsync(prefix + "/api/DbSemantic/" + protectedId);
+        scopedSemantic.EnsureSuccessStatusCode();
+        foreach (var excluded in new[] { adminPath + "/" + otherId,
+            adminPath + "/" + otherId + "/schemas", prefix + "/api/DbSemantic/" + otherId,
+            prefix + "/api/CustomSqlTool", prefix + "/api/runtime/mcp-keys" })
+        {
+            using var denied = await client.GetAsync(excluded);
+            if (denied.StatusCode != HttpStatusCode.Forbidden)
+                throw new InvalidOperationException("Scoped Management key reached an out-of-scope resource or operation.");
+        }
+        using var deniedWrite = await client.PutAsJsonAsync(protectedPath, redirected);
+        if (deniedWrite.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Read-only scoped Management key could mutate a database.");
+        client.DefaultRequestHeaders.Remove("X-API-Key");
+        Console.WriteLine("Management resource boundary: scoped list and detail, semantic read, denied other database and mutation.");
 
         browserClient.DefaultRequestHeaders.Remove("Origin");
         using var rejectedLogout = await browserClient.PostAsync(browserPath + "/sign-out", null);
