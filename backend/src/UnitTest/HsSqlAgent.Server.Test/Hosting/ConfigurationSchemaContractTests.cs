@@ -60,6 +60,14 @@ public sealed class ConfigurationSchemaContractTests
                 var propertyShape = properties[property.Name]!;
                 if (propertyShape["$ref"]?.GetValue<string>() is { } reference)
                     propertyShape = definitions[reference.Split('/').Last()]!;
+                var nullableType = Nullable.GetUnderlyingType(property.PropertyType);
+                if (nullableType == typeof(DateTimeOffset))
+                {
+                    Assert.Equal(new[] { "string", "null" },
+                        propertyShape["type"]!.AsArray().Select(value => value!.GetValue<string>()).ToArray());
+                    Assert.Equal("date-time", propertyShape["format"]!.GetValue<string>());
+                    continue;
+                }
                 var expectedType = property.PropertyType == typeof(bool) ? "boolean"
                     : property.PropertyType == typeof(int) ? "integer"
                     : property.PropertyType == typeof(string) || property.PropertyType == typeof(Uri) ||

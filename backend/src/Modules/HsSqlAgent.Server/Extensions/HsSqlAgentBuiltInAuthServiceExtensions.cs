@@ -94,6 +94,7 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             jwt.Audience = options.Jwt.Audience;
             jwt.AccessTokenExpirationMinutes = options.Jwt.AccessTokenExpirationMinutes;
             jwt.RefreshTokenExpirationDays = options.Jwt.RefreshTokenExpirationDays;
+            jwt.BearerSessionNotBeforeUtc = options.Jwt.BearerSessionNotBeforeUtc;
             jwt.SignInLockoutThreshold = options.Jwt.SignInLockoutThreshold;
             jwt.SignInLockoutMinutes = options.Jwt.SignInLockoutMinutes;
         });

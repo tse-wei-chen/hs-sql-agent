@@ -363,6 +363,8 @@ uiBuilder.Configuration["Authentication:BrowserSessionIdleMinutes"] = "20";
 uiBuilder.Configuration["Authentication:BrowserSessionAbsoluteHours"] = "8";
 uiBuilder.Configuration["Authentication:BrowserRememberMeDays"] = "7";
 uiBuilder.Configuration["JwtSettings:RefreshTokenExpirationDays"] = "30";
+var bearerCutover = DateTimeOffset.UtcNow.AddMinutes(-5);
+uiBuilder.Configuration["JwtSettings:BearerSessionNotBeforeUtc"] = bearerCutover.ToString("O");
 uiBuilder.Configuration["EnterpriseIdentity:OidcEnabled"] = "true";
 uiBuilder.Configuration["EnterpriseIdentity:Authority"] = "https://identity.example.test";
 uiBuilder.Configuration["EnterpriseIdentity:ClientId"] = "mounted-client";
@@ -519,7 +521,37 @@ try
         new { email = "mounted-ui@example.test", password = browserPassword });
     apiSignIn.EnsureSuccessStatusCode();
     using var auth = JsonDocument.Parse(await apiSignIn.Content.ReadAsStringAsync());
-    var token = auth.RootElement.GetProperty("accessToken").GetString();
+    var token = auth.RootElement.GetProperty("accessToken").GetString()!;
+    var legacyRefresh = auth.RootElement.GetProperty("refreshToken").GetString();
+    var legacySession = Guid.Parse(new JwtSecurityTokenHandler().ReadJwtToken(token)
+        .Claims.Single(claim => claim.Type == Auth.Service.Services.AuthService.SessionIdClaim).Value);
+    // Simulate a pre-upgrade durable session, even though its JWT was just
+    // minted. A refreshed token's iat must not bypass the session cutoff.
+    using (var scope = uiApp.Services.CreateScope())
+    {
+        var db = scope.ServiceProvider.GetRequiredService<IAuthContext>();
+        await db.AuthSessions.Where(session => session.Id == legacySession)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.CreatedAt, bearerCutover.UtcDateTime.AddMinutes(-1)));
+    }
+    client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+    using var legacyProfile = await client.GetAsync(prefix + "/api/auth/account");
+    if (legacyProfile.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Pre-cutover Bearer session still authorized an access token.");
+    client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", legacyRefresh);
+    using var legacyRenewal = await client.PostAsync(prefix + "/api/auth/refresh-token", null);
+    if (legacyRenewal.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Pre-cutover Bearer session survived via refresh.");
+    client.DefaultRequestHeaders.Authorization = null;
+    using var currentLogin = await client.PostAsJsonAsync(prefix + "/api/auth/sign-in",
+        new { email = "mounted-ui@example.test", password = browserPassword });
+    currentLogin.EnsureSuccessStatusCode();
+    using var currentAuth = JsonDocument.Parse(await currentLogin.Content.ReadAsStringAsync());
+    client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",
+        currentAuth.RootElement.GetProperty("refreshToken").GetString());
+    using var currentRenewal = await client.PostAsync(prefix + "/api/auth/refresh-token", null);
+    currentRenewal.EnsureSuccessStatusCode();
+    using var currentTokens = JsonDocument.Parse(await currentRenewal.Content.ReadAsStringAsync());
+    token = currentTokens.RootElement.GetProperty("accessToken").GetString()!;
     client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
     using var profile = await client.GetAsync(prefix + "/api/auth/account");
     profile.EnsureSuccessStatusCode();
@@ -585,6 +617,18 @@ try
                 grant.GetProperty("path").GetString() == "/runtime/db-management" &&
                 grant.GetProperty("actions").EnumerateArray().Any(action => action.GetProperty("code").GetString() == "view")))
             throw new InvalidOperationException("Browser session restoration returned unexpected identity or permission data.");
+        // A pre-cutover Cookie session remains valid: the cutoff is Bearer-only.
+        using (var sessionListResponse = await browserClient.GetAsync(prefix + "/api/auth/sessions"))
+        {
+            sessionListResponse.EnsureSuccessStatusCode();
+            using var list = JsonDocument.Parse(await sessionListResponse.Content.ReadAsStringAsync());
+            var currentId = list.RootElement.EnumerateArray()
+                .Single(item => item.GetProperty("isCurrent").GetBoolean()).GetProperty("id").GetGuid();
+            using var scope = uiApp.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<IAuthContext>();
+            await db.AuthSessions.Where(session => session.Id == currentId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.CreatedAt, bearerCutover.UtcDateTime.AddMinutes(-1)));
+        }
         // The same credential now authorizes real Admin API requests, not just
         // the dedicated session endpoint. It must never replace machine keys.
         var adminPath = prefix + "/api/DbManagement";
