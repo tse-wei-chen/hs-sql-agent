@@ -217,7 +217,7 @@ app.MapControllers(); // Host retains ownership of MVC endpoint mapping.
 app.Run();
 ```
 
-The built-in identity mode uses the configured JWT secret and optional OIDC.
+The built-in identity mode uses the configured JWT secret and optional OIDC, with mount-scoped HttpOnly, Secure, SameSite=Strict browser cookies. The packaged UI holds only an in-memory identity projection; it does not store or automatically refresh JWTs. The explicit Bearer API remains available by default. Configure `Authentication:BrowserSessionIdleMinutes` (30), `Authentication:BrowserSessionAbsoluteHours` (12), and `Authentication:BrowserRememberMeDays` (30) as needed; both absolute lifetimes are capped by the configured refresh validity. Remember Me does not bypass request-idle expiry. Use HTTPS, persist Data Protection keys and the Admin Store, and configure the same authorized state across replicas. See the [deployment browser contract](../../../../deploy/README.md#browser-authentication-and-tls) and [Bearer cutover guide](../../../../docs/bearer-session-cutover.md).
 Alternatively, register your own browser authentication and a named canonical
 permission policy, then use
 `builder.AddHsSqlAgentEmbeddedHost("/sql-agent", hostAuthorizationPolicy: "SqlAgentAdmin")`.

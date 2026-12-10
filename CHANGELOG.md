@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## Development changes after v3.1.0
 
+### Built-in Admin browser sessions (#710–#717 and prerequisite backend changes)
+
+- Replace browser JWT storage and automatic refresh interceptors with mount-scoped Secure, HttpOnly, SameSite=Strict cookies and a server-restored, in-memory Pinia identity projection. Login, first-run signup, MFA and OIDC exchange no longer return tokens to the browser UI. Remember Me defaults to off; explicit sign-out and identity changes notify sibling tabs without broadcasting credentials. Legacy browser auth storage for the active mount is cleared; stale requests and overlapping local identity mutations are fenced.
+- Enforce server-side request-idle expiry (30 minutes by default), fixed absolute expiry (12 hours; Remember Me 30 days, both capped by refresh validity), terminal observed expiry/revocation and same-origin UI request boundaries. Keep explicit Bearer, host-owned auth, management keys and MCP keys separate. Optional `JwtSettings:BearerSessionNotBeforeUtc` rejects access and refresh for older Bearer sessions without affecting browser cookies; it is not permanent row revocation. See [upgrade policy](docs/bearer-session-cutover.md).
+- Protect packaged HTML with enforced CSP (same-origin scripts and approved inline hashes; inline styles remain allowed), no framing, no referrer, nosniff and no-store. HTTPS is the production default; the explicitly enabled loopback HTTP demo keeps Secure cookies.
+- Existing packed consumer and real Chromium tests cover HTTPS/loopback, first-run, cookie restoration, CSRF, cross-tab logout, expiry, OIDC signed test-provider redemption with PKCE, MFA, least privilege, and CSP injection rejection. The #717 warm SQLite fixture observed one durable activity update per accepted request (eight reads in 27.9 ms in the initial run) and no dashboard API polling over five virtual minutes; not a production latency or human-inactivity guarantee. No new SQL capabilities or release publication.
+
 ### Embedded Webhook approval
 
 - Enable the official Webhook adapter in both embedded Hosting identity modes with an explicit public `/webhooks/approvals` callback under the mount. Preserve the external PathBase guard, independent HMAC/timestamp/body authentication and durable approval lifecycle without exempting any browser Admin API from CSRF checks. Reject mismatched public callback URLs and keep the standalone callback unchanged. Packed host-cookie HTTP smoke exercises signed unknown-request completion, invalid signatures and root/missing-PathBase aliases.
@@ -14,7 +21,7 @@ All notable changes to this project will be documented in this file.
 
 ### Mounted OIDC and external PathBase
 
-- Declare an explicit external ASP.NET Core PathBase separately from the modular mount, enforce the expected request path base, and relocate the generated UI shell to the public prefix. Built-in mounted OIDC uses the internal remote callback, exact local frontend callback, scoped temporary cookie and named callback route. Validate external MCP and SMTP reset paths; trusted forwarding remains host-owned. Add packed HTTP smoke for external prefix, assets, login, MCP boundary and OIDC challenge; full IdP/browser SSO remains unverified.
+- Declare an explicit external ASP.NET Core PathBase separately from the modular mount, enforce the expected request path base, and relocate the generated UI shell to the public prefix. Built-in mounted OIDC uses the internal remote callback, exact local frontend callback, scoped temporary cookie and named callback route. Validate external MCP and SMTP reset paths; trusted forwarding remains host-owned. Add packed HTTP smoke for external prefix, assets, login, MCP boundary and OIDC challenge; subsequent browser-session changes above add real Chromium SSO against a controlled signed test provider (not a production IdP certification).
 
 ### Host-authenticated Admin UI
 
@@ -22,7 +29,7 @@ All notable changes to this project will be documented in this file.
 
 ### Prefixed packaged Admin UI
 
-- Relocate the generated Nuxt entry shell, runtime router and asset base, API/MCP clients and mount-scoped frontend credentials for modular built-in local identity. Serve only prefixed asset and SPA surfaces; unknown API routes do not fall back to HTML. Preserve root storage and routes. Host-authorized UI, OIDC, external PathBase and browser acceptance remain separate work.
+- Relocate the generated Nuxt entry shell, runtime router and asset base, API/MCP clients and mount-scoped frontend credentials for modular built-in local identity. Serve only prefixed asset and SPA surfaces; unknown API routes do not fall back to HTML. Preserve root routes. Subsequent browser-session changes above replace credential storage; host authorization, OIDC, external PathBase and browser acceptance were added in later changes.
 
 ### ASP.NET Core modular mount path
 
@@ -161,6 +168,8 @@ All notable changes to this project will be documented in this file.
 ## [3.1.0] - Unreleased
 
 ### Frontend authentication lifecycle consolidation (#21)
+
+This records the original consolidation; the post-v3.1.0 browser-session change above supersedes its JWT storage and refresh-interceptor behavior.
 
 - Centralize login, first-run signup, MFA, OIDC/SSO, logout, token claims, permission grants and user identity in one client-side Pinia auth Store. Nuxt route middleware, permission directives and sidebar now read the same reactive session rather than separately parsing localStorage.
 - Preserve one audited storage bridge for token-refresh HTTP interceptors. Rotated tokens or refreshed grants update the Store immediately, cross-tab sign-out rehydrates on the browser storage event, and a fresh sign-in cannot inherit another account's optional permission claims.
