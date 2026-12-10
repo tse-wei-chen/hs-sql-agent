@@ -2,7 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
-## Development changes after v3.1.0
+## [3.2.0] - Unreleased
+
+Release candidate only; no stable package or image has been published for this version.
+
+### Upgrade from v3.1.0
+
+- The built-in Admin UI requires a fresh sign-in when no valid browser cookie exists. The public Bearer API remains compatible by default; optional cutoff requires older Bearer clients to authenticate again. Browser storage cleanup does not revoke historical JWTs. Preserve existing Admin Store data, Data Protection keys and credential-protection secrets.
+- The new Compose deployment templates are a different configuration contract from the published v3.1.0 images: initialize or migrate configuration using [deployment instructions](deploy/README.md), not a fresh database. Preserve existing secrets and review trusted forwarding/TLS, allowed hosts and loopback binding before network exposure. The develop templates default to `hs-sql-agent:local`; use the build overlay for exact source or explicitly select a compatible released image. Do not point new templates at v3.1.0.
+- Existing SQL compatibility baselines and the completed v3.1.0 security acceptance remain unchanged. New publication requires separate owner-approved promotion and exact-main CI; passing develop CI does not authorize publication.
 
 ### Built-in Admin browser sessions (#710–#717 and prerequisite backend changes)
 
@@ -165,7 +173,7 @@ All notable changes to this project will be documented in this file.
 - On an unexpected Host exception after executable DDL was delegated, report and audit a non-retryable `outcome_unknown` instead of claiming the error occurred before execution. Keep each provider's transactional rollback confirmation, ambiguous COMMIT handling, and MySQL/Oracle implicit-commit evidence unchanged.
 - Add public MCP Tool tests for pre-runtime revocation and caller cancellation plus an existing-fixture SQLite physical schema test for revocation during independent approval. Do not add an executable Script tool or inherit DML approval for DDL.
 
-## [3.1.0] - Unreleased
+## [3.1.0] - 2026-11-14
 
 ### Frontend authentication lifecycle consolidation (#21)
 
