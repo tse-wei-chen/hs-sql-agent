@@ -1,3 +1,4 @@
+using System.Security.Authentication;
 using HsSqlAgent.SqlCore.Models;
 using Oracle.ManagedDataAccess.Client;
 using Testcontainers.Oracle;
@@ -145,12 +146,24 @@ public sealed class OracleTcpsLiveTests(OracleTcpsFixture fixture) : IClassFixtu
         await AssertTcpsAsync();
         await using var connection = fixture.CreateConnection(wrongHost, wrongCa);
         var error = await Assert.ThrowsAsync<OracleException>(() => connection.OpenAsync(ct));
-        Assert.True(error.Number == 29024 ||
-            error.ToString().Contains("certificate validation", StringComparison.OrdinalIgnoreCase) ||
-            error.ToString().Contains("certificate name", StringComparison.OrdinalIgnoreCase) ||
-            error.ToString().Contains("RemoteCertificateNameMismatch", StringComparison.OrdinalIgnoreCase),
-            "Expected a certificate validation rejection, not a generic listener or network failure: " + error);
+        // ODP.NET wraps the native SSL diagnostic under ORA-50201.
+        // ORA-00542 alone is not certificate evidence: require the underlying
+        // SslStream certificate rejection as well, and distinguish DN failure.
+        var expectedCode = wrongHost ? "ORA-29003:" : "ORA-00542:";
+        Assert.True(error.ToString().Contains(expectedCode, StringComparison.Ordinal), error.ToString());
+        if (wrongCa)
+            Assert.DoesNotContain("ORA-29003:", error.ToString(), StringComparison.Ordinal);
+        Assert.True(HasCertificateRejection(error), error.ToString());
         Assert.Equal(System.Data.ConnectionState.Closed, connection.State);
+    }
+
+    private static bool HasCertificateRejection(Exception? error)
+    {
+        for (; error is not null; error = error.InnerException)
+            if (error is AuthenticationException &&
+                error.Message.Contains("remote certificate was rejected", StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
     }
 
     private async Task AssertTcpsAsync()
