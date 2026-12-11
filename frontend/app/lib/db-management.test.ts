@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildDbConnectionTestRequest,
   requiresDbPassword,
+  readDbTransportSettings,
   connectionIdentityChanged,
   type DbConnectionFormValues,
 } from "./db-management";
@@ -16,6 +17,22 @@ const values: DbConnectionFormValues = {
   TrustServerCertificate: false,
   Encrypt: true,
 };
+
+describe("readDbTransportSettings", () => {
+  it("defaults to encrypted and certificate-validated connections", () => {
+    expect(readDbTransportSettings()).toEqual({
+      Encrypt: true,
+      TrustServerCertificate: false,
+    });
+  });
+
+  it("preserves explicit legacy SQL Server transport choices", () => {
+    expect(readDbTransportSettings('{"Encrypt":false,"TrustServerCertificate":true}')).toEqual({
+      Encrypt: false,
+      TrustServerCertificate: true,
+    });
+  });
+});
 
 describe("requiresDbPassword", () => {
   it("requires a password for credential-based providers", () => {
