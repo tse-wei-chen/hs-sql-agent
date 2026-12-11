@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Oracle and Firebird native transport settings
+
+- Managed Oracle connections support `ExtraSettings.OracleTls` (`Tcps` / `DriverDefault`) with a constrained TCPS descriptor and explicit Oracle DN matching; blank TCPS port uses 2484. Managed Firebird connections support `ExtraSettings.WireCrypt` (`Required` / `DriverDefault`) using the native driver, not TLS. New Admin UI connections default to the required mode; existing/API/Bootstrap omissions remain compatible. Save/test share serialization and changes require replacement credentials. Direct raw connection strings remain caller-managed. Native settings are not live handshake or certificate acceptance evidence.
+
 ### PostgreSQL and MySQL verified TLS settings
 
 - Structured PostgreSQL and MySQL connections now accept `ExtraSettings` with `SslMode` set to `VerifyFull` or `DriverDefault`. New Admin UI connections default to `VerifyFull`, and existing records without the option retain driver behavior with an explicit warning. Admin API, connection test and Bootstrap validation recognize the non-secret option only for these providers. Changes require a replacement password under the existing credential-binding policy. Direct raw connection strings and legacy records without an explicit mode retain their existing contracts; deploy trusted CA material and verify the actual handshake before using production credentials.

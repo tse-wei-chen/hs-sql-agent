@@ -165,7 +165,9 @@ const save = async () => {
         v.sqlProvider === savedConnection.value.sqlProvider &&
         v.TrustServerCertificate === savedConnection.value.TrustServerCertificate &&
         v.Encrypt === savedConnection.value.Encrypt &&
-        v.SslMode === savedConnection.value.SslMode
+        v.SslMode === savedConnection.value.SslMode &&
+        v.OracleTls === savedConnection.value.OracleTls &&
+        v.WireCrypt === savedConnection.value.WireCrypt
         ? savedExtraSettings.value
         : serializeDbTransportSettings(v),
     };
@@ -360,6 +362,40 @@ onMounted(load);
               </p>
               <p v-else class="text-xs text-muted-foreground">
                 The database certificate must be trusted by the server running HsSqlAgent and match the database hostname.
+              </p>
+            </Field>
+
+            <Field v-if="values.sqlProvider.toLowerCase() === 'oracle'" class="md:col-span-2">
+              <FieldLabel for="oracleTls">Oracle transport</FieldLabel>
+              <Select :model-value="values.OracleTls" @update:model-value="v => setFieldValue('OracleTls', v === 'Tcps' ? 'Tcps' : 'DriverDefault')">
+                <SelectTrigger id="oracleTls" aria-label="Oracle transport"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Tcps">TCPS — require TLS and Oracle DN matching</SelectItem>
+                  <SelectItem value="DriverDefault">Driver default — legacy compatibility</SelectItem>
+                </SelectContent>
+              </Select>
+              <p v-if="values.OracleTls === 'DriverDefault'" class="text-sm text-destructive">
+                TLS is not guaranteed. Use only for reviewed legacy or isolated development connections.
+              </p>
+              <p v-else class="text-xs text-muted-foreground">
+                Requires an Oracle TCPS listener, trusted certificate configuration and a matching server identity under Oracle DN matching rules. Default port 2484; enter the actual listener port if different.
+              </p>
+            </Field>
+
+            <Field v-if="values.sqlProvider.toLowerCase() === 'firebird'" class="md:col-span-2">
+              <FieldLabel for="wireCrypt">Firebird wire encryption</FieldLabel>
+              <Select :model-value="values.WireCrypt" @update:model-value="v => setFieldValue('WireCrypt', v === 'Required' ? 'Required' : 'DriverDefault')">
+                <SelectTrigger id="wireCrypt" aria-label="Firebird wire encryption"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Required">Required — native wire encryption</SelectItem>
+                  <SelectItem value="DriverDefault">Driver default — legacy compatibility</SelectItem>
+                </SelectContent>
+              </Select>
+              <p v-if="values.WireCrypt === 'DriverDefault'" class="text-sm text-destructive">
+                Wire encryption is not explicitly required. Use only for reviewed legacy or isolated development connections.
+              </p>
+              <p v-else class="text-xs text-muted-foreground">
+                Requires compatible Firebird authentication and wire encryption. This is not TLS or X.509 hostname verification.
               </p>
             </Field>
 

@@ -21,10 +21,13 @@ public abstract class SqlProviderBase :
     public virtual IDmlPreviewTransactionFactory PreviewTransactions =>
         _previewTransactions ??= new ProviderDmlPreviewTransactionFactory();
 
-    // PostgreSQL and MySQL share the same structured transport contract.
+    // Native providers share the bounded structured transport option parser.
     // Historical SQL Server flags were stored by the UI for every provider;
     // keep them inert rather than silently reinterpreting existing credentials.
-    protected static bool RequiresVerifiedTls(string? extraSettings)
+    protected static bool RequiresVerifiedTls(string? extraSettings) =>
+        RequiresNativeTransport(extraSettings, "SslMode", "VerifyFull");
+
+    protected static bool RequiresNativeTransport(string? extraSettings, string option, string requiredMode)
     {
         if (string.IsNullOrWhiteSpace(extraSettings)) return false;
         const string error = "ExtraSettings contains an unsupported or duplicate transport option.";
@@ -39,9 +42,9 @@ public abstract class SqlProviderBase :
             {
                 if (!seen.Add(property.Name))
                     throw new ArgumentException(error, nameof(extraSettings));
-                if (property.Name == "SslMode" && property.Value.ValueKind == JsonValueKind.String &&
-                    property.Value.GetString() is "VerifyFull" or "DriverDefault")
-                    verified = property.Value.GetString() == "VerifyFull";
+                if (property.Name == option && property.Value.ValueKind == JsonValueKind.String &&
+                    (property.Value.GetString() == requiredMode || property.Value.GetString() == "DriverDefault"))
+                    verified = property.Value.GetString() == requiredMode;
                 else if (!(property.Name is "Encrypt" or "TrustServerCertificate" &&
                            property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False))
                     throw new ArgumentException(error, nameof(extraSettings));

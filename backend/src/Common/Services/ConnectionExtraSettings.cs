@@ -22,6 +22,12 @@ public static class ConnectionExtraSettings
                                   string.Equals(provider, "MySQL", StringComparison.OrdinalIgnoreCase)) &&
                                  property.Value.ValueKind == JsonValueKind.String &&
                                  property.Value.GetString() is "VerifyFull" or "DriverDefault",
+                    "OracleTls" => string.Equals(provider, "Oracle", StringComparison.OrdinalIgnoreCase) &&
+                                   property.Value.ValueKind == JsonValueKind.String &&
+                                   property.Value.GetString() is "Tcps" or "DriverDefault",
+                    "WireCrypt" => string.Equals(provider, "Firebird", StringComparison.OrdinalIgnoreCase) &&
+                                   property.Value.ValueKind == JsonValueKind.String &&
+                                   property.Value.GetString() is "Required" or "DriverDefault",
                     _ => false
                 };
                 if (!seen.Add(property.Name) || !supported)

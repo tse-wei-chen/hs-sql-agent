@@ -10,14 +10,18 @@ export interface DbConnectionFormValues {
   TrustServerCertificate: boolean;
   Encrypt: boolean;
   SslMode: "VerifyFull" | "DriverDefault";
+  OracleTls: "Tcps" | "DriverDefault";
+  WireCrypt: "Required" | "DriverDefault";
 }
 
-export const readDbTransportSettings = (extraSettings?: string | null, existing = extraSettings !== undefined): Pick<DbConnectionFormValues, "TrustServerCertificate" | "Encrypt" | "SslMode"> => {
+export const readDbTransportSettings = (extraSettings?: string | null, existing = extraSettings !== undefined): Pick<DbConnectionFormValues, "TrustServerCertificate" | "Encrypt" | "SslMode" | "OracleTls" | "WireCrypt"> => {
   const settings = extraSettings ? JSON.parse(extraSettings) : {};
   return {
     TrustServerCertificate: settings.TrustServerCertificate ?? false,
     Encrypt: settings.Encrypt ?? true,
     SslMode: settings.SslMode === "VerifyFull" ? "VerifyFull" : settings.SslMode === "DriverDefault" || existing ? "DriverDefault" : "VerifyFull",
+    OracleTls: settings.OracleTls === "Tcps" ? "Tcps" : settings.OracleTls === "DriverDefault" || existing ? "DriverDefault" : "Tcps",
+    WireCrypt: settings.WireCrypt === "Required" ? "Required" : settings.WireCrypt === "DriverDefault" || existing ? "DriverDefault" : "Required",
   };
 };
 
@@ -27,6 +31,8 @@ export const supportsVerifiedTls = (provider: string): boolean =>
 export const serializeDbTransportSettings = (values: DbConnectionFormValues): string =>
   JSON.stringify(supportsVerifiedTls(values.sqlProvider)
     ? { SslMode: values.SslMode }
+    : values.sqlProvider.toLowerCase() === "oracle" ? { OracleTls: values.OracleTls }
+    : values.sqlProvider.toLowerCase() === "firebird" ? { WireCrypt: values.WireCrypt }
     : { TrustServerCertificate: values.TrustServerCertificate, Encrypt: values.Encrypt });
 
 export const requiresDbPassword = (sqlProvider: string): boolean =>
@@ -43,7 +49,9 @@ export const connectionIdentityChanged = (
   current.database !== saved.database ||
   current.TrustServerCertificate !== saved.TrustServerCertificate ||
   current.Encrypt !== saved.Encrypt ||
-  current.SslMode !== saved.SslMode;
+  current.SslMode !== saved.SslMode ||
+  current.OracleTls !== saved.OracleTls ||
+  current.WireCrypt !== saved.WireCrypt;
 
 export const buildDbConnectionTestRequest = (
   values: DbConnectionFormValues,

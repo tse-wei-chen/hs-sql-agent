@@ -49,6 +49,19 @@ public class SecurityAndToolContractsTests
     public void ExtraSettings_RejectsUnsupportedTlsSettings(string provider, string json) =>
         Assert.Throws<ArgumentException>(() => ConnectionExtraSettings.Validate(json, provider));
 
+    [Theory]
+    [InlineData("Oracle", """{"OracleTls":"Tcps"}""")]
+    [InlineData("Firebird", """{"WireCrypt":"Required"}""")]
+    public void ExtraSettings_AcceptsNativeTransportPolicy(string provider, string json) =>
+        ConnectionExtraSettings.Validate(json, provider);
+
+    [Theory]
+    [InlineData("Oracle", """{"WireCrypt":"Required"}""")]
+    [InlineData("Firebird", """{"OracleTls":"Tcps"}""")]
+    [InlineData("Firebird", """{"WireCrypt":"Disabled"}""")]
+    public void ExtraSettings_RejectsCrossProviderOrUnsupportedNativePolicy(string provider, string json) =>
+        Assert.Throws<ArgumentException>(() => ConnectionExtraSettings.Validate(json, provider));
+
     [Fact]
     public void BuiltInToolCatalog_IsSixCanonicalToolsWithExactlyFourSafeDefaults()
     {
