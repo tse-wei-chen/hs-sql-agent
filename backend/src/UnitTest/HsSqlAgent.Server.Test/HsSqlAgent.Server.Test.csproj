@@ -28,6 +28,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\SqlAgent.Test\Providers\TlsFixtureCertificates.cs" Link="Hosting\TlsFixtureCertificates.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\ToolBox\ToolBox.csproj" />
     <ProjectReference Include="..\..\Modules\SqlAgent.Service\SqlAgent.Service.csproj" />
     <ProjectReference Include="..\..\Common\Common.csproj" />
