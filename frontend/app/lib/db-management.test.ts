@@ -18,6 +18,8 @@ const values: DbConnectionFormValues = {
   TrustServerCertificate: false,
   Encrypt: true,
   SslMode: "VerifyFull",
+  OracleTls: "Tcps",
+  WireCrypt: "Required",
 };
 
 describe("readDbTransportSettings", () => {
@@ -26,6 +28,8 @@ describe("readDbTransportSettings", () => {
       Encrypt: true,
       TrustServerCertificate: false,
       SslMode: "VerifyFull",
+      OracleTls: "Tcps",
+      WireCrypt: "Required",
     });
   });
 
@@ -34,6 +38,8 @@ describe("readDbTransportSettings", () => {
       Encrypt: false,
       TrustServerCertificate: true,
       SslMode: "DriverDefault",
+      OracleTls: "DriverDefault",
+      WireCrypt: "DriverDefault",
     });
   });
 });
@@ -51,6 +57,31 @@ describe("verified TLS", () => {
 
   it("treats a TLS policy change as a new credential destination", () => {
     expect(connectionIdentityChanged({ ...values, SslMode: "DriverDefault" }, values)).toBe(true);
+  });
+});
+
+describe("native transport", () => {
+  it("preserves omitted settings on existing connections", () => {
+    const legacy = readDbTransportSettings(undefined, true);
+    expect(legacy.OracleTls).toBe("DriverDefault");
+    expect(legacy.WireCrypt).toBe("DriverDefault");
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["Oracle", { OracleTls: "Tcps" }],
+    ["Firebird", { WireCrypt: "Required" }],
+  ])("serializes only the selected provider policy for %s", (sqlProvider, expected) => {
+    const form = { ...values, sqlProvider };
+    const settings = serializeDbTransportSettings(form);
+    expect(JSON.parse(settings)).toEqual(expected);
+    expect(buildDbConnectionTestRequest(form, null).extraSettings).toBe(settings);
+  });
+
+  it("binds native transport changes to replacement credentials", () => {
+    const oracle = { ...values, sqlProvider: "Oracle" };
+    const firebird = { ...values, sqlProvider: "Firebird" };
+    expect(connectionIdentityChanged({ ...oracle, OracleTls: "DriverDefault" }, oracle)).toBe(true);
+    expect(connectionIdentityChanged({ ...firebird, WireCrypt: "DriverDefault" }, firebird)).toBe(true);
   });
 });
 
