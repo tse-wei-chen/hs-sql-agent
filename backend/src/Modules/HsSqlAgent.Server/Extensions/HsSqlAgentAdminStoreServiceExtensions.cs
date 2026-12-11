@@ -25,6 +25,9 @@ public static class HsSqlAgentAdminStoreServiceExtensions
         if (string.IsNullOrWhiteSpace(options.ConnectionString))
             throw new InvalidOperationException("AdminStore ConnectionString is required.");
 
+        if (options.RequireTls && string.Equals(options.Provider, "Postgres", StringComparison.OrdinalIgnoreCase))
+            options.ConnectionString = InfrastructureTransportPolicy.RequirePostgres(options.ConnectionString);
+
         var services = builder.Services;
         // AuditService depends on IHttpContextAccessor even when Admin Store is
         // embedded without built-in authentication or the standalone host.

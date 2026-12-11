@@ -19,7 +19,15 @@ public class PostgresProvider : SqlProviderBase, IProviderConnectionMetadataRead
             Password = model.Password,
             Database = model.Database
         };
-        if (RequiresVerifiedTls(model.ExtraSettings)) builder.SslMode = SslMode.VerifyFull;
+        if (RequiresVerifiedTls(model.ExtraSettings))
+        {
+            if (string.IsNullOrWhiteSpace(model.Host) || model.Host.Split(',').Any(host => host.TrimStart().StartsWith('/') || host.TrimStart().StartsWith('@')))
+                throw new ArgumentException("VerifyFull requires a network host, not a Unix socket.");
+            builder.SslMode = SslMode.VerifyFull;
+#if NET10_0_OR_GREATER
+            builder.GssEncryptionMode = GssEncryptionMode.Disable;
+#endif
+        }
         return builder.ConnectionString;
     }
 
