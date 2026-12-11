@@ -18,7 +18,7 @@ public class DbManagementService(
 
     public async Task<DbManagementVM> CreateDbAsync(DbManagementRequest dbManagement, CancellationToken cancellationToken = default)
     {
-        Common.Services.ConnectionExtraSettings.Validate(dbManagement.ExtraSettings);
+        Common.Services.ConnectionExtraSettings.Validate(dbManagement.ExtraSettings, dbManagement.SqlProvider);
         if (DbManagementPasswordPolicy.RequiresPassword(dbManagement.SqlProvider)
             && string.IsNullOrWhiteSpace(dbManagement.Password))
         {
@@ -73,7 +73,7 @@ public class DbManagementService(
 
     public async Task UpdateDbAsync(int id, DbManagementRequest dbManagement, CancellationToken cancellationToken = default)
     {
-        Common.Services.ConnectionExtraSettings.Validate(dbManagement.ExtraSettings);
+        Common.Services.ConnectionExtraSettings.Validate(dbManagement.ExtraSettings, dbManagement.SqlProvider);
         var existingDbManagement = await _context.DbManagement.FirstOrDefaultAsync(db => db.Id == id, cancellationToken);
         if (existingDbManagement != null)
         {

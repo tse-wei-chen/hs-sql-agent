@@ -19,6 +19,7 @@ public class PostgresProvider : SqlProviderBase, IProviderConnectionMetadataRead
             Password = model.Password,
             Database = model.Database
         };
+        if (RequiresVerifiedTls(model.ExtraSettings)) builder.SslMode = SslMode.VerifyFull;
         return builder.ConnectionString;
     }
 

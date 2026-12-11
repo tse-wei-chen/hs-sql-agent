@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### PostgreSQL and MySQL verified TLS settings
+
+- Structured PostgreSQL and MySQL connections now accept `ExtraSettings` with `SslMode` set to `VerifyFull` or `DriverDefault`. New Admin UI connections default to `VerifyFull`, and existing records without the option retain driver behavior with an explicit warning. Admin API, connection test and Bootstrap validation recognize the non-secret option only for these providers. Changes require a replacement password under the existing credential-binding policy. Direct raw connection strings and legacy records without an explicit mode retain their existing contracts; deploy trusted CA material and verify the actual handshake before using production credentials.
+
 ### SQL Server structured connection transport
 
 - New Admin connection forms and structured SQL Server connections default to mandatory encryption and certificate validation. Preserve explicit existing settings without rewriting stored connections, warn when encryption or certificate validation is weakened, and reject invalid, duplicate or unsupported JSON options at the provider boundary without exposing parser input. Direct raw connection strings and other database providers retain their existing contracts. Legacy insecure options require operator review; no claim that all outbound connections are TLS-verified.

@@ -55,6 +55,9 @@ import {
   buildDbConnectionTestRequest,
   requiresDbPassword,
   readDbTransportSettings,
+  supportsVerifiedTls,
+  serializeDbTransportSettings,
+  type DbConnectionFormValues,
   connectionIdentityChanged,
 } from "@/lib/db-management";
 
@@ -63,22 +66,14 @@ definePageMeta({
   permission: "/runtime/db-management.view",
 });
 
-interface DbFormValues {
+interface DbFormValues extends DbConnectionFormValues {
   name: string
-  sqlProvider: string
-  host: string
-  port: string
-  username: string
-  password: string
-  database: string
-  TrustServerCertificate: boolean
-  Encrypt: boolean
 }
 
 const { meta, values, setValues, setFieldValue, resetForm: resetVeeForm, handleSubmit } = useForm<DbFormValues>({
   initialValues: {
     name: "",
-    sqlProvider: "Mysql",
+    sqlProvider: "MySQL",
     host: "",
     port: "",
     username: "",
@@ -145,7 +140,7 @@ const startEdit = (db: DbManagement) => {
     username: db.username || "",
     password: "",
     database: db.database || "",
-    ...readDbTransportSettings(db.extraSettings),
+    ...readDbTransportSettings(db.extraSettings, true),
   };
   savedConnection.value = saved;
   savedExtraSettings.value = db.extraSettings ?? undefined;
@@ -167,10 +162,12 @@ const save = async () => {
       password: v.password,
       database: v.database,
       extraSettings: savedConnection.value &&
+        v.sqlProvider === savedConnection.value.sqlProvider &&
         v.TrustServerCertificate === savedConnection.value.TrustServerCertificate &&
-        v.Encrypt === savedConnection.value.Encrypt
+        v.Encrypt === savedConnection.value.Encrypt &&
+        v.SslMode === savedConnection.value.SslMode
         ? savedExtraSettings.value
-        : JSON.stringify({ TrustServerCertificate: v.TrustServerCertificate, Encrypt: v.Encrypt }),
+        : serializeDbTransportSettings(v),
     };
 
     if (editingId.value) {
@@ -348,6 +345,23 @@ onMounted(load);
                 <PasswordInput v-bind="field" id="database" placeholder="e.g., my_app_db" />
               </template>
             </FormField>
+
+            <Field v-if="supportsVerifiedTls(values.sqlProvider)" class="md:col-span-2">
+              <FieldLabel>TLS transport</FieldLabel>
+              <Select :model-value="values.SslMode" @update:model-value="v => setFieldValue('SslMode', v === 'VerifyFull' ? 'VerifyFull' : 'DriverDefault')">
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="VerifyFull">VerifyFull — require TLS and verify server identity</SelectItem>
+                  <SelectItem value="DriverDefault">Driver default — legacy compatibility</SelectItem>
+                </SelectContent>
+              </Select>
+              <p v-if="values.SslMode === 'DriverDefault'" class="text-sm text-destructive">
+                TLS and server identity verification are not guaranteed. Use only for reviewed legacy or isolated development connections.
+              </p>
+              <p v-else class="text-xs text-muted-foreground">
+                The database certificate must be trusted by the server running HsSqlAgent and match the database hostname.
+              </p>
+            </Field>
 
             <Field v-if="values.sqlProvider === 'MsSqlServer'" class="md:col-span-2">
               <FieldLabel>Extra Settings</FieldLabel>
