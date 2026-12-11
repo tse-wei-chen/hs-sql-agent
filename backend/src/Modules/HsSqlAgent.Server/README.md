@@ -1022,3 +1022,7 @@ cover challenge, cross-site form_post, PKCE redemption, signed-token validation,
 local identity projection, MFA and least privilege against a controlled test
 provider. Production IdP configuration and deployment-specific interoperability
 still require operator verification.
+
+### Inbound transport security
+
+Admin MVC, mounted host-session projection, OIDC callback and MCP require HTTPS by default, independent of the identity mode. For intentionally loopback-only local integrations use `AddHsSqlAgentCore().WithLoopbackHttp()` before composing capabilities. Existing built-in `AllowLoopbackHttp` remains supported; standard/embedded configuration uses `Authentication:AllowLoopbackHttp`. Only localhost and 127.0.0.1 HTTP Host values qualify; the operator must keep the listener or published port loopback-only and never expose that profile via a tunnel or proxy. A Host value does not prove peer identity (Docker bridge traffic may be non-loopback). For production configure trusted forwarding before HsSqlAgent; raw forwarding headers are not accepted as proof of HTTPS. Host routes, static assets, readiness and webhook callbacks retain their separate contracts.

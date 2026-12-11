@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Inbound credential transport boundary
+
+- Require HTTPS for HsSqlAgent-owned Admin MVC (including legacy Bearer and Management keys), host-session projection, OIDC callback and MCP. Reject plaintext before owned authorization/credential handling without redirect. Share the existing explicit localhost/127.0.0.1 HTTP exception across identity modes and retain the original built-in option; standard/embedded hosts use Authentication:AllowLoopbackHttp, modular integrations can explicitly use WithLoopbackHttp(). No raw forwarding-header trust is added; the host must configure trusted proxy forwarding before the protected surfaces. Local opt-in requires loopback-only network exposure and is not proof of TLS. Host routes, static assets, readiness and webhook callbacks have separate contracts. Outbound TLS and callback transport remain separate review items.
+
 ### Admin response and unhandled error boundary
 
 - All HsSqlAgent-owned MVC controller responses are marked no-store before authorization and at response start, covering credential issuance, MFA, legacy Bearer, Management responses, validation failures and denials without changing host-owned routes or static assets. The standalone global exception handler and embedded MVC exception filter now share safe error classification, preserve status, trace ID and the nonretryable DML unknown-outcome contract, and do not expose or log raw exception messages, provider exception types or stack traces. The existing JSON type field now contains a stable error category. Explicit action catches, upstream host/framework logging, audit payloads and MCP protocol errors remain separately reviewed.

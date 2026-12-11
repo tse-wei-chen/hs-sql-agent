@@ -1,7 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
 using HsSqlAgent.Server.Extensions;
-using HsSqlAgent.Server.Models;
 using Microsoft.AspNetCore.Http;
 
 namespace HsSqlAgent.Server.Authorization;
@@ -29,18 +28,8 @@ internal static class BrowserAdminAuthentication
             ? HsSqlAgentAuthenticationSchemes.BrowserSession
             : HsSqlAgentAuthenticationSchemes.Bearer;
 
-    // Secure cookies remain mandatory even in the explicitly enabled local
-    // profile. Host validation is not a substitute for a loopback-only listener.
-    private static bool IsAllowedTransport(HttpRequest request) =>
-        request.IsHttps ||
-        (request.Scheme == "http" &&
-         (request.Host.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
-          request.Host.Host == "127.0.0.1") &&
-         request.HttpContext.RequestServices.GetService(typeof(HsSqlAgentBuiltInAuthOptions))
-             is HsSqlAgentBuiltInAuthOptions { AllowLoopbackHttp: true });
-
     internal static bool IsBrowserRequest(HttpRequest request, bool requireOrigin) =>
-        IsAllowedTransport(request) &&
+        HsSqlAgentTransport.IsAllowed(request) &&
         HostAdminUi.IsBrowserRequest(request, requireOrigin) &&
         !request.Headers.ContainsKey("Authorization") &&
         !request.Headers.ContainsKey("X-API-Key") &&

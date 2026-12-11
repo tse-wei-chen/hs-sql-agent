@@ -139,6 +139,21 @@ try
     using var rootClient = new HttpClient { BaseAddress = new Uri(address) };
     foreach (var route in new[] { "/", "/index.html", "/login" })
         await VerifyAdminDocumentAsync(rootClient, route);
+
+    // A real plaintext listener, with the default strict policy. Neither
+    // loopback Host nor an untrusted forwarded scheme is permission to proceed.
+    foreach (var path in new[] { "/api/Auth/first-run", "/api/DbManagement", "/mcp" })
+    {
+        using var request = new HttpRequestMessage(path == "/mcp" ? HttpMethod.Post : HttpMethod.Get, path);
+        request.Headers.Add("X-Forwarded-Proto", "https");
+        request.Headers.Add("Forwarded", "proto=https");
+        if (path == "/mcp") request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+        using var denied = await rootClient.SendAsync(request);
+        if (denied.StatusCode != HttpStatusCode.Forbidden || denied.Headers.CacheControl?.NoStore != true ||
+            denied.Headers.Contains("Set-Cookie"))
+            throw new InvalidOperationException("Default transport policy admitted plaintext or trusted a forged forwarding header: " + path);
+    }
+    Console.WriteLine("Strict transport boundary: HTTP Admin and MCP rejected despite loopback Host and forged forwarded scheme.");
 }
 finally { await standardApp.StopAsync(); }
 
@@ -200,7 +215,7 @@ modularBuilder.Services.AddControllers().AddJsonOptions(options =>
     options.JsonSerializerOptions.PropertyNameCaseInsensitive = false;
 });
 
-var hs = modularBuilder.Services.AddHsSqlAgentCore().WithMountPath("/sql-agent");
+var hs = modularBuilder.Services.AddHsSqlAgentCore().WithMountPath("/sql-agent").WithLoopbackHttp();
 hs.AddHsSqlAgentRuntime(options =>
     ConfigureSmokeSecretProtection(options.SecretProtection));
 hs.AddHsSqlAgentAdminStore(options =>
@@ -1098,12 +1113,28 @@ try
             Content = JsonContent.Create(new { email = "mounted-ui@example.test", password = browserPassword })
         };
         remote.Headers.Host = "untrusted.example.test";
+        remote.Headers.Add("X-Forwarded-Proto", "https");
         remote.Headers.Add("Origin", "http://untrusted.example.test");
         remote.Headers.Add("X-HsSqlAgent-Ui", "1");
         using var deniedHttp = await localHttp.SendAsync(remote);
         if (deniedHttp.IsSuccessStatusCode || deniedHttp.Headers.Contains("Set-Cookie"))
             throw new InvalidOperationException("Non-loopback HTTP browser login was accepted.");
     }
+    using (var localHttp = new HttpClient { BaseAddress = new Uri(localAddress) })
+    {
+        // The opt-in is shared by machine and browser credentials, but
+        // does not authorize a non-loopback host.
+        using var localMcp = await localHttp.PostAsync(prefix + "/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+        if (localMcp.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Explicit loopback profile did not reach MCP authentication.");
+        using var remote = new HttpRequestMessage(HttpMethod.Get, prefix + "/api/DbManagement");
+        remote.Headers.Host = "untrusted.example.test";
+        remote.Headers.Add("X-API-Key", machineKey);
+        using var denied = await localHttp.SendAsync(remote);
+        if (denied.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Non-loopback HTTP Management request was admitted.");
+    }
+    Console.WriteLine("Explicit local transport profile: local MCP reaches authentication, non-loopback machine request denied.");
     await RunMountedBrowserAsync("builtin", localAddress, prefix, browserPassword);
 }
 finally
@@ -1125,6 +1156,7 @@ cookieBuilder.Services.AddAuthorization(options => options.AddPolicy("Host.SqlAg
         resource.Permissions.Any(permission => permission == "/runtime/db-management.view" ||
             (permission == "/runtime/db-management.create" && context.User.HasClaim("writer", "yes"))))));
 ConfigureEmbeddedSmoke(cookieBuilder, "host-cookie-ui-smoke.db", "https://example.test/gateway/embedded/mcp");
+cookieBuilder.Configuration["Authentication:AllowLoopbackHttp"] = "true";
 const string mountedWebhookSecret = "smoke-mounted-webhook-secret-at-least-32-bytes";
 cookieBuilder.Configuration["DmlApproval:Provider"] = "Webhook";
 cookieBuilder.Configuration["DmlApproval:Webhook:Endpoint"] = "https://approval.example.test/requests";

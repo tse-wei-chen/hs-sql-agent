@@ -69,6 +69,8 @@ public static class HsSqlAgentStandardHostExtensions
         }
 
         var hs = builder.Services.AddHsSqlAgentCore();
+        if (ReadSetting(configuration, "Authentication:AllowLoopbackHttp", false))
+            hs.WithLoopbackHttp();
         if (mountPath is not null)
         {
             hs.WithMountPath(mountPath);

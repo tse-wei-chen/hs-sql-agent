@@ -4,6 +4,7 @@ using Admin.Service.Models;
 using Common.Interfaces;
 using Common.Models;
 using HsSqlAgent.Server.Middleware;
+using HsSqlAgent.Server.Authorization;
 using HsSqlAgent.Server.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
@@ -211,6 +212,16 @@ public static class HsSqlAgentApplicationExtensions
             context => context.Request.Path.StartsWithSegments(mcpPath),
             branch =>
             {
+                branch.Use(async (context, next) =>
+                {
+                    if (!HsSqlAgentTransport.IsAllowed(context.Request))
+                    {
+                        context.Response.Headers.CacheControl = "no-store";
+                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        return;
+                    }
+                    await next(context);
+                });
                 branch.UseMiddleware<McpRequestMetricsMiddleware>();
                 branch.UseMiddleware<McpIpRateLimitMiddleware>();
                 branch.UseMiddleware<McpAccessKeyAuthMiddleware>();
@@ -259,7 +270,20 @@ public static class HsSqlAgentApplicationExtensions
             {
                 app.UseWhen(
                     context => context.Request.Path == MountPrefix(app) + HsSqlAgentHttpPaths.OidcSignInCallback,
-                    branch => branch.UseMiddleware<HsSqlAgentOidcCallbackMiddleware>());
+                    branch =>
+                    {
+                        branch.Use(async (context, next) =>
+                        {
+                            if (!HsSqlAgentTransport.IsAllowed(context.Request))
+                            {
+                                context.Response.Headers.CacheControl = "no-store";
+                                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                                return;
+                            }
+                            await next(context);
+                        });
+                        branch.UseMiddleware<HsSqlAgentOidcCallbackMiddleware>();
+                    });
             }
 
             app.Properties[AdminApiPipelineConfiguredKey] = true;

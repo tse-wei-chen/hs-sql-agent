@@ -113,6 +113,8 @@ internal sealed class HsSqlAgentControllerSurfaceConvention(HsSqlAgentRegistrati
                 response.Headers.CacheControl = "no-store";
                 return Task.CompletedTask;
             });
+            if (!HsSqlAgentTransport.IsAllowed(context.HttpContext.Request))
+                context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
         }
     }
 

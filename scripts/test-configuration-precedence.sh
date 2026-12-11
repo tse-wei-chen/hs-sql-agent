@@ -20,6 +20,7 @@ cat > "$work/appsettings.json" <<'JSON'
   "Connections": {"admin":{"Provider":"Sqlite","ConnectionString":"Data Source=/tmp/config-smoke.db"}},
   "AdminDatabase": {"Connection":"admin"},
   "Mcp": {"PublicEndpoint":"http://localhost:8080/mcp"},
+  "Authentication": {"AllowLoopbackHttp":true},
   "RateLimiter": {"PermitLimit":"invalid-base"},
   "SqlConcurrency": {"LeaseSeconds":"invalid-base"},
   "JwtSettings": {"AccessTokenExpirationMinutes":"invalid-base"},
