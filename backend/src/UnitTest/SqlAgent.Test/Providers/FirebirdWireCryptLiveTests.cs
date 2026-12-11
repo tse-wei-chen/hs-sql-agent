@@ -1,7 +1,8 @@
 using System.Data;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
 using FirebirdSql.Data.FirebirdClient;
 using HsSqlAgent.SqlCore.Models;
-using Testcontainers.FirebirdSql;
 using Xunit;
 
 namespace SqlAgent.Test.Providers;
@@ -10,12 +11,25 @@ namespace SqlAgent.Test.Providers;
 // The incompatible server is isolated; no production configuration changes.
 public sealed class FirebirdWireCryptFixture : IAsyncLifetime
 {
-    private readonly FirebirdSqlContainer _required = Build("Required");
-    private readonly FirebirdSqlContainer _disabled = Build("Disabled");
+    private readonly IContainer _required = Build("Required");
+    private readonly IContainer _disabled = Build("Disabled");
 
-    private static FirebirdSqlContainer Build(string wireCrypt) =>
-        new FirebirdSqlBuilder("firebirdsql/firebird:5.0.4-bookworm")
+    private const string Database = "/var/lib/firebird/data/wirecrypt.fdb";
+    private const string Username = "tls_user";
+    private const string Password = "FixtureOnly_Wire2026!";
+
+    // The generic module's image health check did not reach ready with this
+    // image/policy. Wait for the native listener; the tests themselves must
+    // still establish real authenticated attachments and query wire state.
+    private static IContainer Build(string wireCrypt) =>
+        new ContainerBuilder("firebirdsql/firebird:5.0.4-bookworm")
+            .WithEnvironment("FIREBIRD_DATABASE", Database)
+            .WithEnvironment("FIREBIRD_USER", Username)
+            .WithEnvironment("FIREBIRD_PASSWORD", Password)
             .WithEnvironment("FIREBIRD_CONF_WireCrypt", wireCrypt)
+            .WithPortBinding(3050, true)
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(3050))
+            .WithOutputConsumer(Consume.RedirectStdoutAndStderrToConsole())
             .Build();
 
     public async ValueTask InitializeAsync()
@@ -25,7 +39,7 @@ public sealed class FirebirdWireCryptFixture : IAsyncLifetime
         await StartBoundedAsync(_disabled, "Disabled", ct);
     }
 
-    private static async Task StartBoundedAsync(FirebirdSqlContainer container, string policy, CancellationToken ct)
+    private static async Task StartBoundedAsync(IContainer container, string policy, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(4));
@@ -34,7 +48,8 @@ public sealed class FirebirdWireCryptFixture : IAsyncLifetime
         {
             await container.StartAsync(deadline.Token);
         }
-        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        catch (Exception ex) when (!ct.IsCancellationRequested &&
+            (ex is TimeoutException || ex is OperationCanceledException && deadline.IsCancellationRequested))
         {
             throw new TimeoutException($"Firebird WireCrypt={policy} fixture did not become ready within the startup deadline.", ex);
         }
@@ -44,14 +59,13 @@ public sealed class FirebirdWireCryptFixture : IAsyncLifetime
     internal FbConnection CreateConnection(bool serverRequiresEncryption, bool clientRequiresEncryption)
     {
         var container = serverRequiresEncryption ? _required : _disabled;
-        var endpoint = new FbConnectionStringBuilder(container.GetConnectionString());
         var model = new BuildDbConnectionModelBase
         {
-            Host = endpoint.DataSource,
-            Port = endpoint.Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            Username = endpoint.UserID,
-            Password = endpoint.Password,
-            Database = endpoint.Database,
+            Host = container.Hostname,
+            Port = container.GetMappedPublicPort(3050).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Username = Username,
+            Password = Password,
+            Database = Database,
             ExtraSettings = """{"WireCrypt":"Required"}"""
         };
         var provider = new FirebirdProvider();
