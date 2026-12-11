@@ -33,6 +33,22 @@ public class SecurityAndToolContractsTests
         Assert.Throws<ArgumentException>(() => ConnectionExtraSettings.Validate(json));
     }
 
+    [Theory]
+    [InlineData("Postgres")]
+    [InlineData("MySQL")]
+    public void ExtraSettings_AcceptsVerifiedTlsForSupportedProviders(string provider)
+    {
+        ConnectionExtraSettings.Validate("""{"SslMode":"VerifyFull"}""", provider);
+        ConnectionExtraSettings.Validate("""{"SslMode":"DriverDefault"}""", provider);
+    }
+
+    [Theory]
+    [InlineData("Sqlite", """{"SslMode":"VerifyFull"}""")]
+    [InlineData("Postgres", """{"SslMode":"Require"}""")]
+    [InlineData("MySQL", """{"SslMode":"VerifyFull","SslMode":"DriverDefault"}""")]
+    public void ExtraSettings_RejectsUnsupportedTlsSettings(string provider, string json) =>
+        Assert.Throws<ArgumentException>(() => ConnectionExtraSettings.Validate(json, provider));
+
     [Fact]
     public void BuiltInToolCatalog_IsSixCanonicalToolsWithExactlyFourSafeDefaults()
     {
