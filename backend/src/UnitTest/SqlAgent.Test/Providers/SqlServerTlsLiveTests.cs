@@ -1,6 +1,7 @@
 using System.Security.Authentication;
 using System.Text;
 using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Configurations;
 using HsSqlAgent.SqlCore.Models;
 using Microsoft.Data.SqlClient;
 using Testcontainers.MsSql;
@@ -32,7 +33,7 @@ public sealed class SqlServerTlsFixture : IAsyncLifetime
             .WithResourceMapping(Encoding.UTF8.GetBytes(configuration + "\n"), FilePath.Of("/var/opt/mssql/mssql.conf"), uid: 10001)
             .WithResourceMapping(FilePath.Of(Certificates.ServerCertificate), FilePath.Of("/var/opt/mssql/hsql-server.pem"), uid: 10001)
             .WithResourceMapping(FilePath.Of(Certificates.ServerKey), FilePath.Of("/var/opt/mssql/hsql-server.key"),
-                uid: 10001, fileMode: UnixFileMode.UserRead | UnixFileMode.UserWrite)
+                uid: 10001, fileMode: UnixFileModes.UserRead | UnixFileModes.UserWrite)
             .Build();
         try
         {
