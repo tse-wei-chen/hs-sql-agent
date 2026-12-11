@@ -81,10 +81,13 @@ public sealed class WebhookApprovalAdapterTests
         Assert.Equal(request.ApprovalFingerprint, envelope.Request.ApprovalFingerprint);
     }
 
-    [Fact]
-    public async Task Callback_ValidApproval_ForwardsExactCompletionToSink()
+    [Theory]
+    [InlineData("https", true)]
+    [InlineData("http", false)]
+    public async Task Callback_ValidApproval_ForwardsExactCompletionToSink(string scheme, bool requireHttps)
     {
         var options = CreateOptions();
+        options.RequireHttps = requireHttps;
         var payload = new WebhookApprovalCompletionPayload(
             "req-1",
             new string('a', 64),
@@ -94,6 +97,7 @@ public sealed class WebhookApprovalAdapterTests
         var body = JsonSerializer.SerializeToUtf8Bytes(payload, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var context = CreateCallbackContext(body, timestamp, options);
+        context.Request.Scheme = scheme;
         var sink = new RecordingCompletionSink(new(
             DmlApprovalCompletionStatus.Executed,
             "executed",
@@ -111,6 +115,47 @@ public sealed class WebhookApprovalAdapterTests
         Assert.Equal(new string('a', 64), sink.Completion.ApprovalFingerprint);
         Assert.Equal("reviewer@example.test", sink.Completion.ApproverIdentity);
         Assert.Equal("EXT-42", sink.Completion.ExternalReference);
+    }
+
+    [Fact]
+    public async Task Callback_SignedPlaintextWithForgedForwarding_IsRejectedBeforeReadingBody()
+    {
+        var options = CreateOptions();
+        var body = JsonSerializer.SerializeToUtf8Bytes(
+            new WebhookApprovalCompletionPayload("req-1", new string('a', 64), WebhookApprovalDecision.Approved),
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var context = CreateCallbackContext(body, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), options);
+        context.Request.Scheme = "http";
+        context.Request.Headers["X-Forwarded-Proto"] = "https";
+        context.Request.Headers["Forwarded"] = "proto=https";
+        var sink = new RecordingCompletionSink(new(DmlApprovalCompletionStatus.Executed, "unexpected"));
+
+        var result = await WebhookApprovalEndpointRouteBuilderExtensions.HandleCallbackAsync(
+            context.Request, sink, Options.Create(options), TestContext.Current.CancellationToken);
+
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
+        Assert.Equal("no-store", context.Response.Headers.CacheControl.ToString());
+        Assert.Equal(0L, context.Request.Body.Position);
+        Assert.Null(sink.Completion);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Provider_RejectsPlaintextConfigurationBeforeSending(bool plaintextEndpoint)
+    {
+        var options = CreateOptions();
+        if (plaintextEndpoint) options.Endpoint = new Uri("http://approval.example.test/requests");
+        else options.CallbackUrl = new Uri("http://sql-agent.example.test/callback");
+        var handler = new RecordingHandler();
+        using var client = new HttpClient(handler);
+        var provider = new WebhookDmlApprovalProvider(client, Options.Create(options));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await provider.RequestApprovalAsync(CreateApprovalRequest(), TestContext.Current.CancellationToken);
+        });
+        Assert.Null(handler.Body);
     }
 
     [Fact]
@@ -202,6 +247,7 @@ public sealed class WebhookApprovalAdapterTests
         WebhookApprovalOptions options)
     {
         var context = new DefaultHttpContext();
+        context.Request.Scheme = "https";
         context.Request.Body = new MemoryStream(body);
         context.Request.ContentLength = body.Length;
         context.Request.ContentType = "application/json";
