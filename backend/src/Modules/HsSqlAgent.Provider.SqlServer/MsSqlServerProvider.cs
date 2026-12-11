@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text.Json;
 using Dapper;
 using Microsoft.Data.SqlClient;
 using HsSqlAgent.Provider.Abstractions;
@@ -21,23 +22,38 @@ public class MsSqlServerProvider :
             DataSource = model.Host,
             UserID = model.Username,
             Password = model.Password,
-            InitialCatalog = model.Database
+            InitialCatalog = model.Database,
+            Encrypt = SqlConnectionEncryptOption.Mandatory,
+            TrustServerCertificate = false
         };
         if (!string.IsNullOrEmpty(model.Port)) builder.DataSource += $",{model.Port}";
-        if (!string.IsNullOrEmpty(model.ExtraSettings))
+        if (!string.IsNullOrWhiteSpace(model.ExtraSettings))
         {
+            const string error = "ExtraSettings accepts only unique Encrypt and TrustServerCertificate boolean values.";
             try
             {
-                var settings = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>(model.ExtraSettings);
-                if (settings != null)
+                using var settings = JsonDocument.Parse(model.ExtraSettings);
+                if (settings.RootElement.ValueKind != JsonValueKind.Object)
+                    throw new ArgumentException(error, nameof(model.ExtraSettings));
+
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var property in settings.RootElement.EnumerateObject())
                 {
-                    if (settings.TryGetValue("TrustServerCertificate", out var trust) && bool.TryParse(trust.ToString(), out var trustValue))
-                        builder.TrustServerCertificate = trustValue;
-                    if (settings.TryGetValue("Encrypt", out var encrypt) && bool.TryParse(encrypt.ToString(), out var encryptValue))
-                        builder.Encrypt = encryptValue;
+                    if (!seen.Add(property.Name) ||
+                        property.Name is not ("Encrypt" or "TrustServerCertificate") ||
+                        property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        throw new ArgumentException(error, nameof(model.ExtraSettings));
+
+                    if (property.Name == "Encrypt")
+                        builder.Encrypt = property.Value.GetBoolean();
+                    else
+                        builder.TrustServerCertificate = property.Value.GetBoolean();
                 }
             }
-            catch { }
+            catch (JsonException)
+            {
+                throw new ArgumentException(error, nameof(model.ExtraSettings));
+            }
         }
         return builder.ConnectionString;
     }

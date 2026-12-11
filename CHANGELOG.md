@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### SQL Server structured connection transport
+
+- New Admin connection forms and structured SQL Server connections default to mandatory encryption and certificate validation. Preserve explicit existing settings without rewriting stored connections, warn when encryption or certificate validation is weakened, and reject invalid, duplicate or unsupported JSON options at the provider boundary without exposing parser input. Direct raw connection strings and other database providers retain their existing contracts. Legacy insecure options require operator review; no claim that all outbound connections are TLS-verified.
+
 ### Webhook approval transport boundary
 
 - Enforce the existing Webhook `RequireHttps` policy on actual incoming callbacks in standard, embedded and modular hosting; reject plaintext before body or signature processing, without redirect, and mark callback responses no-store. Retain the existing explicit local-development opt-out, HMAC and durable approval lifecycle. Outbound endpoint and callback URL validation, disabled redirects and platform TLS validation are retained. Trusted proxy configuration and network isolation remain host responsibilities; database, Redis, SMTP and OIDC outbound transport remain separate review items.
