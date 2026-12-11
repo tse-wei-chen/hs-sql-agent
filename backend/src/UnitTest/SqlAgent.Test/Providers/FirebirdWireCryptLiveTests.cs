@@ -21,8 +21,24 @@ public sealed class FirebirdWireCryptFixture : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         var ct = TestContext.Current.CancellationToken;
-        await _required.StartAsync(ct);
-        await _disabled.StartAsync(ct);
+        await StartBoundedAsync(_required, "Required", ct);
+        await StartBoundedAsync(_disabled, "Disabled", ct);
+    }
+
+    private static async Task StartBoundedAsync(FirebirdSqlContainer container, string policy, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromMinutes(4));
+        Console.WriteLine($"Starting Firebird WireCrypt={policy} fixture.");
+        try
+        {
+            await container.StartAsync(deadline.Token);
+        }
+        catch (OperationCanceledException ex) when (!ct.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Firebird WireCrypt={policy} fixture did not become ready within the startup deadline.", ex);
+        }
+        Console.WriteLine($"Firebird WireCrypt={policy} fixture ready.");
     }
 
     internal FbConnection CreateConnection(bool serverRequiresEncryption, bool clientRequiresEncryption)
@@ -64,6 +80,10 @@ public sealed class FirebirdWireCryptFixture : IAsyncLifetime
     }
 }
 
+[CollectionDefinition("Firebird WireCrypt", DisableParallelization = true)]
+public sealed class FirebirdWireCryptCollection { }
+
+[Collection("Firebird WireCrypt")]
 public sealed class FirebirdWireCryptLiveTests(FirebirdWireCryptFixture fixture)
     : IClassFixture<FirebirdWireCryptFixture>
 {
@@ -79,7 +99,9 @@ public sealed class FirebirdWireCryptLiveTests(FirebirdWireCryptFixture fixture)
         // Same host, credentials and database must be reachable with an
         // explicitly unencrypted control, not merely a generic failed open.
         await AssertWireStateAsync(serverRequiresEncryption: false, clientRequiresEncryption: false, expected: false);
-        var ct = TestContext.Current.CancellationToken;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        var ct = deadline.Token;
         await using var connection = fixture.CreateConnection(serverRequiresEncryption: false, clientRequiresEncryption: true);
         var error = await Assert.ThrowsAsync<FbException>(() => connection.OpenAsync(ct));
         // isc_wirecrypt_incompatible: not a login, DNS or timeout failure.
@@ -90,7 +112,9 @@ public sealed class FirebirdWireCryptLiveTests(FirebirdWireCryptFixture fixture)
 
     private async Task AssertWireStateAsync(bool serverRequiresEncryption, bool clientRequiresEncryption, bool expected)
     {
-        var ct = TestContext.Current.CancellationToken;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        var ct = deadline.Token;
         await using var connection = fixture.CreateConnection(serverRequiresEncryption, clientRequiresEncryption);
         await connection.OpenAsync(ct);
         await using var command = connection.CreateCommand();
