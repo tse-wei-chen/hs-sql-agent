@@ -57,6 +57,18 @@ public sealed class HsSqlAgentRegistrationBuilder
         return this;
     }
 
+    /// <summary>
+    /// Allows unencrypted HTTP only for the intentionally local deployment profile
+    /// (localhost or 127.0.0.1 Host). The host must bind or publish the listener
+    /// exclusively to loopback; this is not a substitute for network isolation.
+    /// Applies independently of the selected identity mode.
+    /// </summary>
+    public HsSqlAgentRegistrationBuilder WithLoopbackHttp()
+    {
+        _state.AllowLoopbackHttp = true;
+        return this;
+    }
+
     internal string MountPrefix => _state.MountPrefix;
     internal string ExternalPathBase => _state.ExternalPathBase;
     internal string PublicMountPrefix => _state.ExternalPathBase + _state.MountPrefix;
@@ -106,6 +118,7 @@ public sealed class HsSqlAgentRegistrationBuilder
 internal sealed class HsSqlAgentRegistrationState(HsSqlAgentServiceOptions? legacyOptions)
 {
     internal HsSqlAgentServiceOptions? LegacyOptions { get; } = legacyOptions;
+    internal bool AllowLoopbackHttp { get; set; }
     internal string MountPrefix { get; set; } = string.Empty;
     internal string ExternalPathBase { get; set; } = string.Empty;
     internal HashSet<string> RegisteredFeatures { get; } = new(StringComparer.Ordinal);

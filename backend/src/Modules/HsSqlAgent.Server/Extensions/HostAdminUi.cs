@@ -49,7 +49,8 @@ internal static class HostAdminUi
         IHsSqlAgentPermissionAuthorizer authorizer, CancellationToken cancellationToken)
     {
         context.Response.Headers.CacheControl = "no-store";
-        if (!IsBrowserRequest(context.Request, requireOrigin: false) ||
+        if (!HsSqlAgentTransport.IsAllowed(context.Request) ||
+            !IsBrowserRequest(context.Request, requireOrigin: false) ||
             context.Request.Headers.ContainsKey("X-API-Key"))
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         if (context.User.Identity?.IsAuthenticated != true)
