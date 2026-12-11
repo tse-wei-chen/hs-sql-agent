@@ -50,7 +50,7 @@ public sealed class MountedHostContractTests
                 Database = Path.Combine(directory.FullName, "target.db"),
                 McpKeys = [new() { BootstrapId = "mount-key", Key = Key, AllowedTools = "execute_query_sql" }]
             });
-            builder.Services.AddHsSqlAgentCore(options).WithMountPath("/sql-agent")
+            builder.Services.AddHsSqlAgentCore(options).WithMountPath("/sql-agent").WithLoopbackHttp()
                 .AddHsSqlAgentHostAuthorization(Policy)
                 .AddHsSqlAgentAdminApi()
                 .AddHsSqlAgentMcp();
