@@ -13,7 +13,7 @@ public sealed class NativeTransportSettingsTests
     [InlineData(null, false)]
     public void Oracle_UsesExplicitTcpsAndDnMatchingOrPreservesLegacy(string? settings, bool tcps)
     {
-        var model = new BuildDbConnectionModelBase { Host = "db.example.test", Port = "2484", Database = "app.example.test", ExtraSettings = settings };
+        var model = new BuildDbConnectionModelBase { Host = "db.example.test", Port = "2484", Database = "app.example.test", Username = "test_user", Password = "fixture-only", ExtraSettings = settings };
         var source = new OracleConnectionStringBuilder(new OracleProvider().BuildConnectionString(model)).DataSource;
         Assert.Equal(tcps
             ? "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST=db.example.test)(PORT=2484))(CONNECT_DATA=(SERVICE_NAME=app.example.test))(SECURITY=(SSL_SERVER_DN_MATCH=YES)))"
@@ -27,7 +27,7 @@ public sealed class NativeTransportSettingsTests
     [InlineData("db.example.test", "65536", "app")]
     public void Oracle_TcpsRejectsDescriptorInjectionAndInvalidPort(string host, string port, string database)
     {
-        var model = new BuildDbConnectionModelBase { Host = host, Port = port, Database = database, ExtraSettings = """{"OracleTls":"Tcps"}""" };
+        var model = new BuildDbConnectionModelBase { Host = host, Port = port, Database = database, Username = "test_user", Password = "fixture-only", ExtraSettings = """{"OracleTls":"Tcps"}""" };
         Assert.Throws<ArgumentException>(() => new OracleProvider().BuildConnectionString(model));
     }
 
@@ -38,7 +38,7 @@ public sealed class NativeTransportSettingsTests
     [InlineData(null, false)]
     public void Firebird_UsesNativeRequiredOrPreservesLegacy(string? settings, bool required)
     {
-        var model = new BuildDbConnectionModelBase { Host = "db.example.test", Database = "app", ExtraSettings = settings };
+        var model = new BuildDbConnectionModelBase { Host = "db.example.test", Database = "app", Username = "test_user", Password = "fixture-only", ExtraSettings = settings };
         var result = new FbConnectionStringBuilder(new FirebirdProvider().BuildConnectionString(model));
         Assert.Equal(required ? FbWireCrypt.Required : new FbConnectionStringBuilder().WireCrypt, result.WireCrypt);
     }
@@ -48,7 +48,7 @@ public sealed class NativeTransportSettingsTests
     [InlineData("""{"WireCrypt":"Disabled"}""")]
     public void NativeProviders_RejectAmbiguousOrUnsupportedSettings(string settings)
     {
-        var model = new BuildDbConnectionModelBase { Host = "db.example.test", Database = "app", ExtraSettings = settings };
+        var model = new BuildDbConnectionModelBase { Host = "db.example.test", Database = "app", Username = "test_user", Password = "fixture-only", ExtraSettings = settings };
         Assert.Throws<ArgumentException>(() => new OracleProvider().BuildConnectionString(model));
         Assert.Throws<ArgumentException>(() => new FirebirdProvider().BuildConnectionString(model));
     }
