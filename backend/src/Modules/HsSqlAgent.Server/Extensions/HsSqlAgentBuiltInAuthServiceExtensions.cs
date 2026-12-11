@@ -58,6 +58,10 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                  !string.Equals(resetUrl.AbsolutePath, builder.PublicMountPrefix + "/reset-password", StringComparison.Ordinal)))
                 throw new InvalidOperationException("Configure the externally reachable prefixed password reset URL before enabling SMTP.");
         }
+        ConfigurePasswordReset(new PasswordResetSettings());
+        if (options.EnterpriseIdentity.OidcEnabled)
+            AuthOutboundTransportPolicy.ValidateAuthority(options.EnterpriseIdentity.Authority,
+                options.EnterpriseIdentity.RequireHttpsMetadata);
         if (!builder.TryRegister("built-in-auth")) return builder;
 
         var adminStore = builder.GetRequiredOptions<HsSqlAgentAdminStoreOptions>();
@@ -98,8 +102,9 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             jwt.SignInLockoutThreshold = options.Jwt.SignInLockoutThreshold;
             jwt.SignInLockoutMinutes = options.Jwt.SignInLockoutMinutes;
         });
-        services.Configure<PasswordResetSettings>(reset =>
+        void ConfigurePasswordReset(PasswordResetSettings reset)
         {
+            reset.RequireSecureTransport = options.PasswordReset.RequireSecureTransport;
             reset.BaseUrl = options.PasswordReset.BaseUrl;
             reset.ExpirationMinutes = options.PasswordReset.ExpirationMinutes;
             reset.SmtpHost = options.PasswordReset.SmtpHost;
@@ -108,7 +113,9 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             reset.SmtpUsername = options.PasswordReset.SmtpUsername;
             reset.SmtpPassword = options.PasswordReset.SmtpPassword;
             reset.SmtpFrom = options.PasswordReset.SmtpFrom;
-        });
+            reset.ValidateTransport();
+        }
+        services.Configure<PasswordResetSettings>(ConfigurePasswordReset);
         services.Configure<EnterpriseIdentitySettings>(identity =>
         {
             var source = options.EnterpriseIdentity;
@@ -273,6 +280,21 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                 oidc.ClientId = source.ClientId;
                 oidc.ClientSecret = source.ClientSecret;
                 oidc.RequireHttpsMetadata = source.RequireHttpsMetadata;
+                if (source.RequireHttpsMetadata)
+                {
+                    oidc.BackchannelHttpHandler = new OidcHttpsBackchannelHandler();
+                    oidc.Events.OnRedirectToIdentityProvider = context =>
+                    {
+                        AuthOutboundTransportPolicy.RequireHttpsEndpoint(context.ProtocolMessage.IssuerAddress);
+                        return Task.CompletedTask;
+                    };
+                    oidc.Events.OnRedirectToIdentityProviderForSignOut = context =>
+                    {
+                        if (!string.IsNullOrEmpty(context.ProtocolMessage.IssuerAddress))
+                            AuthOutboundTransportPolicy.RequireHttpsEndpoint(context.ProtocolMessage.IssuerAddress);
+                        return Task.CompletedTask;
+                    };
+                }
                 oidc.ResponseType = "code";
                 oidc.UsePkce = true;
                 oidc.SaveTokens = false;

@@ -22,6 +22,7 @@ public class PasswordResetService(
 
     public async Task RequestAsync(ForgotPasswordRequest request, CancellationToken cancellationToken = default)
     {
+        _settings.ValidateTransport();
         var normalized = AuthService.NormalizeEmail(request.Email);
         var member = await context.Members.FirstOrDefaultAsync(x => x.NormalizedMail == normalized && x.IsActive, cancellationToken);
         if (member is null) return;
