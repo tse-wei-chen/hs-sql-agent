@@ -3,7 +3,9 @@ namespace Common.Services;
 
 public static class ConnectionExtraSettings
 {
-    public static void Validate(string? value, string? provider = null)
+    public static void Validate(string? value) => Validate(value, null);
+
+    public static void Validate(string? value, string? provider)
     {
         if (string.IsNullOrWhiteSpace(value)) return;
         try
