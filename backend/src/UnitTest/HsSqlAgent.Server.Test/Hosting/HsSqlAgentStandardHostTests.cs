@@ -489,6 +489,30 @@ public sealed class HsSqlAgentStandardHostTests
         Assert.DoesNotContain("sensitive,abortConnect", error.ToString(), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("redis:6379,ssl=false", false)]
+    [InlineData("redis:6380,ssl=true", true)]
+    public void NamedConnections_StrictRedisPolicyChecksResolvedConfiguration(string connection, bool valid)
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["RequireRedisTls"] = "true";
+        builder.Configuration["CacheConfig:Connection"] = "redis-main";
+        builder.Configuration["Connections:redis-main:Provider"] = "Redis";
+        builder.Configuration["Connections:redis-main:ConnectionString"] = connection;
+        if (valid) builder.AddHsSqlAgentStandardHost();
+        else Assert.Contains("Cache requires", Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentStandardHost()).Message);
+    }
+
+    [Fact]
+    public void StandardHost_StrictAdminStoreRejectsUnverifiedPostgres()
+    {
+        var builder = CreateBuilder();
+        builder.Configuration["AdminDatabase:Provider"] = "Postgres";
+        builder.Configuration["AdminDatabase:ConnectionString"] = "Host=db.example.test;SSL Mode=Require";
+        builder.Configuration["AdminDatabase:RequireTls"] = "true";
+        Assert.Contains("AdminStore requires", Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentStandardHost()).Message);
+    }
+
     [Fact]
     public void NamedConnections_DoNotImplicitlyEnableOrSupplyOtherCapabilities()
     {
