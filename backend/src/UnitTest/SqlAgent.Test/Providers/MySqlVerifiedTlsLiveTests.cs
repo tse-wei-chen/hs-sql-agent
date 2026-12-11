@@ -1,3 +1,4 @@
+using DotNet.Testcontainers.Builders;
 using HsSqlAgent.SqlCore.Models;
 using MySql.Data.MySqlClient;
 using Testcontainers.MySql;
@@ -24,15 +25,25 @@ public sealed class MySqlVerifiedTlsFixture : IAsyncLifetime
             .WithDatabase(Database)
             .WithUsername(Username)
             .WithPassword(Password)
-            .WithResourceMapping(Certificates.TrustedRoot, "/tmp/hsql-root.pem")
-            .WithResourceMapping(Certificates.ServerCertificate, "/tmp/hsql-server.pem")
-            .WithResourceMapping(Certificates.ServerKey, "/tmp/hsql-server.key")
+            .WithResourceMapping(FilePath.Of(Certificates.TrustedRoot), FilePath.Of("/tmp/hsql-root.pem"))
+            .WithResourceMapping(FilePath.Of(Certificates.ServerCertificate), FilePath.Of("/tmp/hsql-server.pem"))
+            .WithResourceMapping(FilePath.Of(Certificates.ServerKey), FilePath.Of("/tmp/hsql-server.key"))
             .WithEntrypoint("/bin/sh", "-ec",
                 "mkdir -p /etc/hsql-tls; cp /tmp/hsql-root.pem /tmp/hsql-server.pem /tmp/hsql-server.key /etc/hsql-tls/; chown -R mysql:mysql /etc/hsql-tls; chmod 600 /etc/hsql-tls/hsql-server.key; exec docker-entrypoint.sh \"$@\"", "--")
             .WithCommand("mysqld", "--ssl-ca=/etc/hsql-tls/hsql-root.pem",
                 "--ssl-cert=/etc/hsql-tls/hsql-server.pem", "--ssl-key=/etc/hsql-tls/hsql-server.key")
             .Build();
-        await _container.StartAsync(TestContext.Current.CancellationToken);
+        try
+        {
+            await _container.StartAsync(TestContext.Current.CancellationToken);
+        }
+        catch (Exception error)
+        {
+            // Fixture-only credentials and generated certificates. Capture
+            // the actual server startup failure before xUnit disposes it.
+            var (stdout, stderr) = await _container.GetLogsAsync();
+            throw new InvalidOperationException("MySQL TLS fixture startup failed.\n" + stdout + "\n" + stderr, error);
+        }
     }
 
     internal string ConnectionString(bool wrongHost = false, bool wrongRoot = false)
