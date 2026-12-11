@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Authentication outbound transport
+
+- With SMTP configured, password reset requires STARTTLS and a query-free HTTPS reset URL by default (`PasswordReset:RequireSecureTransport`); explicitly set false only for reviewed isolated development or legacy use. HTTP(S) URLs with user information or fragments remain invalid. Native SMTP certificate validation is retained; no custom certificate bypass. Existing no-SMTP deployments are unaffected.
+- OIDC `RequireHttpsMetadata=true` now validates the configured authority and enforces HTTPS on the native framework backchannel and browser authorization/sign-out endpoints; automatic redirects are disabled and 3xx backchannel responses rejected. Explicit false retains development behavior. Existing PKCE and mounted callback checks remain. Operators must configure final HTTPS endpoints, trusted certificates and verify actual network handshakes.
+
 ### Infrastructure transport policy
 
 - Opt in to `AdminDatabase:RequireTls` for PostgreSQL Admin/Auth Store and `RequireRedisTls` for all six enabled Redis runtime capabilities. Effective named, legacy and modular options are checked at registration, before network access, using native driver parsing; local SQLite and Memory remain supported. Strict PostgreSQL requires VerifyFull, rejects Unix sockets and disables Npgsql 10 GSS transport negotiation so TLS is actually selected. Managed PostgreSQL VerifyFull also disables GSS negotiation on .NET 10 and rejects Unix sockets. Existing omitted policies retain compatibility; configure trusted CA/host identity and test real connections before production. No raw SQL target connection string enforcement.

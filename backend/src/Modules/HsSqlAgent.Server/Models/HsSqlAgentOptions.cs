@@ -26,6 +26,7 @@ public class HsSqlAgentServiceOptions
     public int SignInLockoutMinutes { get; set; } = 15;
     public string PasswordResetBaseUrl { get; set; } = "http://localhost:3000/reset-password";
     public int PasswordResetExpirationMinutes { get; set; } = 30;
+    public bool PasswordResetRequireSecureTransport { get; set; } = true;
     public string SmtpHost { get; set; } = string.Empty;
     public int SmtpPort { get; set; } = 587;
     public bool SmtpEnableSsl { get; set; } = true;
@@ -169,6 +170,7 @@ public sealed class HsSqlAgentBuiltInAuthOptions
         options.Jwt.SignInLockoutMinutes = legacy.SignInLockoutMinutes;
         options.PasswordReset.BaseUrl = legacy.PasswordResetBaseUrl;
         options.PasswordReset.ExpirationMinutes = legacy.PasswordResetExpirationMinutes;
+        options.PasswordReset.RequireSecureTransport = legacy.PasswordResetRequireSecureTransport;
         options.PasswordReset.SmtpHost = legacy.SmtpHost;
         options.PasswordReset.SmtpPort = legacy.SmtpPort;
         options.PasswordReset.SmtpEnableSsl = legacy.SmtpEnableSsl;
@@ -218,6 +220,7 @@ public sealed class HsSqlAgentJwtOptions
 
 public sealed class HsSqlAgentPasswordResetOptions
 {
+    public bool RequireSecureTransport { get; set; } = true;
     public string BaseUrl { get; set; } = "http://localhost:3000/reset-password";
     public int ExpirationMinutes { get; set; } = 30;
     public string SmtpHost { get; set; } = string.Empty;
