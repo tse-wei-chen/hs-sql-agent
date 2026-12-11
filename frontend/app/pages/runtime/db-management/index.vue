@@ -54,6 +54,7 @@ import { useForm } from "vee-validate";
 import {
   buildDbConnectionTestRequest,
   requiresDbPassword,
+  readDbTransportSettings,
   connectionIdentityChanged,
 } from "@/lib/db-management";
 
@@ -83,8 +84,7 @@ const { meta, values, setValues, setFieldValue, resetForm: resetVeeForm, handleS
     username: "",
     password: "",
     database: "",
-    TrustServerCertificate: false,
-    Encrypt: false,
+    ...readDbTransportSettings(),
   },
 })
 
@@ -137,7 +137,6 @@ const resetForm = () => {
 const startEdit = (db: DbManagement) => {
   connectionTestResult.value = null;
   editingId.value = db.id;
-  const extraSettings = db.extraSettings ? JSON.parse(db.extraSettings) : {}
   const saved: DbFormValues = {
     name: db.name,
     sqlProvider: db.sqlProvider || "Mysql",
@@ -146,8 +145,7 @@ const startEdit = (db: DbManagement) => {
     username: db.username || "",
     password: "",
     database: db.database || "",
-    TrustServerCertificate: extraSettings.TrustServerCertificate ?? false,
-    Encrypt: extraSettings.Encrypt ?? false,
+    ...readDbTransportSettings(db.extraSettings),
   };
   savedConnection.value = saved;
   savedExtraSettings.value = db.extraSettings ?? undefined;
@@ -364,7 +362,7 @@ onMounted(load);
                     for="trustServerCertificate"
                     class="text-sm font-medium leading-none cursor-pointer"
                   >
-                    Trust Server Certificate
+                    Trust Server Certificate (skip validation)
                   </Label>
                 </div>
                 <div class="flex items-center space-x-2">
@@ -377,10 +375,13 @@ onMounted(load);
                     for="encrypt"
                     class="text-sm font-medium leading-none cursor-pointer"
                   >
-                    Encrypt Connection
+                    Require Encryption
                   </Label>
                 </div>
               </div>
+              <p v-if="!values.Encrypt || values.TrustServerCertificate" class="text-sm text-destructive">
+                This connection permits weaker transport security. Use only in an explicitly isolated development or trusted legacy environment.
+              </p>
             </Field>
           </FieldGroup>
 

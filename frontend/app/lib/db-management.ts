@@ -11,6 +11,14 @@ export interface DbConnectionFormValues {
   Encrypt: boolean;
 }
 
+export const readDbTransportSettings = (extraSettings?: string | null): Pick<DbConnectionFormValues, "TrustServerCertificate" | "Encrypt"> => {
+  const settings = extraSettings ? JSON.parse(extraSettings) : {};
+  return {
+    TrustServerCertificate: settings.TrustServerCertificate ?? false,
+    Encrypt: settings.Encrypt ?? true,
+  };
+};
+
 export const requiresDbPassword = (sqlProvider: string): boolean =>
   sqlProvider !== "Sqlite";
 
