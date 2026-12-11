@@ -27,7 +27,13 @@ public static class WebhookApprovalEndpointRouteBuilderExtensions
         CancellationToken cancellationToken)
     {
         var options = optionsAccessor.Value;
+        request.HttpContext.Response.Headers.CacheControl = "no-store";
         WebhookApprovalServiceCollectionExtensions.ValidateOptions(options);
+
+        // Use only the host-resolved scheme. Trusted proxy forwarding, if
+        // needed, must be configured by the host before this endpoint.
+        if (options.RequireHttps && !request.IsHttps)
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
 
         if (!request.Headers.TryGetValue(WebhookApprovalHeaders.Event, out var eventHeader)
             || !string.Equals(eventHeader.ToString(), WebhookApprovalEvents.ApprovalCompleted, StringComparison.Ordinal))

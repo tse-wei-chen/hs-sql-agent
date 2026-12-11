@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Webhook approval transport boundary
+
+- Enforce the existing Webhook `RequireHttps` policy on actual incoming callbacks in standard, embedded and modular hosting; reject plaintext before body or signature processing, without redirect, and mark callback responses no-store. Retain the existing explicit local-development opt-out, HMAC and durable approval lifecycle. Outbound endpoint and callback URL validation, disabled redirects and platform TLS validation are retained. Trusted proxy configuration and network isolation remain host responsibilities; database, Redis, SMTP and OIDC outbound transport remain separate review items.
+
 ### Inbound credential transport boundary
 
 - Require HTTPS for HsSqlAgent-owned Admin MVC (including legacy Bearer and Management keys), host-session projection, OIDC callback and MCP. Reject plaintext before owned authorization/credential handling without redirect. Share the existing explicit localhost/127.0.0.1 HTTP exception across identity modes and retain the original built-in option; standard/embedded hosts use Authentication:AllowLoopbackHttp, modular integrations can explicitly use WithLoopbackHttp(). No raw forwarding-header trust is added; the host must configure trusted proxy forwarding before the protected surfaces. Local opt-in requires loopback-only network exposure and is not proof of TLS. Host routes, static assets, readiness and webhook callbacks have separate contracts. Outbound TLS and callback transport remain separate review items.

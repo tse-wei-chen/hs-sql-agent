@@ -153,7 +153,25 @@ try
             denied.Headers.Contains("Set-Cookie"))
             throw new InvalidOperationException("Default transport policy admitted plaintext or trusted a forged forwarding header: " + path);
     }
-    Console.WriteLine("Strict transport boundary: HTTP Admin and MCP rejected despite loopback Host and forged forwarded scheme.");
+    var signedBody = JsonSerializer.SerializeToUtf8Bytes(
+        new WebhookApprovalCompletionPayload("unknown-strict-smoke", new string('A', 64), WebhookApprovalDecision.Rejected),
+        new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    var signedTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    using var signedPlaintext = new HttpRequestMessage(HttpMethod.Post, "/api/hs-sql-agent/approvals/webhook")
+    {
+        Content = new ByteArrayContent(signedBody)
+    };
+    signedPlaintext.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+    signedPlaintext.Headers.Add(WebhookApprovalHeaders.Event, WebhookApprovalEvents.ApprovalCompleted);
+    signedPlaintext.Headers.Add(WebhookApprovalHeaders.Timestamp, signedTimestamp.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    signedPlaintext.Headers.Add(WebhookApprovalHeaders.Signature, WebhookApprovalSignature.Compute(
+        "smoke-webhook-secret-that-is-at-least-32-bytes", WebhookApprovalEvents.ApprovalCompleted, signedTimestamp, signedBody));
+    signedPlaintext.Headers.Add("Forwarded", "proto=https");
+    signedPlaintext.Headers.Add("X-Forwarded-Proto", "https");
+    using var deniedCallback = await rootClient.SendAsync(signedPlaintext);
+    if (deniedCallback.StatusCode != HttpStatusCode.Forbidden || deniedCallback.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Default webhook policy admitted signed plaintext or trusted a forged forwarding header.");
+    Console.WriteLine("Strict transport boundary: HTTP Admin, MCP and signed webhook rejected despite loopback Host and forged forwarded scheme.");
 }
 finally { await standardApp.StopAsync(); }
 
@@ -1148,7 +1166,11 @@ var cookieBuilder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     EnvironmentName = Environments.Development
 });
-cookieBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+cookieBuilder.WebHost.ConfigureKestrel(options =>
+{
+    options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(uiCertificate));
+    options.Listen(IPAddress.Loopback, 0);
+});
 cookieBuilder.Services.AddAuthentication("Host.Cookie").AddCookie("Host.Cookie");
 cookieBuilder.Services.AddAuthorization(options => options.AddPolicy("Host.SqlAgentUi", policy =>
     policy.RequireAuthenticatedUser().RequireAssertion(context =>
@@ -1239,9 +1261,16 @@ try
     using var noMcpKey = await client.PostAsync("/gateway/embedded/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
     if (noMcpKey.StatusCode != HttpStatusCode.Unauthorized)
         throw new InvalidOperationException("Host cookie bypassed MCP machine-key authentication.");
-    // A separate client has no host cookie, UI header or Origin. Only the
-    // callback's own HMAC/timestamp contract can admit this machine request.
-    using var machine = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = new Uri(address) };
+    // A separate HTTPS client has no host cookie, UI header or Origin.
+    // Trust only this smoke's ephemeral certificate.
+    var callbackAddress = cookieApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
+        .Addresses.Single(value => value.StartsWith("https://127.0.0.1:", StringComparison.Ordinal));
+    using var machine = new HttpClient(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+            certificate?.Thumbprint == uiCertificate.Thumbprint
+    }) { BaseAddress = new Uri(callbackAddress) };
     var callbackBody = JsonSerializer.SerializeToUtf8Bytes(
         new WebhookApprovalCompletionPayload("unknown-mounted-smoke", new string('A', 64), WebhookApprovalDecision.Rejected),
         new JsonSerializerOptions(JsonSerializerDefaults.Web));
@@ -1262,7 +1291,7 @@ try
     if (invalidSignature.StatusCode != HttpStatusCode.Unauthorized)
         throw new InvalidOperationException("Mounted machine callback did not reject an invalid signature.");
     using var validSignature = await SendCallback(callback, signature);
-    if (validSignature.StatusCode != HttpStatusCode.NotFound ||
+    if (validSignature.StatusCode != HttpStatusCode.NotFound || validSignature.Headers.CacheControl?.NoStore != true ||
         !(await validSignature.Content.ReadAsStringAsync()).Contains("DML approval request was not found", StringComparison.Ordinal))
         throw new InvalidOperationException("Signed mounted callback did not reach the real durable approval lifecycle.");
     foreach (var alias in new[] { "/embedded/webhooks/approvals", "/api/hs-sql-agent/approvals/webhook" })
