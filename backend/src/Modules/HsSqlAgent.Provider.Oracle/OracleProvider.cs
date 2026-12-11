@@ -1,4 +1,6 @@
 using System.Data.Common;
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Dapper;
 using Oracle.ManagedDataAccess.Client;
 using HsSqlAgent.Provider.Abstractions;
@@ -11,13 +13,31 @@ public class OracleProvider : SqlProviderBase, IProviderConnectionMetadataReader
 
     public override string BuildConnectionString(BuildDbConnectionModelBase model)
     {
+        var tcps = RequiresNativeTransport(model.ExtraSettings, "OracleTls", "Tcps");
         var builder = new OracleConnectionStringBuilder
         {
-            DataSource = $"{model.Host}:{(string.IsNullOrEmpty(model.Port) ? "1521" : model.Port)}/{model.Database}",
+            DataSource = tcps ? BuildTcpsDataSource(model) :
+                $"{model.Host}:{(string.IsNullOrEmpty(model.Port) ? "1521" : model.Port)}/{model.Database}",
             UserID = model.Username,
             Password = model.Password
         };
         return builder.ConnectionString;
+    }
+
+    private static string BuildTcpsDataSource(BuildDbConnectionModelBase model)
+    {
+        // Never concatenate arbitrary Oracle Net syntax into a secure descriptor.
+        // This structured profile accepts DNS/IPv4 hosts and simple service names.
+        const string atom = @"\A[A-Za-z0-9][A-Za-z0-9._-]*\z";
+        if (string.IsNullOrEmpty(model.Host) || !Regex.IsMatch(model.Host, atom) ||
+            string.IsNullOrEmpty(model.Database) || !Regex.IsMatch(model.Database, atom) ||
+            !int.TryParse(string.IsNullOrEmpty(model.Port) ? "2484" : model.Port,
+                NumberStyles.None, CultureInfo.InvariantCulture, out var port) ||
+            port is < 1 or > 65535)
+            throw new ArgumentException("TCPS requires a simple host and service name and a valid port.");
+
+        return $"(DESCRIPTION=(ADDRESS=(PROTOCOL=TCPS)(HOST={model.Host})(PORT={port.ToString(CultureInfo.InvariantCulture)}))" +
+               $"(CONNECT_DATA=(SERVICE_NAME={model.Database}))(SECURITY=(SSL_SERVER_DN_MATCH=YES)))";
     }
 
     public override DbConnection CreateConnection(string? connectionString) => new OracleConnection(connectionString);

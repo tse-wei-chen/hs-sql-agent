@@ -23,6 +23,8 @@ public class FirebirdProvider : SqlProviderBase, IProviderConnectionMetadataRead
             Password = model.Password,
             Database = model.Database
         };
+        if (RequiresNativeTransport(model.ExtraSettings, "WireCrypt", "Required"))
+            builder.WireCrypt = FbWireCrypt.Required;
         return builder.ConnectionString;
     }
 
