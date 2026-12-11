@@ -19,6 +19,7 @@ public class MySqlProvider : SqlProviderBase, IProviderConnectionMetadataReader,
             Password = model.Password,
             Database = model.Database
         };
+        if (RequiresVerifiedTls(model.ExtraSettings)) builder.SslMode = MySqlSslMode.VerifyFull;
         return builder.ConnectionString;
     }
 

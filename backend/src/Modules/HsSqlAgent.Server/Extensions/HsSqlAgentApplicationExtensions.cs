@@ -531,7 +531,7 @@ public static class HsSqlAgentApplicationExtensions
         // Validate secret delivery before changing any bootstrap-managed connection.
         foreach (var database in bootstrapOptions.Databases)
         {
-            Common.Services.ConnectionExtraSettings.Validate(database.ExtraSettings);
+            Common.Services.ConnectionExtraSettings.Validate(database.ExtraSettings, database.Provider);
             foreach (var key in database.McpKeys)
                 if (string.IsNullOrWhiteSpace(key.Key) && !adminDb.McpAccessKeys.Any(x => x.BootstrapId == (key.BootstrapId ?? string.Empty).Trim()))
                     throw new InvalidOperationException("New Bootstrap MCP keys require an explicit Key supplied through secure configuration.");
@@ -568,7 +568,7 @@ public static class HsSqlAgentApplicationExtensions
             dbEntity.Port = Normalize(dbConfig.Port);
             dbEntity.Database = Normalize(dbConfig.Database);
             dbEntity.Username = Normalize(dbConfig.Username);
-            Common.Services.ConnectionExtraSettings.Validate(dbConfig.ExtraSettings);
+            Common.Services.ConnectionExtraSettings.Validate(dbConfig.ExtraSettings, dbConfig.Provider);
             dbEntity.ExtraSettings = Normalize(dbConfig.ExtraSettings);
             if (!string.IsNullOrWhiteSpace(dbConfig.Password))
                 dbEntity.PasswordHash = cryptoService.EncryptText(dbConfig.Password, "db-password:" + dbEntity.SecretBindingId);

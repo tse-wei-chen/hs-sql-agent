@@ -9,15 +9,25 @@ export interface DbConnectionFormValues {
   database: string;
   TrustServerCertificate: boolean;
   Encrypt: boolean;
+  SslMode: "VerifyFull" | "DriverDefault";
 }
 
-export const readDbTransportSettings = (extraSettings?: string | null): Pick<DbConnectionFormValues, "TrustServerCertificate" | "Encrypt"> => {
+export const readDbTransportSettings = (extraSettings?: string | null, existing = extraSettings !== undefined): Pick<DbConnectionFormValues, "TrustServerCertificate" | "Encrypt" | "SslMode"> => {
   const settings = extraSettings ? JSON.parse(extraSettings) : {};
   return {
     TrustServerCertificate: settings.TrustServerCertificate ?? false,
     Encrypt: settings.Encrypt ?? true,
+    SslMode: settings.SslMode === "VerifyFull" ? "VerifyFull" : settings.SslMode === "DriverDefault" || existing ? "DriverDefault" : "VerifyFull",
   };
 };
+
+export const supportsVerifiedTls = (provider: string): boolean =>
+  provider.toLowerCase() === "postgres" || provider.toLowerCase() === "mysql";
+
+export const serializeDbTransportSettings = (values: DbConnectionFormValues): string =>
+  JSON.stringify(supportsVerifiedTls(values.sqlProvider)
+    ? { SslMode: values.SslMode }
+    : { TrustServerCertificate: values.TrustServerCertificate, Encrypt: values.Encrypt });
 
 export const requiresDbPassword = (sqlProvider: string): boolean =>
   sqlProvider !== "Sqlite";
@@ -32,7 +42,8 @@ export const connectionIdentityChanged = (
   current.username !== saved.username ||
   current.database !== saved.database ||
   current.TrustServerCertificate !== saved.TrustServerCertificate ||
-  current.Encrypt !== saved.Encrypt;
+  current.Encrypt !== saved.Encrypt ||
+  current.SslMode !== saved.SslMode;
 
 export const buildDbConnectionTestRequest = (
   values: DbConnectionFormValues,
@@ -54,9 +65,6 @@ export const buildDbConnectionTestRequest = (
     username: values.username,
     password: values.password,
     database: values.database,
-    extraSettings: JSON.stringify({
-      TrustServerCertificate: values.TrustServerCertificate,
-      Encrypt: values.Encrypt,
-    }),
+    extraSettings: serializeDbTransportSettings(values),
   };
 };

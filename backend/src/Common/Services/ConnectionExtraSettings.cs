@@ -3,7 +3,9 @@ namespace Common.Services;
 
 public static class ConnectionExtraSettings
 {
-    public static void Validate(string? value)
+    public static void Validate(string? value) => Validate(value, null);
+
+    public static void Validate(string? value, string? provider)
     {
         if (string.IsNullOrWhiteSpace(value)) return;
         try
@@ -13,9 +15,17 @@ public static class ConnectionExtraSettings
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var property in document.RootElement.EnumerateObject())
             {
-                if (!seen.Add(property.Name) || property.Name is not ("Encrypt" or "TrustServerCertificate")
-                    || property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                    throw new ArgumentException("ExtraSettings accepts only Encrypt and TrustServerCertificate boolean values.");
+                var supported = property.Name switch
+                {
+                    "Encrypt" or "TrustServerCertificate" => property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+                    "SslMode" => (string.Equals(provider, "Postgres", StringComparison.OrdinalIgnoreCase) ||
+                                  string.Equals(provider, "MySQL", StringComparison.OrdinalIgnoreCase)) &&
+                                 property.Value.ValueKind == JsonValueKind.String &&
+                                 property.Value.GetString() is "VerifyFull" or "DriverDefault",
+                    _ => false
+                };
+                if (!seen.Add(property.Name) || !supported)
+                    throw new ArgumentException("ExtraSettings contains an unsupported or duplicate transport option.");
             }
         }
         catch (JsonException) { throw new ArgumentException("ExtraSettings must be valid JSON containing only supported non-secret options."); }

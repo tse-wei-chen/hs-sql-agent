@@ -3,6 +3,7 @@ import {
   buildDbConnectionTestRequest,
   requiresDbPassword,
   readDbTransportSettings,
+  serializeDbTransportSettings,
   connectionIdentityChanged,
   type DbConnectionFormValues,
 } from "./db-management";
@@ -16,6 +17,7 @@ const values: DbConnectionFormValues = {
   database: "app",
   TrustServerCertificate: false,
   Encrypt: true,
+  SslMode: "VerifyFull",
 };
 
 describe("readDbTransportSettings", () => {
@@ -23,6 +25,7 @@ describe("readDbTransportSettings", () => {
     expect(readDbTransportSettings()).toEqual({
       Encrypt: true,
       TrustServerCertificate: false,
+      SslMode: "VerifyFull",
     });
   });
 
@@ -30,7 +33,24 @@ describe("readDbTransportSettings", () => {
     expect(readDbTransportSettings('{"Encrypt":false,"TrustServerCertificate":true}')).toEqual({
       Encrypt: false,
       TrustServerCertificate: true,
+      SslMode: "DriverDefault",
     });
+  });
+});
+
+describe("verified TLS", () => {
+  it("preserves missing TLS policy when editing legacy connections", () => {
+    expect(readDbTransportSettings(undefined, true).SslMode).toBe("DriverDefault");
+  });
+
+  it("uses the same verified policy for save and connection test", () => {
+    const settings = serializeDbTransportSettings(values);
+    expect(JSON.parse(settings)).toEqual({ SslMode: "VerifyFull" });
+    expect(buildDbConnectionTestRequest(values, null).extraSettings).toBe(settings);
+  });
+
+  it("treats a TLS policy change as a new credential destination", () => {
+    expect(connectionIdentityChanged({ ...values, SslMode: "DriverDefault" }, values)).toBe(true);
   });
 });
 

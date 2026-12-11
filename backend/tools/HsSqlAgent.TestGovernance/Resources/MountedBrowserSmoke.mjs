@@ -306,8 +306,18 @@ try {
     await page.goto(at(databases));
     await checkDatabasePage(writer);
     await page.locator("#name").fill("Browser mounted database");
-    await page.getByRole("combobox").click();
+    const provider = page.getByRole("combobox", { name: "SQL Provider", exact: true });
+    const tls = page.getByRole("combobox", { name: "TLS transport", exact: true });
+    // New network connections must offer the verified default. Exercise the
+    // explicit legacy choice before continuing the existing SQLite mutation.
+    await visible(tls);
+    assert.match(await tls.innerText(), /VerifyFull/);
+    await tls.click();
+    await page.getByRole("option", { name: "Driver default — legacy compatibility", exact: true }).click();
+    await visible(page.getByText("TLS and server identity verification are not guaranteed.", { exact: false }));
+    await provider.click();
     await page.getByRole("option", { name: "SQLite", exact: true }).click();
+    await tls.waitFor({ state: "hidden" });
     await page.locator("input#database").fill("browser-target.db");
     const mutation = dbResponse("POST");
     await page.getByRole("button", { name: "Create Connection", exact: true }).click();
