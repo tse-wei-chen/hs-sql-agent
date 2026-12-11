@@ -19,7 +19,17 @@ public sealed class VerifiedTlsSettingsTests
         var mysql = new MySqlConnectionStringBuilder(new MySqlProvider().BuildConnectionString(model));
 
         Assert.Equal(verified ? SslMode.VerifyFull : new NpgsqlConnectionStringBuilder().SslMode, postgres.SslMode);
+#if NET10_0_OR_GREATER
+        if (verified) Assert.Equal(GssEncryptionMode.Disable, postgres.GssEncryptionMode);
+#endif
         Assert.Equal(verified ? MySqlSslMode.VerifyFull : new MySqlConnectionStringBuilder().SslMode, mysql.SslMode);
+    }
+
+    [Fact]
+    public void Postgres_VerifyFullRejectsUnixSocketInsteadOfBypassingTls()
+    {
+        var model = new BuildDbConnectionModelBase { Host = "/var/run/postgresql", ExtraSettings = """{"SslMode":"VerifyFull"}""" };
+        Assert.Throws<ArgumentException>(() => new PostgresProvider().BuildConnectionString(model));
     }
 
     [Theory]
