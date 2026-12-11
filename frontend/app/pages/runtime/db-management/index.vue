@@ -271,7 +271,7 @@ onMounted(load);
                     :model-value="field.value"
                     @update:model-value="field.onChange"
                   >
-                    <SelectTrigger class="w-full">
+                    <SelectTrigger id="sqlProvider" aria-label="SQL Provider" class="w-full">
                       <SelectValue placeholder="Select provider" />
                     </SelectTrigger>
                     <SelectContent>
@@ -347,9 +347,9 @@ onMounted(load);
             </FormField>
 
             <Field v-if="supportsVerifiedTls(values.sqlProvider)" class="md:col-span-2">
-              <FieldLabel>TLS transport</FieldLabel>
+              <FieldLabel for="sslMode">TLS transport</FieldLabel>
               <Select :model-value="values.SslMode" @update:model-value="v => setFieldValue('SslMode', v === 'VerifyFull' ? 'VerifyFull' : 'DriverDefault')">
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger id="sslMode" aria-label="TLS transport"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="VerifyFull">VerifyFull — require TLS and verify server identity</SelectItem>
                   <SelectItem value="DriverDefault">Driver default — legacy compatibility</SelectItem>
