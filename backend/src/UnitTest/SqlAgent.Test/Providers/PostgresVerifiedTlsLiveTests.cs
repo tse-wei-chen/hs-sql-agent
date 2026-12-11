@@ -1,6 +1,4 @@
 using System.Security.Authentication;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using HsSqlAgent.SqlCore.Models;
 using Npgsql;
 using Testcontainers.PostgreSql;
@@ -13,49 +11,22 @@ namespace SqlAgent.Test.Providers;
 // are committed, and no certificate validation callback is installed.
 public sealed class PostgresVerifiedTlsFixture : IAsyncLifetime
 {
-    private readonly string _directory = Path.Combine(Path.GetTempPath(), "hsql-pg-tls-" + Guid.NewGuid().ToString("N"));
+    private TlsFixtureCertificates? _certificates;
     private PostgreSqlContainer? _container;
     private const string Database = "tls_contract";
     private const string Username = "tls_user";
     private const string Password = "fixture-only";
 
-    private string TrustedRoot => Path.Combine(_directory, "root.pem");
-    private string WrongRoot => Path.Combine(_directory, "wrong-root.pem");
+    private TlsFixtureCertificates Certificates => _certificates ?? throw new InvalidOperationException("TLS fixture was not initialized.");
 
     public async ValueTask InitializeAsync()
     {
-        Directory.CreateDirectory(_directory);
-        using var rootKey = RSA.Create(2048);
-        using var wrongKey = RSA.Create(2048);
-        using var serverKey = RSA.Create(2048);
-        using var root = CreateRoot(rootKey, "HsSqlAgent fixture CA");
-        using var wrongRoot = CreateRoot(wrongKey, "HsSqlAgent unrelated CA");
-        var request = new CertificateRequest("CN=localhost", serverKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(
-            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
-        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
-            new OidCollection { new("1.3.6.1.5.5.7.3.1") }, false));
-        var san = new SubjectAlternativeNameBuilder();
-        san.AddDnsName("localhost");
-        request.CertificateExtensions.Add(san.Build());
-        using var server = request.Create(root, DateTimeOffset.UtcNow.AddMinutes(-5),
-            DateTimeOffset.UtcNow.AddHours(2), RandomNumberGenerator.GetBytes(16));
-
-        var certificate = Path.Combine(_directory, "server.pem");
-        var key = Path.Combine(_directory, "server.key");
-        File.WriteAllText(TrustedRoot, root.ExportCertificatePem());
-        File.WriteAllText(WrongRoot, wrongRoot.ExportCertificatePem());
-        File.WriteAllText(certificate, server.ExportCertificatePem());
-        File.WriteAllText(key, serverKey.ExportPkcs8PrivateKeyPem());
-        if (!OperatingSystem.IsWindows())
-            File.SetUnixFileMode(key, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-
+        _certificates = new TlsFixtureCertificates();
         _container = new PostgreSqlBuilder("postgres:16-alpine")
             .WithDatabase(Database)
             .WithUsername(Username)
             .WithPassword(Password)
-            .WithSsl(certificate, key, TrustedRoot)
+            .WithSsl(Certificates.ServerCertificate, Certificates.ServerKey, Certificates.TrustedRoot)
             .Build();
         await _container.StartAsync(TestContext.Current.CancellationToken);
     }
@@ -76,7 +47,7 @@ public sealed class PostgresVerifiedTlsFixture : IAsyncLifetime
         // VerifyFull and GSS policy are preserved; no OS trust-store mutation.
         return new NpgsqlConnectionStringBuilder(new PostgresProvider().BuildConnectionString(model))
         {
-            RootCertificate = wrongRoot ? WrongRoot : TrustedRoot,
+            RootCertificate = wrongRoot ? Certificates.WrongRoot : Certificates.TrustedRoot,
             Pooling = false,
             Timeout = 10
         }.ConnectionString;
@@ -90,18 +61,11 @@ public sealed class PostgresVerifiedTlsFixture : IAsyncLifetime
         }
         finally
         {
-            Directory.Delete(_directory, recursive: true);
+            _certificates?.Dispose();
         }
     }
 
-    private static X509Certificate2 CreateRoot(RSA key, string name)
-    {
-        var request = new CertificateRequest("CN=" + name, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
-        request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
-        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddDays(1));
-    }
+
 }
 
 public sealed class PostgresVerifiedTlsLiveTests(PostgresVerifiedTlsFixture fixture)
@@ -115,7 +79,7 @@ public sealed class PostgresVerifiedTlsLiveTests(PostgresVerifiedTlsFixture fixt
         await connection.OpenAsync(ct);
         await using var command = connection.CreateCommand();
         command.CommandText = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()";
-        Assert.Equal(true, Assert.IsType<bool>(await command.ExecuteScalarAsync(ct)));
+        Assert.True(Assert.IsType<bool>(await command.ExecuteScalarAsync(ct)));
     }
 
     [Theory]
