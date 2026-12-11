@@ -217,6 +217,7 @@ public static class HsSqlAgentStandardHostExtensions
 
     private static void ConfigureRuntime(HsSqlAgentRuntimeOptions options, IConfiguration configuration)
     {
+        options.RequireRedisTls = ReadSetting(configuration, "RequireRedisTls", false);
         BindSection(configuration, "SecretProtection", options.SecretProtection);
         BootstrapConfiguration.Bind(configuration, options.Bootstrap);
         BindSection(configuration, "Operability", options.Operability);

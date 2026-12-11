@@ -163,6 +163,16 @@ public static class HsSqlAgentRuntimeServiceExtensions
         if (string.IsNullOrWhiteSpace(options.Operability.AuditFallbackPath))
             throw new InvalidOperationException("Operability AuditFallbackPath is required.");
 
+        if (options.RequireRedisTls)
+        {
+            InfrastructureTransportPolicy.RequireRedis(options.Cache.Provider, options.Cache.ConnectionString, "Cache");
+            InfrastructureTransportPolicy.RequireRedis(options.RateLimiter.Provider, options.RateLimiter.ConnectionString, "RateLimiter");
+            InfrastructureTransportPolicy.RequireRedis(options.SecurityPolicySync.Provider, options.SecurityPolicySync.ConnectionString, "SecurityPolicySync");
+            InfrastructureTransportPolicy.RequireRedis(options.OutboundDeliverySync.Provider, options.OutboundDeliverySync.ConnectionString, "OutboundDeliverySync");
+            InfrastructureTransportPolicy.RequireRedis(options.SqlConcurrency.Provider, options.SqlConcurrency.ConnectionString, "SqlConcurrency");
+            InfrastructureTransportPolicy.RequireRedis(options.DmlApprovalStore.Provider, options.DmlApprovalStore.ConnectionString, "DmlApprovalStore");
+        }
+
         services.AddCacheProvider(options.Cache.Provider, options.Cache.ConnectionString, options.Cache.KeyPrefix);
         services.AddSingleton<IRateLimitingRuntimeState, RateLimitingRuntimeState>();
         services.AddSingleton<ISecurityPolicyRuntimeState, SecurityPolicyRuntimeState>();

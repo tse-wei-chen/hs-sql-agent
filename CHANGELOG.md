@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Infrastructure transport policy
+
+- Opt in to `AdminDatabase:RequireTls` for PostgreSQL Admin/Auth Store and `RequireRedisTls` for all six enabled Redis runtime capabilities. Effective named, legacy and modular options are checked at registration, before network access, using native driver parsing; local SQLite and Memory remain supported. Strict PostgreSQL requires VerifyFull, rejects Unix sockets and disables Npgsql 10 GSS transport negotiation so TLS is actually selected. Managed PostgreSQL VerifyFull also disables GSS negotiation on .NET 10 and rejects Unix sockets. Existing omitted policies retain compatibility; configure trusted CA/host identity and test real connections before production. No raw SQL target connection string enforcement.
+
 ### Oracle and Firebird native transport settings
 
 - Managed Oracle connections support `ExtraSettings.OracleTls` (`Tcps` / `DriverDefault`) with a constrained TCPS descriptor and explicit Oracle DN matching; blank TCPS port uses 2484. Managed Firebird connections support `ExtraSettings.WireCrypt` (`Required` / `DriverDefault`) using the native driver, not TLS. New Admin UI connections default to the required mode; existing/API/Bootstrap omissions remain compatible. Save/test share serialization and changes require replacement credentials. Direct raw connection strings remain caller-managed. Native settings are not live handshake or certificate acceptance evidence.

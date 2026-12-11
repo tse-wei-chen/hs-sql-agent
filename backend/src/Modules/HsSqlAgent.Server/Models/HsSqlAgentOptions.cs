@@ -14,6 +14,8 @@ public class HsSqlAgentServiceOptions
     public TelemetryOptions Telemetry { get; } = new();
     public string AdminDatabaseProvider { get; set; } = "Sqlite";
     public string AdminConnectionString { get; set; } = "Data Source=hsagent.db";
+    public bool RequireAdminStoreTls { get; set; }
+    public bool RequireRedisTls { get; set; }
     public string HmacSecretKey { get; set; } = string.Empty;
     public string JwtSecretKey { get; set; } = string.Empty;
     public string JwtIssuer { get; set; } = "HS-Agent";
@@ -62,16 +64,19 @@ public sealed class HsSqlAgentAdminStoreOptions
 {
     public string Provider { get; set; } = "Sqlite";
     public string ConnectionString { get; set; } = "Data Source=hsagent.db";
+    public bool RequireTls { get; set; }
 
     internal static HsSqlAgentAdminStoreOptions FromLegacy(HsSqlAgentServiceOptions legacy) => new()
     {
         Provider = legacy.AdminDatabaseProvider,
-        ConnectionString = legacy.AdminConnectionString
+        ConnectionString = legacy.AdminConnectionString,
+        RequireTls = legacy.RequireAdminStoreTls
     };
 }
 
 public sealed class HsSqlAgentRuntimeOptions
 {
+    public bool RequireRedisTls { get; set; }
     public Common.Services.SecretProtectionSettings SecretProtection { get; set; } = new();
     public BootstrapOptions Bootstrap { get; } = new();
     public OperabilityOptions Operability { get; } = new();
@@ -84,7 +89,7 @@ public sealed class HsSqlAgentRuntimeOptions
 
     internal static HsSqlAgentRuntimeOptions FromLegacy(HsSqlAgentServiceOptions legacy)
     {
-        var options = new HsSqlAgentRuntimeOptions();
+        var options = new HsSqlAgentRuntimeOptions { RequireRedisTls = legacy.RequireRedisTls };
         options.SecretProtection.DatabasePasswords = legacy.SecretProtection.DatabasePasswords;
         options.SecretProtection.DmlPayloads = legacy.SecretProtection.DmlPayloads;
         options.SecretProtection.DmlFingerprintKey = legacy.SecretProtection.DmlFingerprintKey;
