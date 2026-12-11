@@ -138,8 +138,10 @@ public sealed class SqlServerTlsLiveTests(SqlServerTlsFixture fixture) : IClassF
 
             await using var wrongHost = new MsSqlServerProvider().CreateConnection(fixture.ConnectionString("default", wrongHost: true));
             var error = await Assert.ThrowsAsync<SqlException>(() => wrongHost.OpenAsync(ct));
-            Assert.Contains("RemoteCertificateNameMismatch", error.ToString(), StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain("RemoteCertificateChainErrors", error.ToString(), StringComparison.OrdinalIgnoreCase);
+            // SqlClient localizes the policy flags into native diagnostic text.
+            Assert.True(HasCertificateFailure(error), error.ToString());
+            Assert.True(error.ToString().Contains("Certificate name mismatch.", StringComparison.OrdinalIgnoreCase), error.ToString());
+            Assert.False(error.ToString().Contains("Certificate failed chain validation.", StringComparison.OrdinalIgnoreCase), error.ToString());
             Assert.Equal(System.Data.ConnectionState.Closed, wrongHost.State);
         }
         finally
