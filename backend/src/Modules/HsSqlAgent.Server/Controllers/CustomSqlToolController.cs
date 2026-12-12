@@ -13,6 +13,7 @@ using HsSqlAgent.SqlCore.SqlParsing;
 using HsSqlAgent.Server.Authorization;
 using HsSqlAgent.Server.Models;
 using HsSqlAgent.Server.Services;
+using HsSqlAgent.Server.Tools;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -350,7 +351,8 @@ public class CustomSqlToolController(
         }
         catch (InvalidOperationException ex)
         {
-            return Conflict(new { error = ex.Message });
+            return Conflict(new { error = ex.Message == "A database binding is required before publishing."
+                ? "A database binding is required before publishing." : "Tool publication failed. Reload its current state." });
         }
         catch (DbUpdateException)
         {
@@ -408,13 +410,13 @@ public class CustomSqlToolController(
                 $"Source revision: {revisionId}");
             return Ok(rolledBack);
         }
-        catch (KeyNotFoundException ex)
+        catch (KeyNotFoundException)
         {
-            return NotFound(new { error = ex.Message });
+            return NotFound(new { error = "The requested revision does not belong to this tool." });
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
-            return Conflict(new { error = ex.Message });
+            return Conflict(new { error = "Tool rollback failed. Reload its current state." });
         }
         catch (DbUpdateException)
         {
@@ -480,7 +482,18 @@ public class CustomSqlToolController(
         catch (Exception ex) when (ex is SqlParseException or ArgumentException or InvalidOperationException or JsonException or NotSupportedException or UnauthorizedAccessException)
         {
             compileEvidenceObserver?.Observe(ex);
-            return new { error = "SQL template validation failed.", detail = ex.Message };
+            var classified = McpErrorResponsePolicy.Classify(ex, IsDml(tool) ? McpErrorSurface.Dml : McpErrorSurface.Query);
+            var detail = SqlExplainModelMapper.SafeDiagnosticMessage(classified.Code, classified.Message);
+            // These exact literals are compiler-owned policy diagnostics; no arbitrary exception text is returned.
+            detail = ex.Message switch
+            {
+                "Security policy denies UPDATE without WHERE." => "Security policy denies UPDATE without WHERE.",
+                "Security policy denies DELETE without WHERE." => "Security policy denies DELETE without WHERE.",
+                "Security policy requires a selective mutation predicate; this WHERE expression is provably TRUE for every row. Explicit full-table authorization is required." =>
+                    "Security policy requires a selective mutation predicate; this WHERE expression is provably TRUE for every row. Explicit full-table authorization is required.",
+                _ => detail
+            };
+            return new { error = "SQL template validation failed.", detail, code = classified.Code, stage = classified.Stage };
         }
     }
 
@@ -502,7 +515,7 @@ public class CustomSqlToolController(
         }
         catch (Exception ex) when (ex is InvalidOperationException or JsonException)
         {
-            return new { error = "Parameter schema validation failed.", detail = ex.Message };
+            return new { error = "Parameter schema validation failed.", detail = "Review the parameter names, types and JSON structure." };
         }
     }
 
@@ -645,15 +658,20 @@ public class CustomSqlToolController(
                 cancellationToken);
             return Ok(new { success = true, data = result });
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            await auditService.WriteLogAsync(
+            var failure = McpErrorResponsePolicy.Classify(ex, isDml ? McpErrorSurface.Dml : McpErrorSurface.Query);
+            await McpErrorResponsePolicy.TryAuditFailureAsync(() => auditService.WriteLogAsync(
                 "tool.custom.test-executed",
                 tool.Id.ToString(),
                 "failed",
-                $"Type: {tool.Type}; DB: {tool.DbManagementId}; Error: {ex.GetType().Name}",
-                cancellationToken);
-            return Ok(new { success = false, error = ex.Message });
+                $"Type: {tool.Type}; DB: {tool.DbManagementId}; Error: {failure.Code}",
+                cancellationToken));
+            return Ok(new { success = false, error = failure.Message, code = failure.Code, retryable = !isDml && failure.Retryable });
         }
     }
 

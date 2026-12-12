@@ -113,7 +113,7 @@ public partial class SqlAgentTool
                 "mcp.get_columns",
                 $"{schemaName}.{tableName}",
                 "failed",
-                ex.Message,
+                DescribeMetadataError(ex).Message,
                 cancellationToken));
             return new McpColumnsToolResult(
                 false,
@@ -163,7 +163,7 @@ public partial class SqlAgentTool
                 "mcp.get_schemas",
                 "database",
                 "failed",
-                ex.Message,
+                DescribeMetadataError(ex).Message,
                 cancellationToken));
             return new McpSchemasToolResult(false, providerName, [], DescribeMetadataError(ex));
         }
@@ -246,7 +246,7 @@ public partial class SqlAgentTool
                 "mcp.get_tables",
                 schemaName,
                 "failed",
-                ex.Message,
+                DescribeMetadataError(ex).Message,
                 cancellationToken));
             return new McpTablesToolResult(false, providerName, schemaName, [], DescribeMetadataError(ex));
         }
@@ -301,7 +301,7 @@ public partial class SqlAgentTool
                 "mcp.update_semantic_layer",
                 "semantic_layer",
                 "failed",
-                ex.Message));
+                DescribeMetadataError(ex).Message));
             return "Error updating semantic layer: request failed. Check server diagnostics.";
         }
     }

@@ -192,10 +192,19 @@ internal static class SqlExplainModelMapper
             diagnostic.Code,
             diagnostic.Stage.ToString(),
             diagnostic.Category.ToString(),
-            diagnostic.Message,
+            SafeDiagnosticMessage(diagnostic.Code, "SQL compilation was rejected. Review the diagnostic code and source span."),
             diagnostic.Span?.Start,
             diagnostic.Span?.Length,
             diagnostic.Span?.End);
+
+    internal static string SafeDiagnosticMessage(string code, string fallback) => code switch
+    {
+        "SQL_POLICY_UPDATE_REQUIRES_WHERE" => "Security policy denies UPDATE without WHERE.",
+        "SQL_POLICY_DELETE_REQUIRES_WHERE" => "Security policy denies DELETE without WHERE.",
+        "SQL_POLICY_UPDATE_UNBOUNDED_PREDICATE" or "SQL_POLICY_DELETE_UNBOUNDED_PREDICATE" =>
+            "Security policy requires a selective mutation predicate; this WHERE expression is provably TRUE for every row. Explicit full-table authorization is required.",
+        _ => fallback
+    };
 
     private static SqlExplainProfile Profile(SqlCompileProfileEvidence profile) =>
         new(

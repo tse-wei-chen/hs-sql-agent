@@ -114,7 +114,7 @@ public partial class SqlAgentTool
                 {
                     await WriteDmlAuditAsync(
                         parsedBatch, "outcome_unknown", "approved", stopwatch,
-                        approvalWaitDurationMs, null, execution.Result,
+                        approvalWaitDurationMs, null, McpErrorResponsePolicy.SafeDmlUnknownOutcomeMessage,
                         CancellationToken.None,
                         execution.ErrorCode == "dml.rollback_outcome_unknown"
                             ? "DmlRollbackOutcomeUnknown" : "DmlCommitOutcomeUnknown");
@@ -145,7 +145,12 @@ public partial class SqlAgentTool
                     stopwatch,
                     approvalWaitDurationMs,
                     affectedRowCount,
-                    execution.Result,
+                    execution.ApprovalDecision switch
+                    {
+                        DmlApprovalDecision.Pending => "DML approval is pending external review.",
+                        DmlApprovalDecision.Rejected => "DML execution cancelled by approval provider.",
+                        _ => McpErrorResponsePolicy.ForDmlFlowFailure(execution.ErrorCode, execution.ErrorStage, execution.Retryable).Message
+                    },
                     cancellationToken);
 
                 return execution.ApprovalDecision switch
@@ -222,7 +227,7 @@ public partial class SqlAgentTool
                         ErrorCategory = rollbackUnknown ? "DmlRollbackOutcomeUnknown" : "DmlCommitOutcomeUnknown",
                         Definition = parsedBatch is null ? null : DescribeDmlBatch(parsedBatch)
                     },
-                    ex.Message,
+                    McpErrorResponsePolicy.SafeDmlUnknownOutcomeMessage,
                     CancellationToken.None);
             }
             catch (Exception)
@@ -256,7 +261,7 @@ public partial class SqlAgentTool
                     ErrorCategory = ex.GetType().Name,
                     Definition = parsedBatch is null ? null : DescribeDmlBatch(parsedBatch)
                 },
-                ex.Message,
+                DescribeDmlError(ex).Message,
                 cancellationToken));
             var external = DescribeDmlError(ex);
             return McpDmlToolResult.Failed(

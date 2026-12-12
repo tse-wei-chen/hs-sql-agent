@@ -135,7 +135,7 @@ public sealed class SqlExplainController(
                     exception is DbException or TimeoutException,
                     [],
                     null));
-            await WriteAuditAsync(request, failure, cancellationToken, exception.GetType().Name);
+            await WriteAuditAsync(request, failure, cancellationToken, "runtime_profile.unavailable");
             return Ok(failure);
         }
     }

@@ -128,7 +128,7 @@ public partial class SqlAgentTool
                     ErrorCategory = ex.GetType().Name,
                     Definition = auditFacts is null ? null : DescribeQuery(sql, dbType, auditFacts)
                 },
-                ex.Message,
+                DescribeQueryError(ex).Message,
                 cancellationToken));
             return McpQueryToolResult.Failed(
                 dbType.ToString(),

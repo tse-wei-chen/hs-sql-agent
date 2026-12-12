@@ -250,7 +250,7 @@ internal sealed class SqlExplainCompiler(ISqlCompileEvidenceObserver? compileEvi
             policy,
             scope,
             code,
-            exception.Message,
+            SqlExplainModelMapper.SafeDiagnosticMessage(code, "SQL explanation failed. Review the diagnostic code and stage."),
             stage,
             diagnostics,
             SqlExplainModelMapper.Evidence(evidence),
