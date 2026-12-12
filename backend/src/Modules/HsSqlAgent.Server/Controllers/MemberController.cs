@@ -29,15 +29,19 @@ public class MemberController(
         }
         catch (InvalidOperationException ex)
         {
-            logger.LogWarning(ex, "Create user failed.");
-            await auditService.WriteLogAsync("admin.users.create", request.Email, "failed", ex.Message);
-            return BadRequest(ex.Message);
+            var message = ex.Message == "Member email already exists."
+                ? "Member email already exists." : "Create user failed.";
+            logger.LogWarning("Create user failed.");
+            await auditService.WriteLogAsync("admin.users.create", request.Email, "failed", message);
+            return BadRequest(message);
         }
         catch (ArgumentException ex)
         {
-            logger.LogWarning(ex, "Invalid create user request.");
-            await auditService.WriteLogAsync("admin.users.create", request.Email, "failed", ex.Message);
-            return BadRequest(ex.Message);
+            var message = ex.Message == "One or more roles do not exist."
+                ? "One or more roles do not exist." : "Invalid create user request.";
+            logger.LogWarning("Invalid create user request.");
+            await auditService.WriteLogAsync("admin.users.create", request.Email, "failed", message);
+            return BadRequest(message);
         }
     }
 
@@ -71,17 +75,23 @@ public class MemberController(
         }
         catch (InvalidOperationException ex)
         {
-            logger.LogWarning(ex, "Update user roles failed.");
-            await auditService.WriteLogAsync("admin.users.roles.update", id.ToString(), "failed", ex.Message);
-            return ex.Message == "Member not found."
-                ? NotFound(ex.Message)
-                : BadRequest(ex.Message);
+            var message = ex.Message switch
+            {
+                "Member not found." => "Member not found.",
+                "At least one active SuperUser must remain." => "At least one active SuperUser must remain.",
+                _ => "Update user roles failed."
+            };
+            logger.LogWarning("Update user roles failed.");
+            await auditService.WriteLogAsync("admin.users.roles.update", id.ToString(), "failed", message);
+            return message == "Member not found." ? NotFound(message) : BadRequest(message);
         }
         catch (ArgumentException ex)
         {
-            logger.LogWarning(ex, "Invalid user roles request.");
-            await auditService.WriteLogAsync("admin.users.roles.update", id.ToString(), "failed", ex.Message, cancellationToken);
-            return BadRequest(ex.Message);
+            var message = ex.Message == "One or more roles do not exist."
+                ? "One or more roles do not exist." : "Invalid user roles request.";
+            logger.LogWarning("Invalid user roles request.");
+            await auditService.WriteLogAsync("admin.users.roles.update", id.ToString(), "failed", message, cancellationToken);
+            return BadRequest(message);
         }
     }
 
@@ -109,9 +119,15 @@ public class MemberController(
         }
         catch (InvalidOperationException ex)
         {
-            logger.LogWarning(ex, "Update user status failed.");
-            await auditService.WriteLogAsync("admin.users.status.update", id.ToString(), "failed", ex.Message, cancellationToken);
-            return BadRequest(ex.Message);
+            var message = ex.Message switch
+            {
+                "Member not found." => "Member not found.",
+                "At least one active SuperUser must remain." => "At least one active SuperUser must remain.",
+                _ => "Update user status failed."
+            };
+            logger.LogWarning("Update user status failed.");
+            await auditService.WriteLogAsync("admin.users.status.update", id.ToString(), "failed", message, cancellationToken);
+            return BadRequest(message);
         }
     }
 
@@ -134,11 +150,15 @@ public class MemberController(
         }
         catch (InvalidOperationException ex)
         {
-            logger.LogWarning(ex, "Delete user failed.");
-            await auditService.WriteLogAsync("admin.users.delete", id.ToString(), "failed", ex.Message);
-            return ex.Message == "Member not found."
-                ? NotFound(ex.Message)
-                : BadRequest(ex.Message);
+            var message = ex.Message switch
+            {
+                "Member not found." => "Member not found.",
+                "At least one active SuperUser must remain." => "At least one active SuperUser must remain.",
+                _ => "Delete user failed."
+            };
+            logger.LogWarning("Delete user failed.");
+            await auditService.WriteLogAsync("admin.users.delete", id.ToString(), "failed", message);
+            return message == "Member not found." ? NotFound(message) : BadRequest(message);
         }
     }
 
@@ -164,9 +184,9 @@ public class MemberController(
             await auditService.WriteLogAsync("admin.users.password-reset.require", id.ToString(), "success", cancellationToken: cancellationToken);
             return NoContent();
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
-            return NotFound(ex.Message);
+            return NotFound("Member not found.");
         }
     }
 }

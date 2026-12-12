@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Authentication error egress
 
+- Member and Role management explicit error handlers no longer pass raw exception objects or messages to HTTP responses, audit details or application logs. Exact known business messages (missing member, duplicate name/email, invalid roles, SuperUser guards) remain allowed as code-owned literals; unexpected errors use fixed operation messages. Role removal errors no longer include the exception's member count; review existing dependencies endpoint instead. HTTP status and audit action/result remain unchanged.
+
 - Explicit Auth API error handlers now return operation-owned safe messages and do not send raw exception objects or messages to application logs or authentication audit details. Existing HTTP statuses, `session_invalid` / `external_login_invalid` codes and uniform forgot-password response are retained. Error text is deliberately less specific; integrations should use status and stable codes, not parse exception text. This does not cover framework/host logs, other controllers or audit fields supplied by callers.
 
 ### Authentication outbound transport

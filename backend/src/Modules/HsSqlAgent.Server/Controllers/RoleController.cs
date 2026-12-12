@@ -26,17 +26,18 @@ public class RoleController(ILogger<RoleController> logger, IRoleService roleSer
             await auditService.WriteLogAsync("role.create", request.Name, "success");
             return Ok(result);
         }
-        catch (InvalidOperationException ex)
-        {
-            logger.LogWarning(ex, "Create role failed.");
-            await auditService.WriteLogAsync("role.create", request.Name, "failed", ex.Message);
-            return BadRequest(ex.Message);
-        }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Unexpected error creating role.");
-            await auditService.WriteLogAsync("role.create", request.Name, "failed", ex.Message);
-            return BadRequest(ex.Message);
+            var message = ex is InvalidOperationException ? ex.Message switch
+            {
+                "Cannot modify the built-in SuperUser role." => "Cannot modify the built-in SuperUser role.",
+                "Role not found." => "Role not found.",
+                "Role name already exists." => "Role name already exists.",
+                _ => "Create role failed."
+            } : "Create role failed.";
+            logger.LogWarning("Create role failed.");
+            await auditService.WriteLogAsync("role.create", request.Name, "failed", message);
+            return BadRequest(message);
         }
     }
 
@@ -51,17 +52,18 @@ public class RoleController(ILogger<RoleController> logger, IRoleService roleSer
             await auditService.WriteLogAsync("role.update", request.Name, "success");
             return Ok(result);
         }
-        catch (InvalidOperationException ex)
-        {
-            logger.LogWarning(ex, "Update role failed.");
-            await auditService.WriteLogAsync("role.update", request.Name, "failed", ex.Message);
-            return BadRequest(ex.Message);
-        }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Unexpected error updating role.");
-            await auditService.WriteLogAsync("role.update", request.Name, "failed", ex.Message);
-            return BadRequest(ex.Message);
+            var message = ex is InvalidOperationException ? ex.Message switch
+            {
+                "Cannot modify the built-in SuperUser role." => "Cannot modify the built-in SuperUser role.",
+                "Role not found." => "Role not found.",
+                "Role name already exists." => "Role name already exists.",
+                _ => "Update role failed."
+            } : "Update role failed.";
+            logger.LogWarning("Update role failed.");
+            await auditService.WriteLogAsync("role.update", request.Name, "failed", message);
+            return BadRequest(message);
         }
     }
 
@@ -75,17 +77,17 @@ public class RoleController(ILogger<RoleController> logger, IRoleService roleSer
             await auditService.WriteLogAsync("role.remove", id.ToString(), "success");
             return NoContent();
         }
-        catch (InvalidOperationException ex)
-        {
-            logger.LogWarning(ex, "Remove role failed.");
-            await auditService.WriteLogAsync("role.remove", id.ToString(), "failed", ex.Message);
-            return BadRequest(ex.Message);
-        }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Unexpected error removing role.");
-            await auditService.WriteLogAsync("role.remove", id.ToString(), "failed", ex.Message);
-            return BadRequest(ex.Message);
+            var message = ex is InvalidOperationException ? ex.Message switch
+            {
+                "Role Not Found" => "Role Not Found",
+                "Cannot delete the built-in SuperUser role." => "Cannot delete the built-in SuperUser role.",
+                _ => "Remove role failed. Review dependencies before retrying."
+            } : "Remove role failed. Review dependencies before retrying.";
+            logger.LogWarning("Remove role failed.");
+            await auditService.WriteLogAsync("role.remove", id.ToString(), "failed", message);
+            return BadRequest(message);
         }
     }
 
@@ -94,7 +96,7 @@ public class RoleController(ILogger<RoleController> logger, IRoleService roleSer
     public async Task<IActionResult> GetRoleDependenciesAsync(int id)
     {
         try { return Ok(await roleService.GetRoleDependenciesAsync(id)); }
-        catch (InvalidOperationException ex) { return NotFound(ex.Message); }
+        catch (InvalidOperationException) { return NotFound("Role Not Found"); }
     }
 
     [HttpGet("permission-action-templates")]
