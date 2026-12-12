@@ -48,6 +48,12 @@ public sealed class DmlTargetFenceReadinessProbe
         var evidence = new DmlTargetCommitWitnessEvidence(
             "fence-probe-" + Guid.NewGuid().ToString("N"),
             Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
+        // Keep the request ID, but guarantee a different fingerprint so that
+        // UNIQUE(EVIDENCE_FINGERPRINT) cannot masquerade as request uniqueness.
+        var conflictingEvidence = evidence with
+        {
+            EvidenceFingerprint = new string(evidence.EvidenceFingerprint[0] == '0' ? '1' : '0', 64)
+        };
 
         // Phase 1: both real writes must enlist in one physical DML
         // transaction, and (except for Oracle) the fence REQUEST_ID must be UNIQUE. A table
@@ -114,7 +120,7 @@ public sealed class DmlTargetFenceReadinessProbe
                 {
                     await witness.WriteAsync(
                         openConnection, transaction, provider,
-                        evidence with { EvidenceFingerprint = new string('0', 64) },
+                        conflictingEvidence,
                         cancellationToken);
                 }
                 catch (DbException ex) when (DmlTargetUniqueKeyErrors.IsUniqueViolation(provider, ex))
@@ -153,12 +159,12 @@ public sealed class DmlTargetFenceReadinessProbe
 
         async Task VerifyFenceUniquenessAsync(DbTransaction transaction)
         {
-            // Unique(REQUEST_ID, ENTRY_KIND) is unsafe: opposing kinds
-            // must collide on the same request ID.
+            // Opposing kinds and different fingerprints must still collide
+            // on the same request ID. Neither unrelated key proves fencing.
             try
             {
                 await ((RelationalDmlTargetExecutionFence)fence).VerifyOpposingKindUniqueAsync(
-                    openConnection, transaction, provider, evidence, cancellationToken);
+                    openConnection, transaction, provider, conflictingEvidence, cancellationToken);
             }
             catch (DbException ex) when (DmlTargetUniqueKeyErrors.IsUniqueViolation(provider, ex))
             {
