@@ -49,17 +49,18 @@ public class AuthController(
             await auditService.WriteLogAsync("admin.signin", request.Email, "success");
             return Ok(result);
         }
-        catch (UnauthorizedAccessException ex)
+        catch (UnauthorizedAccessException)
         {
-            logger.LogWarning(ex, "Sign-in failed for user");
+            logger.LogWarning("Sign-in failed for user");
             await auditService.WriteLogAsync("admin.signin", request.Email, "failed", "Invalid credentials");
             return StatusCode(StatusCodes.Status403Forbidden);
         }
-        catch (ArgumentException ex)
+        catch (ArgumentException)
         {
-            logger.LogWarning(ex, "Invalid sign-in request.");
-            await auditService.WriteLogAsync("admin.signin", request.Email, "failed", ex.Message);
-            return BadRequest(ex.Message);
+            const string message = "Invalid sign-in request.";
+            logger.LogWarning(message);
+            await auditService.WriteLogAsync("admin.signin", request.Email, "failed", message);
+            return BadRequest(message);
         }
     }
 
@@ -77,17 +78,19 @@ public class AuthController(
             await auditService.WriteLogAsync("admin.signup", request.Email, "success");
             return Ok(result);
         }
-        catch (ArgumentException ex)
+        catch (ArgumentException)
         {
-            logger.LogWarning(ex, "Invalid sign-up request.");
-            await auditService.WriteLogAsync("admin.signup", request.Email, "failed", ex.Message);
-            return BadRequest(ex.Message);
+            const string message = "Invalid sign-up request.";
+            logger.LogWarning(message);
+            await auditService.WriteLogAsync("admin.signup", request.Email, "failed", message);
+            return BadRequest(message);
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
-            logger.LogWarning(ex, "Sign-up attempt when admin user already exists.");
-            await auditService.WriteLogAsync("admin.signup", request.Email, "failed", ex.Message);
-            return BadRequest(ex.Message);
+            const string message = "Sign-up cannot be completed in the current state.";
+            logger.LogWarning(message);
+            await auditService.WriteLogAsync("admin.signup", request.Email, "failed", message);
+            return BadRequest(message);
         }
     }
 
@@ -310,21 +313,22 @@ public class AuthController(
             var result = await authService.RefreshTokenAsync(id, securityVersion, sessionId, refreshTokenId, cancellationToken);
             return Ok(result);
         }
-        catch (UnauthorizedAccessException ex)
+        catch (UnauthorizedAccessException)
         {
-            logger.LogWarning(ex, "Token refresh failed");
+            const string message = "Session is no longer valid.";
+            logger.LogWarning("Token refresh failed");
             await auditService.WriteLogAsync(
                 "admin.sessions.refresh-rejected",
                 id,
                 "failed",
-                ex.Message,
+                message,
                 cancellationToken);
-            return Unauthorized(new { code = "session_invalid", message = ex.Message });
+            return Unauthorized(new { code = "session_invalid", message });
         }
-        catch (ArgumentException ex)
+        catch (ArgumentException)
         {
-            logger.LogWarning(ex, "Invalid token refresh request.");
-            return BadRequest(ex.Message);
+            logger.LogWarning("Invalid token refresh request.");
+            return BadRequest("Invalid token refresh request.");
         }
     }
 
@@ -366,9 +370,9 @@ public class AuthController(
                     await tokenRevocationService.RevokeAsync(refreshJti, refreshToken.ValidTo);
                 }
             }
-            catch (ArgumentException ex)
+            catch (ArgumentException)
             {
-                logger.LogWarning(ex, "Invalid refresh token provided during sign-out.");
+                logger.LogWarning("Invalid refresh token provided during sign-out.");
             }
         }
 
@@ -395,9 +399,9 @@ public class AuthController(
             await auditService.WriteLogAsync("admin.sessions.revoke", sessionId.ToString(), "success", cancellationToken: cancellationToken);
             return NoContent();
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
-            return NotFound(ex.Message);
+            return NotFound("Session not found.");
         }
     }
 
@@ -470,10 +474,10 @@ public class AuthController(
             await auditService.WriteLogAsync("admin.signin.oidc", result.Email ?? "external", "success", cancellationToken: cancellationToken);
             return Ok(result);
         }
-        catch (UnauthorizedAccessException ex)
+        catch (UnauthorizedAccessException)
         {
-            logger.LogWarning(ex, "OIDC exchange failed.");
-            return Unauthorized(new { code = "external_login_invalid", message = ex.Message });
+            logger.LogWarning("OIDC exchange failed.");
+            return Unauthorized(new { code = "external_login_invalid", message = "External login code is invalid or expired." });
         }
     }
 
@@ -491,7 +495,7 @@ public class AuthController(
     {
         if (!int.TryParse(User.FindFirstValue(JwtRegisteredClaimNames.Sub), out var memberId)) return Unauthorized();
         try { return Ok(await mfaService.BeginSetupAsync(memberId, cancellationToken)); }
-        catch (InvalidOperationException ex) { return BadRequest(ex.Message); }
+        catch (InvalidOperationException) { return BadRequest("MFA setup could not be started."); }
     }
 
     [AccessAuthorize]
@@ -505,7 +509,7 @@ public class AuthController(
             await auditService.WriteLogAsync("admin.account.mfa.enable", memberId.ToString(), "success", cancellationToken: cancellationToken);
             return Ok(new { recoveryCodes });
         }
-        catch (ArgumentException ex) { return BadRequest(ex.Message); }
+        catch (ArgumentException) { return BadRequest("Invalid authenticator code."); }
     }
 
     [AccessAuthorize]
@@ -519,7 +523,7 @@ public class AuthController(
             await auditService.WriteLogAsync("admin.account.mfa.disable", memberId.ToString(), "success", cancellationToken: cancellationToken);
             return NoContent();
         }
-        catch (ArgumentException ex) { return BadRequest(ex.Message); }
+        catch (ArgumentException) { return BadRequest("Invalid authenticator or recovery code."); }
     }
 
     [MfaChallengeAuthorize]
@@ -555,9 +559,9 @@ public class AuthController(
         {
             await passwordResetService.RequestAsync(request, cancellationToken);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            logger.LogWarning(ex, "Password reset delivery failed.");
+            logger.LogWarning("Password reset delivery failed.");
         }
         return Accepted(new { message = "If the account exists, password reset instructions will be sent." });
     }
@@ -572,9 +576,9 @@ public class AuthController(
             await auditService.WriteLogAsync("admin.account.password.reset", "password-reset", "success", cancellationToken: cancellationToken);
             return NoContent();
         }
-        catch (ArgumentException ex)
+        catch (ArgumentException)
         {
-            return BadRequest(ex.Message);
+            return BadRequest("Password reset token is invalid or expired.");
         }
     }
 
@@ -597,9 +601,9 @@ public class AuthController(
             await auditService.WriteLogAsync("admin.account.update", memberId.ToString(), "success", cancellationToken: cancellationToken);
             return Ok(result);
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
-            return BadRequest(ex.Message);
+            return BadRequest("Account could not be updated. Check whether the email is already in use.");
         }
     }
 
@@ -614,13 +618,13 @@ public class AuthController(
             await auditService.WriteLogAsync("admin.account.password.change", memberId.ToString(), "success", cancellationToken: cancellationToken);
             return NoContent();
         }
-        catch (UnauthorizedAccessException ex)
+        catch (UnauthorizedAccessException)
         {
-            return BadRequest(ex.Message);
+            return BadRequest("Current password is incorrect.");
         }
-        catch (ArgumentException ex)
+        catch (ArgumentException)
         {
-            return BadRequest(ex.Message);
+            return BadRequest("New password does not meet the password change requirements.");
         }
     }
 }

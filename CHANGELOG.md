@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Authentication error egress
+
+- Explicit Auth API error handlers now return operation-owned safe messages and do not send raw exception objects or messages to application logs or authentication audit details. Existing HTTP statuses, `session_invalid` / `external_login_invalid` codes and uniform forgot-password response are retained. Error text is deliberately less specific; integrations should use status and stable codes, not parse exception text. This does not cover framework/host logs, other controllers or audit fields supplied by callers.
+
 ### Authentication outbound transport
 
 - With SMTP configured, password reset requires STARTTLS and a query-free HTTPS reset URL by default (`PasswordReset:RequireSecureTransport`); explicitly set false only for reviewed isolated development or legacy use. HTTP(S) URLs with user information or fragments remain invalid. Native SMTP certificate validation is retained; no custom certificate bypass. Existing no-SMTP deployments are unaffected.
