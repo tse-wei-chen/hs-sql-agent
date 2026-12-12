@@ -33,7 +33,7 @@ public class OperabilityServiceTests
                 CreatedAt = now,
                 NextAttemptAt = now,
                 LastAttemptAt = now,
-                LastError = "failed"
+                LastError = "fixture-opaque-legacy-delivery-secret"
             },
             new OutboundDelivery
             {
@@ -52,6 +52,9 @@ public class OperabilityServiceTests
 
         var service = new OperabilityService(context, Options.Create(new OperabilitySettings()));
 
+        var beforeRetry = await service.GetDeliveriesAsync(cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal("Webhook delivery failed.", beforeRetry.Single(x => x.Id == 1).LastError);
+        Assert.Null(beforeRetry.Single(x => x.Id == 2).LastError);
         Assert.True(await service.RetryDeliveryAsync(1, TestContext.Current.CancellationToken));
         Assert.False(await service.RetryDeliveryAsync(2, TestContext.Current.CancellationToken));
 
@@ -99,7 +102,7 @@ public class OperabilityServiceTests
             RejectedCount = 2
         });
         context.DbManagement.Add(new DbManagement { Id = 7, Name = "warehouse", SqlProvider = "Postgres", CreatedAt = now, UpdatedAt = now });
-        context.DbHealthStates.Add(new DbHealthState { DbManagementId = 7, Status = "unhealthy", ConsecutiveFailures = 3, LastCheckedAt = now, OutageStartedAt = now.AddMinutes(-3) });
+        context.DbHealthStates.Add(new DbHealthState { DbManagementId = 7, Status = "unhealthy", ConsecutiveFailures = 3, LastCheckedAt = now, OutageStartedAt = now.AddMinutes(-3), LastError = "fixture-opaque-legacy-health-secret" });
         await context.SaveChangesAsync(TestContext.Current.CancellationToken);
         var service = new OperabilityService(context, Options.Create(new OperabilitySettings { SlowQueryThresholdMs = 500 }));
 
@@ -119,5 +122,6 @@ public class OperabilityServiceTests
         Assert.Equal(0.4, usage.RateLimitRejectionRate, 3);
         Assert.Equal("unhealthy", health.Status);
         Assert.Equal(3, health.ConsecutiveFailures);
+        Assert.Equal("DB_CONNECTION_FAILED: Unable to connect to the database.", health.LastError);
     }
 }
