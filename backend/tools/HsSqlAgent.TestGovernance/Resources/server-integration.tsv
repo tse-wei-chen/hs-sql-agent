@@ -36,3 +36,4 @@ AdminStoreTlsLiveTests	server-test	FullyQualifiedName~AdminStoreTlsLiveTests
 RedisTlsLiveTests	server-test	FullyQualifiedName~RedisTlsLiveTests
 OidcHttpsLiveTests	server-test	FullyQualifiedName~OidcHttpsLiveTests
 SmtpStartTlsLiveTests	server-test	FullyQualifiedName~SmtpStartTlsLiveTests
+WebhookHttpsLiveTests	server-test	FullyQualifiedName~WebhookHttpsLiveTests
