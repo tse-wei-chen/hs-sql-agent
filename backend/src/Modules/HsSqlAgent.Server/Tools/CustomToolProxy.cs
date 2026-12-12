@@ -137,24 +137,11 @@ public class CustomToolProxy(
                     if (lease is null)
                         throw new InvalidOperationException("Server busy: maximum concurrent SQL operations reached.");
                     using var leaseCancellation = new SqlExecutionLeaseCancellation(lease, cancellationToken);
-                    QueryExecutionResult execution;
                     var securityPolicy = _securityPolicyRuntimeState.GetCurrent();
                     var allowedTables = ResolveTableWhitelist();
-                    if (_typedQueryRuntime is ITypedQueryRuntimeFacts factsRuntime)
-                    {
-                        var compiledExecution = await factsRuntime.ExecuteWithFactsAsync(
-                            provider, sqlConfig.ConnectionString, renderedSql, dbType,
-                            securityPolicy, allowedTables, leaseCancellation.Token);
-                        auditQueryFacts = compiledExecution.Facts;
-                        execution = compiledExecution.Execution;
-                    }
-                    else
-                    {
-                        auditQueryFacts = SqlCoreInspection.GetQueryFacts(renderedSql, dbType);
-                        execution = await _typedQueryRuntime.ExecuteAsync(
-                            provider, sqlConfig.ConnectionString, renderedSql, dbType,
-                            securityPolicy, allowedTables, leaseCancellation.Token);
-                    }
+                    var execution = await TypedQueryRuntime.ExecuteWithAuditFactsAsync(
+                        _typedQueryRuntime, provider, sqlConfig.ConnectionString, renderedSql, dbType,
+                        securityPolicy, allowedTables, facts => auditQueryFacts = facts, leaseCancellation.Token);
                     leaseCancellation.Token.ThrowIfCancellationRequested();
                     queryReturnedRows = execution.RowCount;
                     result = JsonSerializer.Serialize(execution.Rows);

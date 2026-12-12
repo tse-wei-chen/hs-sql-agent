@@ -91,11 +91,14 @@ They do not replace a full authentication/middleware or Admin API audit.
 | Physical execution | ExecuteVerifiedQueryAsync applies provider-specific execution protections; database principals and native behavior remain part of the trust boundary |
 | Output | Handlers check lease cancellation before publishing results; built-in returns structured MCP results, custom serializes rows and owns its response/audit contract |
 
-Normal runtime registration uses TypedQueryRuntime. Both handlers retain a
-fallback for ITypedQueryRuntime implementations without ITypedQueryRuntimeFacts
-(separate inspection plus ExecuteAsync). Review the duplicated admission/facts
-coordination before changing either entry point. Do not remove this extension
-contract without compatibility evidence.
+Normal runtime registration uses TypedQueryRuntime. Both MCP handlers share
+its internal ExecuteWithAuditFactsAsync dispatch.
+The fallback for ITypedQueryRuntime implementations without ITypedQueryRuntimeFacts
+(separate inspection plus ExecuteAsync) still captures facts before execution
+so failure audit retains the referenced tables. Each handler keeps its existing
+lease lifetime, final admission check, policy/whitelist snapshot timing and
+response/audit ownership.
+Do not remove the extension contract without compatibility evidence.
 
 ### Built-in DML and published Custom DML
 
@@ -187,7 +190,7 @@ or physical database execution proof.
 
 | Candidate | Evidence at baseline | Acceptance condition |
 | --- | --- | --- |
-| Query coordination | Built-in Query and Custom Query both implement lease/facts dispatch | One clear shared coordination path if it reduces complexity; preserve entry-specific authorization, audit/result contracts and late-lease rejection |
+| Query coordination | Shared runtime/facts dispatch; entry-specific admission scopes and late-lease checks remain explicit | Review admission lifetime and policy snapshot semantics before any further convergence; preserve authorization, audit and result contracts |
 | DML entry consistency | Two handlers construct the same transaction flow, with distinct approval/resume metadata | Keep the common flow and prove metadata, current policy, durable pending behavior and unknown outcomes remain correct |
 | Server composition | 16 direct project references | Separate required composition edges from genuine responsibility overlap; no assembly churn for its own sake |
 | SqlCore file ownership | RewriteScriptAnalyzer.fs, RewriteStages.fs, RewriteParser.fs and RewriteRenderer.fs are about 725 KB combined | Identify cohesive responsibilities and dependency/order constraints before any move; preserve supported grammar and failure boundaries |
