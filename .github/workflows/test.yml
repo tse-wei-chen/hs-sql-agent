@@ -251,6 +251,12 @@ jobs:
           filter="$(dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance --no-build -- server-integration --default-filter)"
           dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj --filter "$filter"
 
+      - name: Require Redis physical verified TLS and downgrade rejection (4 cases, no skips)
+        run: |
+          timeout --signal=INT --kill-after=10s 360s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 4 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~RedisTlsLiveTests'
+
       - name: Require Admin and Auth PostgreSQL physical verified TLS (3 cases, no skips)
         run: |
           timeout --signal=INT --kill-after=10s 360s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 3 \
