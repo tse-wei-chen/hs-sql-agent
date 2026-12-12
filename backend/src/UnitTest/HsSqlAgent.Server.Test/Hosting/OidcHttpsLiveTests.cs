@@ -27,13 +27,14 @@ public sealed class OidcHttpsFixture : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        _serverCertificate = X509Certificate2.CreateFromPemFile(_certificates.ServerCertificate, _certificates.ServerKey);
+        var certificate = X509Certificate2.CreateFromPemFile(_certificates.ServerCertificate, _certificates.ServerKey);
+        _serverCertificate = certificate;
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options =>
         {
             options.Listen(IPAddress.Loopback, 0);
-            options.Listen(IPAddress.Loopback, 0, endpoint => endpoint.UseHttps(_serverCertificate));
+            options.Listen(IPAddress.Loopback, 0, endpoint => endpoint.UseHttps(certificate));
         });
         _app = builder.Build();
         _app.MapGet("/probe", (HttpContext context) => context.Request.IsHttps ? "https" : "http");
