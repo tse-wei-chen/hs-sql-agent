@@ -78,9 +78,11 @@ public class SqlAgentToolExecutionTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ExecuteQuerySql_ProviderFailure_RetainsAuditDetailsButSanitizesMcpResponse(bool auditUnavailable)
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ExecuteQuerySql_ProviderFailure_RetainsAuditDetailsButSanitizesMcpResponse(
+        bool auditUnavailable, bool supportsFacts)
     {
         const string secret = "Password=super-secret; SQL=SELECT * FROM private.payments";
         var http = new Mock<IHttpContextAccessor>();
@@ -107,15 +109,29 @@ public class SqlAgentToolExecutionTests
         limiter.Setup(x => x.TryAcquireAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(Mock.Of<IAsyncDisposable>());
         var runtime = new Mock<ITypedQueryRuntime>();
-        runtime.As<ITypedQueryRuntimeFacts>()
-            .Setup(x => x.ExecuteWithFactsAsync(
-                It.IsAny<ISqlProvider>(),
-                It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<SqlAgentToolType>(),
-                It.IsAny<SecurityPolicyModel>(),
-                It.IsAny<IReadOnlySet<string>?>(),
-                It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new IOException(secret));
+        if (supportsFacts)
+        {
+            runtime.As<ITypedQueryRuntimeFacts>()
+                .Setup(x => x.ExecuteWithFactsAsync(
+                    It.IsAny<ISqlProvider>(),
+                    It.IsAny<string>(), It.IsAny<string>(),
+                    It.IsAny<SqlAgentToolType>(),
+                    It.IsAny<SecurityPolicyModel>(),
+                    It.IsAny<IReadOnlySet<string>?>(),
+                    It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new IOException(secret));
+        }
+        else
+        {
+            runtime.Setup(x => x.ExecuteAsync(
+                    It.IsAny<ISqlProvider>(),
+                    It.IsAny<string>(), It.IsAny<string>(),
+                    It.IsAny<SqlAgentToolType>(),
+                    It.IsAny<SecurityPolicyModel>(),
+                    It.IsAny<IReadOnlySet<string>?>(),
+                    It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new IOException(secret));
+        }
 
         var tool = new SqlAgentTool(http.Object, factory.Object, audit.Object,
             Mock.Of<IDbSemanticService>(), policy.Object, limiter.Object, runtime.Object);
@@ -128,7 +144,7 @@ public class SqlAgentToolExecutionTests
         Assert.DoesNotContain("super-secret", result.Error.Message);
         Assert.DoesNotContain("payments", result.Error.Message);
         audit.Verify(x => x.WriteEventAsync(
-            "mcp.query.executed", "query", "failed",
+            "mcp.query.executed", supportsFacts ? "query" : "public.users", "failed",
             It.IsAny<AuditEventContext>(), secret, It.IsAny<CancellationToken>()), Times.Once);
     }
 
