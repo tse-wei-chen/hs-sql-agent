@@ -50,7 +50,7 @@ public sealed class DmlTargetFenceReadinessProbe
             Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));
 
         // Phase 1: both real writes must enlist in one physical DML
-        // transaction, and the fence REQUEST_ID must be UNIQUE. A table
+        // transaction, and (except for Oracle) the fence REQUEST_ID must be UNIQUE. A table
         // that merely accepts INSERT/ROLLBACK is NOT a valid fence.
         await using (var transaction = await openConnection.BeginTransactionAsync(
                          IsolationLevel.Serializable, cancellationToken))
@@ -62,23 +62,10 @@ public sealed class DmlTargetFenceReadinessProbe
                 await witness.WriteAsync(
                     openConnection, transaction, provider, evidence, cancellationToken);
 
-                // Unique(REQUEST_ID, ENTRY_KIND) is unsafe: the two
-                // competing states would not collide. Probe both kinds.
-                var duplicateRejected = false;
-                try
-                {
-                    await ((RelationalDmlTargetExecutionFence)fence).VerifyOpposingKindUniqueAsync(
-                        openConnection, transaction, provider, evidence, cancellationToken);
-                }
-                catch (DbException ex) when (DmlTargetUniqueKeyErrors.IsUniqueViolation(provider, ex))
-                {
-                    duplicateRejected = true;
-                }
-
-                if (!duplicateRejected)
-                    throw new InvalidOperationException(
-                        "Target fence readiness failed: REQUEST_ID allowed both Admitted and Revoked. " +
-                        "A database-enforced unique key on REQUEST_ID alone is required.");
+                // Oracle's intentional duplicate INSERT can raise a serialization
+                // conflict instead of ORA-00001. Prove that constraint in phase 2.
+                if (provider != SqlAgentToolType.Oracle)
+                    await VerifyFenceUniquenessAsync(transaction);
             }
             catch (Exception failure)
             {
@@ -98,13 +85,12 @@ public sealed class DmlTargetFenceReadinessProbe
         // matching admission to support deployments with a witness→fence
         // foreign key. Again, no probe transaction is ever committed.
         //
-        // Oracle may report ORA-08177 for an intentional second INSERT in a
-        // SERIALIZABLE transaction. That is a serialization conflict, NOT
-        // proof of a physical UNIQUE(REQUEST_ID) constraint. Phase 1 already
-        // proved real admission + witness writes and rollback at SERIALIZABLE.
-        // Use READ COMMITTED for only this Oracle uniqueness diagnostic, and
-        // continue requiring the actual ORA-00001 vendor duplicate-key error.
-        // All other providers keep the SERIALIZABLE probe.
+        // Oracle can report ORA-08177 on either intentional duplicate INSERT
+        // at SERIALIZABLE. It is NOT proof of a physical unique constraint.
+        // Phase 1 still proves both real writes and rollback at SERIALIZABLE.
+        // Diagnose both Oracle keys at READ COMMITTED, requiring ORA-00001
+        // for each. Oracle rolls back the failed statement, not the transaction.
+        // All other providers keep both diagnostics at SERIALIZABLE.
         var witnessUniquenessIsolation = provider == SqlAgentToolType.Oracle
             ? IsolationLevel.ReadCommitted
             : IsolationLevel.Serializable;
@@ -117,6 +103,9 @@ public sealed class DmlTargetFenceReadinessProbe
                     openConnection, transaction, provider, evidence, cancellationToken);
                 await witness.WriteAsync(
                     openConnection, transaction, provider, evidence, cancellationToken);
+
+                if (provider == SqlAgentToolType.Oracle)
+                    await VerifyFenceUniquenessAsync(transaction);
 
                 // Different evidence fingerprint prevents an unrelated
                 // UNIQUE(EVIDENCE_FINGERPRINT) from spoofing request uniqueness.
@@ -161,5 +150,24 @@ public sealed class DmlTargetFenceReadinessProbe
             throw new InvalidOperationException(
                 "Target fence readiness failed: rolled-back admission or witness remains visible. " +
                 "Do not enable fenced DML on this target or connection identity.");
+
+        async Task VerifyFenceUniquenessAsync(DbTransaction transaction)
+        {
+            // Unique(REQUEST_ID, ENTRY_KIND) is unsafe: opposing kinds
+            // must collide on the same request ID.
+            try
+            {
+                await ((RelationalDmlTargetExecutionFence)fence).VerifyOpposingKindUniqueAsync(
+                    openConnection, transaction, provider, evidence, cancellationToken);
+            }
+            catch (DbException ex) when (DmlTargetUniqueKeyErrors.IsUniqueViolation(provider, ex))
+            {
+                return;
+            }
+
+            throw new InvalidOperationException(
+                "Target fence readiness failed: REQUEST_ID allowed both Admitted and Revoked. " +
+                "A database-enforced unique key on REQUEST_ID alone is required.");
+        }
     }
 }
