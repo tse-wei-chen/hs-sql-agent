@@ -51,6 +51,37 @@ public sealed class TypedQueryRuntime(ISqlCompileEvidenceObserver? compileEviden
 {
     private static readonly CompiledSqlCommandExecutor QueryExecutor = new();
     private readonly ISqlCompileEvidenceObserver? _compileEvidenceObserver = compileEvidenceObserver;
+    // Preserve audit facts even if execution fails. The handler owns admission,
+    // including the final cancellation check, policy snapshot and response.
+    internal static async Task<QueryExecutionResult> ExecuteWithAuditFactsAsync(
+        ITypedQueryRuntime runtime,
+        ISqlProvider provider,
+        string connectionString,
+        string sql,
+        SqlAgentToolType sourceDialect,
+        SecurityPolicyModel policy,
+        IReadOnlySet<string>? allowedTables,
+        Action<QueryFacts> captureFacts,
+        CancellationToken cancellationToken)
+    {
+        QueryExecutionResult execution;
+        if (runtime is ITypedQueryRuntimeFacts factsRuntime)
+        {
+            var compiled = await factsRuntime.ExecuteWithFactsAsync(
+                provider, connectionString, sql, sourceDialect, policy, allowedTables, cancellationToken);
+            captureFacts(compiled.Facts);
+            execution = compiled.Execution;
+        }
+        else
+        {
+            captureFacts(SqlCoreInspection.GetQueryFacts(sql, sourceDialect));
+            execution = await runtime.ExecuteAsync(
+                provider, connectionString, sql, sourceDialect, policy, allowedTables, cancellationToken);
+        }
+
+        return execution;
+    }
+
     public CompiledSqlCommand Compile(
         ISqlProvider provider,
         string sql,

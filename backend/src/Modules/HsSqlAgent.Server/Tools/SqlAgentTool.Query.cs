@@ -59,33 +59,10 @@ public partial class SqlAgentTool
                 if (lease is null)
                     throw new InvalidOperationException("Server busy: maximum concurrent SQL operations reached.");
                 using var leaseCancellation = new SqlExecutionLeaseCancellation(lease, cancellationToken);
-                if (_typedQueryRuntime is ITypedQueryRuntimeFacts factsRuntime)
-                {
-                    var compiledExecution = await factsRuntime.ExecuteWithFactsAsync(
-                        provider,
-                        sqlConfig.ConnectionString,
-                        sql,
-                        dbType,
-                        securityPolicy,
-                        allowedTables,
-                        leaseCancellation.Token);
-                    auditFacts = compiledExecution.Facts;
-                    execution = compiledExecution.Execution;
-                }
-                else
-                {
-                    auditFacts = SqlCoreInspection.GetQueryFacts(sql, dbType);
-                    execution = await _typedQueryRuntime.ExecuteAsync(
-                        provider,
-                        sqlConfig.ConnectionString,
-                        sql,
-                        dbType,
-                        securityPolicy,
-                        allowedTables,
-                        leaseCancellation.Token);
-                }
-                // A native driver may complete despite CancellationToken.
-                // Never publish results after losing the distributed lease.
+                execution = await TypedQueryRuntime.ExecuteWithAuditFactsAsync(
+                    _typedQueryRuntime, provider, sqlConfig.ConnectionString, sql, dbType,
+                    securityPolicy, allowedTables, facts => auditFacts = facts, leaseCancellation.Token);
+                // Never publish a late provider success after admission expires.
                 leaseCancellation.Token.ThrowIfCancellationRequested();
             }
 
