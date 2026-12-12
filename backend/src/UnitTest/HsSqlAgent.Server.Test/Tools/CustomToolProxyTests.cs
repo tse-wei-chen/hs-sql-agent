@@ -365,6 +365,21 @@ public class CustomToolProxyTests
         Assert.Equal(1, approval.ElicitCount);
         connections.Verify(x => x.Create("Host=localhost;Database=testdb"), Times.Exactly(2));
         metadata.VerifyNoOtherCalls();
+
+        _auditServiceMock.Verify(x => x.WriteEventAsync(
+            "mcp.insert_user.executed", "insert_user", "cancelled",
+            It.Is<AuditEventContext>(audit => audit.Operation == "insert"
+                && audit.ApprovalStatus == "declined"
+                && audit.Definition != null
+                && audit.Definition.Contains("\"StatementCount\":1")
+                && audit.Definition.Contains("\"ApprovalRequestId\":")
+                && audit.Definition.Contains("\"Index\":1")
+                && audit.Definition.Contains("\"Operation\":\"insert\"")
+                && audit.Definition.Contains("\"TableName\":\"public.users\"")
+                && audit.Definition.Contains("\"ValueFields\":[\"name\"]")
+                && audit.Definition.Contains("\"HasWhere\":false")
+                && !audit.Definition.Contains("Alice")),
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

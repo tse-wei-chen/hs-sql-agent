@@ -370,52 +370,15 @@ public class CustomToolProxy(
         {
             StatementCount = parsedDml.Count,
             ApprovalRequestId = approvalRequestId,
-            Statements = parsedDml.Statements.Select((statement, index) =>
-            {
-                var table = statement.Statement switch
-                {
-                    UpdateStatement update => IdentifierText(update.Target.Name),
-                    DeleteStatement delete => IdentifierText(delete.Target.Name),
-                    InsertStatement insert => IdentifierText(insert.Target.Name),
-                    _ => "unknown"
-                };
-                var fields = statement.Statement switch
-                {
-                    UpdateStatement updateStatement => updateStatement.Assignments
-                        .Select(assignment => IdentifierText(assignment.Column)).ToArray(),
-                    InsertStatement insertStatement => insertStatement.Columns.Select(IdentifierText).ToArray(),
-                    _ => []
-                };
-                var hasWhere = statement.Statement switch
-                {
-                    UpdateStatement update => update.Predicate is not null,
-                    DeleteStatement delete => delete.Predicate is not null,
-                    _ => false
-                };
-                return new
-                {
-                    Index = index + 1,
-                    Operation = DmlOperationName(statement),
-                    TableName = table,
-                    ValueFields = fields,
-                    HasWhere = hasWhere
-                };
-            }).ToArray()
+            Statements = DmlAuditStatement.DescribeBatch(parsedDml)
+                .Select(statement => statement with { Operation = statement.Operation.ToLowerInvariant() })
+                .ToArray()
         });
 
     private static string DmlOperationName(ParsedDmlBatch parsedDml) =>
-        parsedDml.Count == 1 ? DmlOperationName(parsedDml.Statements[0]) : "transaction";
-
-    private static string DmlOperationName(ParsedStatement parsedDml) => parsedDml.Statement switch
-    {
-        UpdateStatement => "update",
-        DeleteStatement => "delete",
-        InsertStatement => "insert",
-        _ => parsedDml.Statement.GetType().Name.ToLowerInvariant()
-    };
-
-    private static string IdentifierText(SqlIdentifier identifier) =>
-        string.Join('.', identifier.Parts.Select(part => part.Value));
+        parsedDml.Count == 1
+            ? DmlAuditStatement.DescribeTarget(parsedDml.Statements[0]).Operation.ToLowerInvariant()
+            : "transaction";
 
     private SqlRuntimeConfig ResolveSqlConfig()
     {
