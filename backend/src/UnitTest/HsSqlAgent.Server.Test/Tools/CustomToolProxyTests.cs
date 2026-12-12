@@ -110,7 +110,7 @@ public class CustomToolProxyTests
         Assert.DoesNotContain("execute_dml_sql", result, StringComparison.OrdinalIgnoreCase);
         _auditServiceMock.Verify(x => x.WriteEventAsync(
             "mcp.test_tool.executed", "test_tool", "failed",
-            It.IsAny<AuditEventContext>(), secret, It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<AuditEventContext>(), "Query execution failed. Check server diagnostics.", It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]

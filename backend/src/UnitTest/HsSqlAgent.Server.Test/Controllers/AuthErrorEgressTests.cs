@@ -212,6 +212,33 @@ public sealed class AuthErrorEgressTests
         Assert.DoesNotContain(Canary, entry.Properties, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("issue", 400)]
+    [InlineData("rotate", 409)]
+    [InlineData("revoke", 409)]
+    public async Task ManagementKeyFailure_DoesNotExposeDataStoreException(string operation, int status)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = new Mock<IAdminContext>(MockBehavior.Strict);
+        store.SetupGet(x => x.ManagementApiKeys).Throws(operation == "issue"
+            ? new ArgumentException(Canary) : new InvalidOperationException(Canary));
+        var controller = new ManagementApiKeysController(
+            new HsSqlAgent.Server.Services.ManagementApiKeyService(store.Object),
+            Mock.Of<Admin.Service.Interfaces.IAuditService>())
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        var result = operation switch
+        {
+            "issue" => await controller.Issue(new HsSqlAgent.Server.Services.ManagementApiKeyRequest(
+                "fixture", DateTime.UtcNow.AddDays(1), ["/runtime/db-management.view"]) { GlobalAccess = true }, ct),
+            "rotate" => await controller.Rotate(1, ct),
+            _ => await controller.Revoke(1, ct)
+        };
+        Assert.Equal(status, Assert.IsAssignableFrom<IStatusCodeActionResult>(result).StatusCode);
+        Assert.DoesNotContain(Canary, JsonSerializer.Serialize(Assert.IsAssignableFrom<ObjectResult>(result).Value));
+    }
+
     private sealed class CapturingLogger<T> : ILogger<T>
     {
         public List<(string Message, Exception? Exception, string Properties)> Entries { get; } = [];

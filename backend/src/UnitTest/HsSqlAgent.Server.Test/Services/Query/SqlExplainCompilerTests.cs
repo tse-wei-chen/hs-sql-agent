@@ -165,6 +165,24 @@ public sealed class SqlExplainCompilerTests
         Assert.Null(result.Failure.Evidence);
     }
 
+    [Fact]
+    public void ExplainQuery_UnexpectedObserverFailure_DoesNotExposeException()
+    {
+        const string secret = "fixture-opaque-observer-secret";
+        var observer = new Mock<ISqlCompileEvidenceObserver>();
+        observer.Setup(x => x.Observe(It.IsAny<HsSqlAgent.SqlCore.Core.Compilation.SqlCompileEvidence?>()))
+            .Throws(new InvalidOperationException(secret));
+        var result = new SqlExplainCompiler(observer.Object).Explain(
+            CreateProvider(SqlAgentToolType.Postgres).Object,
+            new SqlExplainRequest { Sql = "SELECT id FROM public.users" },
+            SqlAgentToolType.Postgres, CreatePolicy(), null,
+            new SqlProviderCapabilityProfile(SqlAgentToolType.Postgres, new Version(17, 0)),
+            GlobalScope("execute_query_sql"));
+        Assert.False(result.Success);
+        Assert.NotNull(result.Failure);
+        Assert.DoesNotContain(secret, System.Text.Json.JsonSerializer.Serialize(result));
+    }
+
     private static Mock<ISqlProvider> CreateProvider(SqlAgentToolType type)
     {
         var provider = new Mock<ISqlProvider>();

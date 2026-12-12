@@ -23,7 +23,8 @@ public class SqlAgentToolMetadataTests
     public async Task MetadataProviderFailure_IsNotExposedInStructuredMcpResponse(string target, bool auditUnavailable)
     {
         const string secret = "Password=super-secret; SQL=SELECT * FROM internal.payments";
-        var (tool, metadata, _, _) = CreateTool(tableWhitelist: string.Empty, auditUnavailable: auditUnavailable);
+        var audit = new Mock<IAuditService>();
+        var (tool, metadata, _, _) = CreateTool(tableWhitelist: string.Empty, auditUnavailable: auditUnavailable, audit: audit);
         switch (target)
         {
             case "schemas":
@@ -58,6 +59,8 @@ public class SqlAgentToolMetadataTests
                 Assert.DoesNotContain("payments", columns.Error.Message);
                 break;
         }
+        audit.Verify(x => x.WriteLogAsync("mcp.get_" + target, It.IsAny<string>(), "failed",
+            "Metadata operation failed. Check server diagnostics.", It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -224,11 +227,11 @@ public class SqlAgentToolMetadataTests
         SqlAgentTool Tool,
         Mock<IProviderMetadataReader> Metadata,
         Mock<IDbSemanticService> SemanticService,
-        DefaultHttpContext Context) CreateTool(string tableWhitelist, bool auditUnavailable = false)
+        DefaultHttpContext Context) CreateTool(string tableWhitelist, bool auditUnavailable = false, Mock<IAuditService>? audit = null)
     {
         var httpContextAccessor = new Mock<IHttpContextAccessor>();
         var providerFactory = new Mock<ISqlProviderFactory>();
-        var auditService = new Mock<IAuditService>();
+        var auditService = audit ?? new Mock<IAuditService>();
         if (auditUnavailable)
             auditService.Setup(x => x.WriteLogAsync(
                     It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
