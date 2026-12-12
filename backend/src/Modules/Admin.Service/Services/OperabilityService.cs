@@ -76,7 +76,8 @@ public class OperabilityService(
                 LatencyMs = x.health == null ? null : x.health.LatencyMs,
                 ConsecutiveFailures = x.health == null ? 0 : x.health.ConsecutiveFailures,
                 OutageStartedAt = x.health == null ? null : x.health.OutageStartedAt,
-                LastError = x.health == null ? null : x.health.LastError
+                LastError = x.health == null || x.health.LastError == null
+                    ? null : "DB_CONNECTION_FAILED: Unable to connect to the database."
             }).ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyCollection<KeyUsageItem>> GetKeyUsageAsync(OperabilityFilter filter, CancellationToken cancellationToken = default)
@@ -137,7 +138,12 @@ public class OperabilityService(
                 CreatedAt = x.CreatedAt,
                 DeliveredAt = x.DeliveredAt,
                 LastAttemptAt = x.LastAttemptAt,
-                LastError = x.LastError
+                LastError = x.LastError == null ? null
+                    : x.LastError == "Webhook endpoint returned an unsuccessful HTTP status."
+                        ? "Webhook endpoint returned an unsuccessful HTTP status."
+                    : x.LastError == "Webhook delivery timed out."
+                        ? "Webhook delivery timed out."
+                    : "Webhook delivery failed."
             }).ToListAsync(cancellationToken);
 
     public async Task<bool> RetryDeliveryAsync(long id, CancellationToken cancellationToken = default)

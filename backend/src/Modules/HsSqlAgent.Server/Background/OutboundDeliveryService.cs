@@ -36,9 +36,9 @@ public class OutboundDeliveryService(
             {
                 break;
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                logger.LogError(ex, "Outbound delivery worker cycle failed.");
+                logger.LogError("Outbound delivery worker cycle failed.");
                 await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
             }
         }
@@ -128,7 +128,12 @@ public class OutboundDeliveryService(
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            item.LastError = ex.Message.Length > 2000 ? ex.Message[..2000] : ex.Message;
+            item.LastError = ex switch
+            {
+                HttpRequestException { StatusCode: not null } => "Webhook endpoint returned an unsuccessful HTTP status.",
+                OperationCanceledException or TimeoutException => "Webhook delivery timed out.",
+                _ => "Webhook delivery failed."
+            };
             if (item.AttemptCount >= Math.Max(1, settings.Value.DeliveryMaxAttempts))
             {
                 item.Status = "dead-letter";
@@ -141,20 +146,19 @@ public class OutboundDeliveryService(
             }
 
             logger.LogWarning(
-                ex,
-                "Webhook delivery {DeliveryId} failed on attempt {Attempt}.",
+                "Webhook delivery {DeliveryId} failed on attempt {Attempt}. HTTP status: {HttpStatus}.",
                 item.Id,
-                item.AttemptCount);
+                item.AttemptCount,
+                ex is HttpRequestException { StatusCode: { } status } ? (int?)status : null);
         }
 
         try
         {
             await context.SaveChangesAsync(cancellationToken);
         }
-        catch (DbUpdateConcurrencyException ex)
+        catch (DbUpdateConcurrencyException)
         {
             logger.LogWarning(
-                ex,
                 "Webhook delivery {DeliveryId} completion lost its processing lease.",
                 item.Id);
             return false;
