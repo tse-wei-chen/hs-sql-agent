@@ -60,7 +60,7 @@ public sealed class AuthErrorEgressTests
                 new(JwtRegisteredClaimNames.Jti, "fixture-jti")
             }, "fixture"))
         };
-        var logger = new CapturingLogger();
+        var logger = new CapturingLogger<AuthController>();
         var controller = new AuthController(
             logger,
             new AuthService(authStore.Object, Options.Create(new JwtSettings())),
@@ -104,7 +104,115 @@ public sealed class AuthErrorEgressTests
         }
     }
 
-    private sealed class CapturingLogger : ILogger<AuthController>
+    [Theory]
+    [InlineData("create", 400, "admin.users.create", "Create user failed.")]
+    [InlineData("roles", 400, "admin.users.roles.update", "Invalid user roles request.")]
+    [InlineData("delete-missing", 404, "admin.users.delete", "Member not found.")]
+    [InlineData("status", 400, "admin.users.status.update", "Update user status failed.")]
+    [InlineData("password-required", 404, null, "Member not found.")]
+    public async Task MemberFailure_UsesSafeOperationMessage(
+        string operation, int status, string? auditAction, string message)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var authConnection = new SqliteConnection("Data Source=:memory:");
+        await authConnection.OpenAsync(ct);
+        await using var authDb = new AuthContext(
+            new DbContextOptionsBuilder<AuthContext>().UseSqlite(authConnection).Options);
+        await authDb.Database.EnsureCreatedAsync(ct);
+        var fault = new Mock<IAuthContext>(MockBehavior.Strict);
+        fault.SetupGet(x => x.Members).Throws(operation == "roles"
+            ? new ArgumentException(Canary) : new InvalidOperationException(Canary));
+        var service = new MemberService(operation == "delete-missing" ? authDb : fault.Object);
+
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        await using var adminStore = new AdminContext(
+            new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options);
+        await adminStore.Database.EnsureCreatedAsync(ct);
+        var http = new DefaultHttpContext
+        {
+            User = new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(JwtRegisteredClaimNames.Sub, "1")], "fixture"))
+        };
+        var logger = new CapturingLogger<MemberController>();
+        var controller = new MemberController(logger, service, null!,
+            new AuditService(adminStore, new HttpContextAccessor { HttpContext = http }))
+        {
+            ControllerContext = new ControllerContext { HttpContext = http }
+        };
+        var result = operation switch
+        {
+            "create" => await controller.CreateMemberAsync(new CreateMemberRequest
+                { Email = "user@example.test", Password = "fixture-password" }),
+            "roles" => await controller.UpdateUserRolesAsync(2, new UpdateMemberRolesRequest(), ct),
+            "delete-missing" => await controller.DeleteUserAsync(2, ct),
+            "status" => await controller.UpdateUserStatusAsync(2, new UpdateMemberStatusRequest { IsActive = false }, ct),
+            _ => await controller.SetPasswordChangeRequiredAsync(2, new RequirePasswordResetRequest { Required = true }, ct)
+        };
+        Assert.Equal(status, Assert.IsAssignableFrom<IStatusCodeActionResult>(result).StatusCode);
+        Assert.Equal(message, Assert.IsAssignableFrom<ObjectResult>(result).Value);
+        await AssertSafeFailureAuditAsync(adminStore, logger, auditAction, message, ct);
+    }
+
+    [Theory]
+    [InlineData("create", 400, "role.create", "Create role failed.")]
+    [InlineData("update", 400, "role.update", "Update role failed.")]
+    [InlineData("remove", 400, "role.remove", "Remove role failed. Review dependencies before retrying.")]
+    [InlineData("dependencies", 404, null, "Role Not Found")]
+    [InlineData("protected", 400, "role.create", "Cannot modify the built-in SuperUser role.")]
+    public async Task RoleFailure_UsesSafeOperationMessage(
+        string operation, int status, string? auditAction, string message)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fault = new Mock<IAuthContext>(MockBehavior.Strict);
+        fault.SetupGet(x => x.Roles).Throws(operation is "create" or "remove"
+            ? new IOException(Canary) : new InvalidOperationException(Canary));
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        await using var adminStore = new AdminContext(
+            new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options);
+        await adminStore.Database.EnsureCreatedAsync(ct);
+        var http = new DefaultHttpContext();
+        var logger = new CapturingLogger<RoleController>();
+        var controller = new RoleController(logger, new RoleService(fault.Object),
+            new AuditService(adminStore, new HttpContextAccessor { HttpContext = http }))
+        {
+            ControllerContext = new ControllerContext { HttpContext = http }
+        };
+        var payload = new RolePayload { Name = operation == "protected" ? AuthService.SuperUserRoleName : "Operator" };
+        var result = operation switch
+        {
+            "create" or "protected" => await controller.CreateRoleAsync(payload),
+            "update" => await controller.UpdateRoleAsync(2, payload),
+            "remove" => await controller.RemoveRoleAsync(2),
+            _ => await controller.GetRoleDependenciesAsync(2)
+        };
+        Assert.Equal(status, Assert.IsAssignableFrom<IStatusCodeActionResult>(result).StatusCode);
+        Assert.Equal(message, Assert.IsAssignableFrom<ObjectResult>(result).Value);
+        await AssertSafeFailureAuditAsync(adminStore, logger, auditAction, message, ct);
+    }
+
+    private static async Task AssertSafeFailureAuditAsync<T>(AdminContext adminStore,
+        CapturingLogger<T> logger, string? auditAction, string message, CancellationToken ct)
+    {
+        var audit = await adminStore.AuditLogs.AsNoTracking().ToListAsync(ct);
+        if (auditAction is null)
+        {
+            Assert.Empty(audit);
+            Assert.Empty(logger.Entries);
+            return;
+        }
+        var item = Assert.Single(audit);
+        Assert.Equal(auditAction, item.Action);
+        Assert.Equal("failed", item.Result);
+        Assert.Equal(message, item.Detail);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Null(entry.Exception);
+        Assert.DoesNotContain(Canary, entry.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(Canary, entry.Properties, StringComparison.Ordinal);
+    }
+
+    private sealed class CapturingLogger<T> : ILogger<T>
     {
         public List<(string Message, Exception? Exception, string Properties)> Entries { get; } = [];
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
