@@ -255,7 +255,15 @@ jobs:
           SQLCORE_EXACT_NUMERIC_LIVE_PROVIDER: MySQL
 
   sqlagent-test-rest:
+    name: sqlagent-test-rest (${{ matrix.framework }})
     runs-on: ubuntu-latest
+    strategy:
+      # Each framework has its own runner and its own DB containers.
+      # Never parallelize the two frameworks against a shared Oracle instance.
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        framework: [net10.0, net8.0]
     permissions:
       contents: read
     services:
@@ -283,14 +291,13 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
-      - name: Run remaining SqlAgent tests per TFM without concurrent Oracle containers
+      - name: Run remaining SqlAgent tests for isolated target framework
         shell: bash
         run: |
           set -euo pipefail
-          for framework in net10.0 net8.0; do
-            dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --framework "$framework" --filter 'FullyQualifiedName!~SqlAgent.Test.Services&FullyQualifiedName!~DmlTargetFenceSqlServerIntegrationTests&FullyQualifiedName!~SqlCoreSqlServerLiveDdlParityTests&FullyQualifiedName!~SqlCoreSqlServerApplyLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithMutationCteLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithInsertSelectLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithJoinedMutationSingletonLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerLiveUniqueKeyAttestationTests&FullyQualifiedName!~SqlCoreSqlServerCompositeCteLiveProofTests&FullyQualifiedName!~DmlSqlServerInsertSelectApprovalTests&FullyQualifiedName!~SqlCoreSqlServerMergeHoldLockLiveTests&FullyQualifiedName!~SqlCoreFirebirdLiveDdlParityTests&FullyQualifiedName!~SqlCoreOracleLiveDdlParityTests&FullyQualifiedName!~SqlCoreOracleInboundForeignKeyLiveParityTests&FullyQualifiedName!~SqlCoreOracleRenameConstraintLiveParityTests&FullyQualifiedName!~SqlCoreOracle26JoinedMutationLiveParityTests&FullyQualifiedName!~SqlCoreOracleLateralDerived121LiveParityTests&FullyQualifiedName!~SqlCoreOracleApplyLiveParityTests&FullyQualifiedName!~SqlCoreFilteredCountSqlServerLiveTests&FullyQualifiedName!~SqlCoreFilteredDistinctCountSqlServerLiveTests&FullyQualifiedName!~SqlCoreSqlServerWindowNullTreatmentLiveTests&FullyQualifiedName!~SqlCoreOracleWindowNullTreatmentLiveTests&FullyQualifiedName!~SqlCoreFirebirdInt128ExactNumericLiveParityTests&FullyQualifiedName!~SqlCoreFirebirdIsoWeekWeekdayLiveTests&FullyQualifiedName!~SqlCoreFirebirdClockExtractLiveTests&FullyQualifiedName!~SqlCoreFirebirdQuarterExtractLiveTests&FullyQualifiedName!~SqlCoreFirebirdYearDayParityLiveTests'
-          done
+          dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --framework "$TEST_FRAMEWORK" --filter 'FullyQualifiedName!~SqlAgent.Test.Services&FullyQualifiedName!~DmlTargetFenceSqlServerIntegrationTests&FullyQualifiedName!~SqlCoreSqlServerLiveDdlParityTests&FullyQualifiedName!~SqlCoreSqlServerApplyLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithMutationCteLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithInsertSelectLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithJoinedMutationSingletonLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerLiveUniqueKeyAttestationTests&FullyQualifiedName!~SqlCoreSqlServerCompositeCteLiveProofTests&FullyQualifiedName!~DmlSqlServerInsertSelectApprovalTests&FullyQualifiedName!~SqlCoreSqlServerMergeHoldLockLiveTests&FullyQualifiedName!~SqlCoreFirebirdLiveDdlParityTests&FullyQualifiedName!~SqlCoreOracleLiveDdlParityTests&FullyQualifiedName!~SqlCoreOracleInboundForeignKeyLiveParityTests&FullyQualifiedName!~SqlCoreOracleRenameConstraintLiveParityTests&FullyQualifiedName!~SqlCoreOracle26JoinedMutationLiveParityTests&FullyQualifiedName!~SqlCoreOracleLateralDerived121LiveParityTests&FullyQualifiedName!~SqlCoreOracleApplyLiveParityTests&FullyQualifiedName!~SqlCoreFilteredCountSqlServerLiveTests&FullyQualifiedName!~SqlCoreFilteredDistinctCountSqlServerLiveTests&FullyQualifiedName!~SqlCoreSqlServerWindowNullTreatmentLiveTests&FullyQualifiedName!~SqlCoreOracleWindowNullTreatmentLiveTests&FullyQualifiedName!~SqlCoreFirebirdInt128ExactNumericLiveParityTests&FullyQualifiedName!~SqlCoreFirebirdIsoWeekWeekdayLiveTests&FullyQualifiedName!~SqlCoreFirebirdClockExtractLiveTests&FullyQualifiedName!~SqlCoreFirebirdQuarterExtractLiveTests&FullyQualifiedName!~SqlCoreFirebirdYearDayParityLiveTests'
         env:
+          TEST_FRAMEWORK: ${{ matrix.framework }}
           TEST_POSTGRES_CONNECTION: "Host=localhost;Port=5432;Database=test;Username=test;Password=test"
           TEST_MYSQL_CONNECTION: "Server=localhost;Port=3306;Database=test;User=root;Password=test"
 

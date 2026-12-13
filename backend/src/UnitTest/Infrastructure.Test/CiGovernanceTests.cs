@@ -134,6 +134,8 @@ public sealed class CiGovernanceTests
     [InlineData("newer-failed", true)]
     [InlineData("newer-pending", true)]
     [InlineData("missing-job", true)]
+    [InlineData("missing-net8-shard", true)]
+    [InlineData("missing-net10-shard", true)]
     [InlineData("impostor-job", true)]
     [InlineData("failed-job", true)]
     [InlineData("skipped-job", true)]
@@ -164,6 +166,8 @@ public sealed class CiGovernanceTests
     [InlineData("wrong-head")]
     [InlineData("newer-failed")]
     [InlineData("missing-job")]
+    [InlineData("missing-net8-shard")]
+    [InlineData("missing-net10-shard")]
     [InlineData("impostor-job")]
     [InlineData("failed-job")]
     [InlineData("skipped-job")]
@@ -335,7 +339,9 @@ public sealed class CiGovernanceTests
                 var selective = path.Contains("/runs/100/jobs", StringComparison.Ordinal)
                     && Scenario is ("selective-push" or "manual-after-selective-push");
                 var names = selective ? new[] { "changes", "ci-gate" } : ReleaseEvidence.RequiredJobs;
-                foreach (var name in names.Skip(Scenario == "missing-job" ? 1 : 0))
+                foreach (var name in names.Skip(Scenario == "missing-job" ? 1 : 0)
+                    .Where(name => !(Scenario == "missing-net8-shard" && name == "integration / sqlagent-test-rest (net8.0)")
+                        && !(Scenario == "missing-net10-shard" && name == "integration / sqlagent-test-rest (net10.0)")))
                     jobs.Add(new JsonObject { ["name"] = Scenario == "impostor-job" && jobs.Count == 0 ? "impostor" : name, ["status"] = "completed", ["conclusion"] = Scenario == "failed-job" ? "failure" : Scenario == "skipped-job" ? "skipped" : "success" });
                 return new JsonObject { ["total_count"] = jobs.Count, ["jobs"] = jobs };
             }
