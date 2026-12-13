@@ -3,7 +3,7 @@ WORKDIR /app/frontend
 ENV NODE_ENV=production
 RUN corepack enable && corepack prepare pnpm@10.22.0 --activate
 
-COPY frontend/package.json frontend/pnpm-lock.yaml ./
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile --prod=false
 
 COPY frontend/ .
