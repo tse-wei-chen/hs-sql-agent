@@ -65,7 +65,6 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
         if (options.EnterpriseIdentity.OidcEnabled)
             AuthOutboundTransportPolicy.ValidateAuthority(options.EnterpriseIdentity.Authority,
                 options.EnterpriseIdentity.RequireHttpsMetadata);
-        if (!builder.TryRegister("built-in-auth")) return builder;
 
         var adminStore = builder.GetRequiredOptions<HsSqlAgentAdminStoreOptions>();
         var services = builder.Services;
@@ -77,8 +76,6 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             builder.IsRegistered("mcp") ? builder.GetRequiredOptions<McpOptions>().HmacSecretKey : null);
         if (secretConflict is not null) throw new InvalidOperationException(secretConflict);
 
-        services.AddAuthDatabase(adminStore.Provider, adminStore.ConnectionString);
-        services.AddDataProtection();
         var identityProtection = options.EnterpriseIdentity;
         Lazy<IDataProtectionProvider>? isolatedDataProtectionProvider = null;
         var hasKeyPath = !string.IsNullOrWhiteSpace(identityProtection.DataProtectionKeyPath);
@@ -107,6 +104,15 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             });
         }
 
+        if (options.EnterpriseIdentity.OidcEnabled &&
+            (string.IsNullOrWhiteSpace(options.EnterpriseIdentity.Authority) ||
+             string.IsNullOrWhiteSpace(options.EnterpriseIdentity.ClientId)))
+            throw new InvalidOperationException("OIDC Authority and ClientId are required when OIDC is enabled.");
+
+        if (!builder.TryRegister("built-in-auth")) return builder;
+
+        services.AddAuthDatabase(adminStore.Provider, adminStore.ConnectionString);
+        services.AddDataProtection();
         services.AddScoped<IMemberService, MemberService>();
         services.AddScoped<IRoleService, RoleService>();
         services.AddScoped<IAuthService, AuthService>();
@@ -303,9 +309,6 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
 
         if (options.EnterpriseIdentity.OidcEnabled)
         {
-            if (string.IsNullOrWhiteSpace(options.EnterpriseIdentity.Authority) ||
-                string.IsNullOrWhiteSpace(options.EnterpriseIdentity.ClientId))
-                throw new InvalidOperationException("OIDC Authority and ClientId are required when OIDC is enabled.");
             authentication.AddOpenIdConnect(HsSqlAgentAuthenticationSchemes.Oidc, oidc =>
             {
                 var source = options.EnterpriseIdentity;

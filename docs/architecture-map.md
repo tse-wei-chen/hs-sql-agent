@@ -74,6 +74,12 @@ Do not introduce another assembly merely to reduce a reference count.
 - Configuration-only diagnostics start in ToolBox's config validate/doctor
   branch, which does not build or start the host.
 
+Runtime, Admin Store, MCP, built-in authentication and telemetry validate their
+explicit configuration before publishing the registered-feature marker. A rejected
+preflight remains a rejected capability on a repeated unconfigured call; a corrected
+configuration can be applied before registration succeeds. This is not a rollback
+guarantee for exceptions thrown by third-party service registration.
+
 ## 3. MCP execution paths
 
 The following maps start at the MCP handler, after transport processing.

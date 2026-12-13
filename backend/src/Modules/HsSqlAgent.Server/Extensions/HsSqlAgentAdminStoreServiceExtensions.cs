@@ -18,7 +18,6 @@ public static class HsSqlAgentAdminStoreServiceExtensions
             ? HsSqlAgentAdminStoreOptions.FromLegacy(legacy)
             : new HsSqlAgentAdminStoreOptions());
         configure?.Invoke(options);
-        if (!builder.TryRegister("admin-store")) return builder;
 
         if (string.IsNullOrWhiteSpace(options.Provider))
             throw new InvalidOperationException("AdminStore Provider is required.");
@@ -27,6 +26,8 @@ public static class HsSqlAgentAdminStoreServiceExtensions
 
         if (options.RequireTls && string.Equals(options.Provider, "Postgres", StringComparison.OrdinalIgnoreCase))
             options.ConnectionString = InfrastructureTransportPolicy.RequirePostgres(options.ConnectionString);
+
+        if (!builder.TryRegister("admin-store")) return builder;
 
         var services = builder.Services;
         // AuditService depends on IHttpContextAccessor even when Admin Store is

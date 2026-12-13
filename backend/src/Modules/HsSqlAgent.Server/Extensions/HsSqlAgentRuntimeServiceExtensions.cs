@@ -154,7 +154,6 @@ public static class HsSqlAgentRuntimeServiceExtensions
             ? HsSqlAgentRuntimeOptions.FromLegacy(legacy)
             : new HsSqlAgentRuntimeOptions());
         configure?.Invoke(options);
-        if (!builder.TryRegister("runtime")) return builder;
 
         var services = builder.Services;
 
@@ -172,6 +171,9 @@ public static class HsSqlAgentRuntimeServiceExtensions
             InfrastructureTransportPolicy.RequireRedis(options.SqlConcurrency.Provider, options.SqlConcurrency.ConnectionString, "SqlConcurrency");
             InfrastructureTransportPolicy.RequireRedis(options.DmlApprovalStore.Provider, options.DmlApprovalStore.ConnectionString, "DmlApprovalStore");
         }
+
+        var crypto = new CryptoService(options.SecretProtection);
+        if (!builder.TryRegister("runtime")) return builder;
 
         services.AddCacheProvider(options.Cache.Provider, options.Cache.ConnectionString, options.Cache.KeyPrefix);
         services.AddSingleton<IRateLimitingRuntimeState, RateLimitingRuntimeState>();
@@ -203,7 +205,7 @@ public static class HsSqlAgentRuntimeServiceExtensions
             options.OutboundDeliverySync.KeyPrefix);
 
         services.AddSingleton(options.SecretProtection);
-        services.AddSingleton<ICryptoService>(new CryptoService(options.SecretProtection));
+        services.AddSingleton<ICryptoService>(crypto);
         services.AddSingleton<IQueryValueParserService, QueryValueParserService>();
         services.AddSingleton<HsSqlAgentMetrics>();
         services.AddSingleton<IHsSqlAgentMetrics>(provider => provider.GetRequiredService<HsSqlAgentMetrics>());
