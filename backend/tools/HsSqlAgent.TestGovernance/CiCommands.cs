@@ -43,7 +43,7 @@ public static class CiCommands
                         Option("--test-root", Environment.GetEnvironmentVariable("HS_SQL_AGENT_SERVER_SUITE_TEST_ROOT") ?? Path.Combine(root, "backend", "src", "UnitTest", "HsSqlAgent.Server.Test")));
                 }
                 break;
-            case "physical-tests": PhysicalTestCases.Run(int.Parse(Argument(1)), Argument(2), Argument(3)); break;
+            case "physical-tests": PhysicalTestCases.Run(int.Parse(Argument(1)), Argument(2), Argument(3), args.Contains("--no-build")); break;
             case "migration-baseline": PackageCompatibility.VerifyMigrations(root); break;
             case "package-api": PackageCompatibility.VerifyApi(root, Path.GetFullPath(Argument(1)), Argument(2)); break;
             case "package-smoke": PackageConsumerSmoke.Run(root, Argument(1)); break;

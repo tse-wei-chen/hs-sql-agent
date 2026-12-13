@@ -30,3 +30,7 @@ The router diffs exact event SHAs, includes deleted and renamed paths and runs a
 A selective success cannot satisfy the release job inventory; a full manual run cannot mask a failed or pending push. Manual parity compares the first parent of HEAD. NuGet and Docker still enforce the exact-main full validation gate before publishing. Set the required status check to `ci-gate` if desired; do not require conditional family jobs.
 
 `bash scripts/test-ci-paths.sh` exercises routing using real Git commits without .NET or containers. Infrastructure.Test checks the actual called workflows and rejects skipped/incomplete release jobs.
+
+## Integration build reuse
+
+The repeated Server, PostgreSQL/MySQL, SQL Server, Firebird and Oracle shards build their test projects and governance CLI once per job, on the exact checked-out SHA. Subsequent filtered tests use `--no-build`, including the opt-in `physical-tests ... --no-build` gate, which still verifies each declared target framework and exact case count. Existing isolated provider service containers, selectors, timeout boundaries and sequential framework loops are unchanged. Single-pass Redis and remaining-SqlAgent jobs are unchanged. No compiled outputs are restored from another commit or shared between runners. Local governance invocations retain the default build behavior.

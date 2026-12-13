@@ -14,7 +14,7 @@ public static class PhysicalTestCases
             throw new GovernanceException($"Physical {framework} must pass exactly {expected} cases with zero failures/skips");
     }
 
-    public static void Run(int expected, string project, string filter)
+    public static void Run(int expected, string project, string filter, bool noBuild = false)
     {
         if (expected < 1) throw new GovernanceException("Physical case count must be positive");
         var frameworks = CommandProcess.Run("dotnet", ["msbuild", project, "-getProperty:TargetFrameworks", "-nologo"]).Output.Trim();
@@ -24,7 +24,9 @@ public static class PhysicalTestCases
         if (targets.Length == 0) throw new GovernanceException("No test frameworks found");
         foreach (var target in targets)
         {
-            var result = CommandProcess.Run("dotnet", ["test", "--project", project, "--framework", target, "--filter", filter], echo: true);
+            List<string> arguments = ["test", "--project", project, "--framework", target, "--filter", filter];
+            if (noBuild) arguments.Add("--no-build");
+            var result = CommandProcess.Run("dotnet", arguments, echo: true);
             Verify(result.Output, target, expected);
         }
         Console.WriteLine($"Verified {expected} physical cases per framework ({string.Join(", ", targets)}), zero failures/skips");
