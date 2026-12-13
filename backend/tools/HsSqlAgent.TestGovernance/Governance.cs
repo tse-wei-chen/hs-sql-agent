@@ -43,7 +43,7 @@ public static class Governance
         if (projects.Length == 0)
             throw new GovernanceException("No backend xUnit projects were found");
 
-        var workflow = File.ReadAllText(Path.Combine(root, ".github", "workflows", "test.yml"));
+        var workflow = WorkflowContracts.ReadJobs(root);
         var invoked = TestProjectInvocation.Matches(workflow)
             .Select(match => match.Groups["path"].Value)
             .ToHashSet(StringComparer.Ordinal);

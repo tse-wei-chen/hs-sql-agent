@@ -1,0 +1,47 @@
+name: CI frontend
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: corepack enable pnpm
+      - run: pnpm install
+        working-directory: frontend
+      - run: pnpm test
+        working-directory: frontend
+      - name: Verify Custom Tool GitOps CLI
+        run: node --test scripts/test-custom-tool-gitops.mjs
+      - name: Verify static frontend output
+        run: pnpm generate
+        working-directory: frontend
+
+  frontend-lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: corepack enable pnpm
+      - run: pnpm install
+        working-directory: frontend
+      - run: pnpm lint
+        working-directory: frontend

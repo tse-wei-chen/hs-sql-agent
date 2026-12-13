@@ -1,0 +1,611 @@
+name: CI integration
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  server-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Guard domain-organized test layout
+        run: |
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- layout --root .
+      - name: Audit mandatory Server integration suite ownership and exclusions
+        shell: bash
+        run: dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- server-integration
+      - name: Verify published Admin Store migration baseline is immutable
+        shell: bash
+        run: dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- migration-baseline
+      - name: Run Server unit shard from audited integration ownership manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          filter="$(dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance --no-build -- server-integration --default-filter)"
+          dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj --filter "$filter"
+
+      - name: Require Webhook physical HTTPS and redirect rejection (5 cases, no skips)
+        run: |
+          timeout --signal=INT --kill-after=10s 180s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 5 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~WebhookHttpsLiveTests'
+
+      - name: Require SMTP physical STARTTLS and downgrade rejection (4 cases, no skips)
+        run: |
+          timeout --signal=INT --kill-after=10s 360s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 4 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~SmtpStartTlsLiveTests'
+
+      - name: Require OIDC physical HTTPS and redirect rejection (4 cases, no skips)
+        run: |
+          timeout --signal=INT --kill-after=10s 180s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 4 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~OidcHttpsLiveTests'
+
+      - name: Require Redis physical verified TLS and downgrade rejection (4 cases, no skips)
+        run: |
+          timeout --signal=INT --kill-after=10s 360s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 4 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~RedisTlsLiveTests'
+
+      - name: Require Admin and Auth PostgreSQL physical verified TLS (3 cases, no skips)
+        run: |
+          timeout --signal=INT --kill-after=10s 360s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 3 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~AdminStoreTlsLiveTests'
+
+      - name: Require PostgreSQL 16 physical Query least-privilege and native UDF guard (11 cases, no skips)
+        run: |
+          timeout --signal=INT --kill-after=10s 180s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 11 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~PostgresPhysicalHostInjectionTests'
+
+      - name: Require file-backed SQLite physical Query and callback guard (11 cases, no skips)
+        run: |
+          timeout --signal=INT --kill-after=10s 180s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 11 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~SqlitePhysicalHostInjectionTests'
+
+      - name: Verify real PostgreSQL native faults and Redis process outage including legacy FailOpen hardening
+        run: |
+          timeout --signal=INT --kill-after=10s 180s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 5 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~PostgresNativeFaultTestcontainersTests|FullyQualifiedName~RedisProcessOutageTestcontainersTests'
+
+      - name: Require physical Redis split-brain counterexample and embedded connection isolation
+        run: |
+          timeout --signal=INT --kill-after=10s 150s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 2 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~RedisIndependentPrimariesTestcontainersTests'
+
+      - name: Prepull dedicated TCP-fault proxy image
+        run: timeout --signal=INT --kill-after=10s 90s docker pull ghcr.io/shopify/toxiproxy:2.12.0
+
+      - name: Verify actual PostgreSQL Query TCP cut through a proxy
+        run: |
+          timeout --signal=INT --kill-after=10s 90s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 1 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~NetworkFaultTestcontainersTests.Postgres_QueryNativeSocketCut'
+
+      - name: Verify Redis lease revocation under real TCP partition
+        run: |
+          timeout --signal=INT --kill-after=10s 90s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 1 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~NetworkFaultTestcontainersTests.Redis_TcpPartition'
+
+      - name: Show physical fixture stage and Docker status on failure
+        if: failure()
+        run: |
+          cat /tmp/hsql-network-fault-trace.log || true
+          docker ps -a --format 'table {{.Image}}\t{{.Status}}\t{{.Names}}'
+
+  redis-approval-integration:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Verify Redis 7 approval and cross-instance SQL concurrency races
+        run: |
+          test -n "${HS_SQL_AGENT_REDIS_INTEGRATION_CONNECTION:?Redis service is required}"
+          dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj --filter 'FullyQualifiedName~RedisDmlApprovalIntegrationTests|FullyQualifiedName~RedisSqlConcurrencyIntegrationTests'
+        env:
+          HS_SQL_AGENT_REDIS_INTEGRATION_CONNECTION: "localhost:6379,abortConnect=true,connectTimeout=5000"
+
+  sqlagent-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports:
+          - 5432:5432
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: test
+        ports:
+          - 3306:3306
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Verify PostgreSQL 16 physical DML lost COMMIT ROLLBACK acknowledgements and no replay
+        run: >
+          dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          --filter 'FullyQualifiedName~PostgresPhysicalUnknownOutcomeIntegrationTests'
+        env:
+          TEST_POSTGRES_CONNECTION: "Host=localhost;Port=5432;Database=test;Username=test;Password=test;Pooling=false"
+      - name: Require real PostgreSQL 16 in-flight native COMMIT disconnect and outcome-unknown
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 1 \
+            backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj \
+            'FullyQualifiedName~DmlNativePostgresCommitDisconnectTests'
+        env:
+          TEST_POSTGRES_CONNECTION: "Host=localhost;Port=5432;Database=test;Username=test;Password=test;Pooling=false"
+      - name: Require real PostgreSQL 16 post-COMMIT wire EOF and durable Fence Witness
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 1 \
+            backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj \
+            'FullyQualifiedName~DmlNativePostgresPostCommitAckLossTests'
+        env:
+          TEST_POSTGRES_CONNECTION: "Host=localhost;Port=5432;Database=test;Username=test;Password=test;Pooling=false"
+      - name: Verify PostgreSQL 16 physical Custom DML 24-way load and cancellation
+        run: >
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 6
+          backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          'FullyQualifiedName~PostgresPhysicalLoadIntegrationTests'
+        env:
+          TEST_POSTGRES_CONNECTION: "Host=localhost;Port=5432;Database=test;Username=test;Password=test;Pooling=false"
+      - name: Verify MySQL 8.4 physical Custom DML 24-way load and cancellation
+        run: >
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 6
+          backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          'FullyQualifiedName~MySqlPhysicalLoadIntegrationTests'
+        env:
+          TEST_MYSQL_CONNECTION: "Server=localhost;Port=3306;Database=test;User=root;Password=test;Pooling=false"
+      - name: Verify MySQL 8.4 real physical DML lost COMMIT ROLLBACK acknowledgements and Custom MCP Audit
+        run: >
+          dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          --filter 'FullyQualifiedName~MySqlPhysicalUnknownOutcomeIntegrationTests'
+        env:
+          TEST_MYSQL_CONNECTION: "Server=localhost;Port=3306;Database=test;User=root;Password=test;Pooling=false"
+      - name: Verify MySQL 8.4 implicit-commit DDL Host against real database
+        run: >
+          dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          --filter 'FullyQualifiedName~MySqlDdlLiveTests'
+        env:
+          TEST_MYSQL_CONNECTION: "Server=localhost;Port=3306;Database=test;User=root;Password=test;Pooling=false"
+      - name: Verify MySQL 8.4 physical native builtin-versus-UDF function resolution (exact 3, no skips)
+        run: >
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 3
+          backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          'FullyQualifiedName~QueryNativeFunctionLiveTests.MySql_'
+        env:
+          TEST_MYSQL_CONNECTION: "Server=localhost;Port=3306;Database=test;User=root;Password=test;Pooling=false"
+      - name: Require MySQL real TCP-partition production Query failure and recovery
+        run: |
+          timeout --signal=INT --kill-after=10s 180s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 1 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~ProviderTcpPartitionTestcontainersTests.MySql_'
+        env:
+          TEST_MYSQL_CONNECTION: "Server=localhost;Port=3306;Database=test;User=root;Password=test;Pooling=false"
+      - name: Run remaining SQL service tests
+        run: dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --filter 'FullyQualifiedName~SqlAgent.Test.Services&FullyQualifiedName!~GrammarMatrixTests&FullyQualifiedName!~MutationMatrixTests&FullyQualifiedName!~NegativeBindingPolicyMatrixTests&FullyQualifiedName!~NegativeTargetCapabilityMatrixTests&FullyQualifiedName!~NegativeTablePolicyMatrixTests&FullyQualifiedName!~SqlGrammarBombardmentCoverageTests&FullyQualifiedName!~DmlTargetFenceSqlServerIntegrationTests&FullyQualifiedName!~SqlCoreSqlServerLiveDdlParityTests&FullyQualifiedName!~SqlCoreSqlServerApplyLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithMutationCteLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithInsertSelectLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithJoinedMutationSingletonLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerLiveUniqueKeyAttestationTests&FullyQualifiedName!~SqlCoreSqlServerCompositeCteLiveProofTests&FullyQualifiedName!~DmlSqlServerInsertSelectApprovalTests&FullyQualifiedName!~SqlCoreSqlServerMergeHoldLockLiveTests&FullyQualifiedName!~SqlCoreFirebirdLiveDdlParityTests&FullyQualifiedName!~SqlCoreOracleLiveDdlParityTests&FullyQualifiedName!~SqlCoreOracleInboundForeignKeyLiveParityTests&FullyQualifiedName!~SqlCoreOracleRenameConstraintLiveParityTests&FullyQualifiedName!~SqlCoreOracle26JoinedMutationLiveParityTests&FullyQualifiedName!~SqlCoreOracleLateralDerived121LiveParityTests&FullyQualifiedName!~SqlCoreOracleApplyLiveParityTests&FullyQualifiedName!~SqlCoreFilteredCountSqlServerLiveTests&FullyQualifiedName!~SqlCoreFilteredDistinctCountSqlServerLiveTests&FullyQualifiedName!~SqlCoreSqlServerWindowNullTreatmentLiveTests&FullyQualifiedName!~SqlCoreOracleWindowNullTreatmentLiveTests&FullyQualifiedName!~SqlCoreFirebirdInt128ExactNumericLiveParityTests&FullyQualifiedName!~SqlCoreFirebirdIsoWeekWeekdayLiveTests&FullyQualifiedName!~SqlCoreFirebirdClockExtractLiveTests&FullyQualifiedName!~SqlCoreFirebirdQuarterExtractLiveTests&FullyQualifiedName!~SqlCoreFirebirdYearDayParityLiveTests&FullyQualifiedName!~DmlNativePostgresPostCommitAckLossTests'
+        env:
+          TEST_POSTGRES_CONNECTION: "Host=localhost;Port=5432;Database=test;Username=test;Password=test"
+          TEST_MYSQL_CONNECTION: "Server=localhost;Port=3306;Database=test;User=root;Password=test"
+          SQLCORE_EXACT_NUMERIC_LIVE_PROVIDER: MySQL
+
+  sqlagent-test-rest:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports:
+          - 5432:5432
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: test
+        ports:
+          - 3306:3306
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Run remaining SqlAgent tests per TFM without concurrent Oracle containers
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --framework "$framework" --filter 'FullyQualifiedName!~SqlAgent.Test.Services&FullyQualifiedName!~DmlTargetFenceSqlServerIntegrationTests&FullyQualifiedName!~SqlCoreSqlServerLiveDdlParityTests&FullyQualifiedName!~SqlCoreSqlServerApplyLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithMutationCteLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithInsertSelectLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithJoinedMutationSingletonLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerLiveUniqueKeyAttestationTests&FullyQualifiedName!~SqlCoreSqlServerCompositeCteLiveProofTests&FullyQualifiedName!~DmlSqlServerInsertSelectApprovalTests&FullyQualifiedName!~SqlCoreSqlServerMergeHoldLockLiveTests&FullyQualifiedName!~SqlCoreFirebirdLiveDdlParityTests&FullyQualifiedName!~SqlCoreOracleLiveDdlParityTests&FullyQualifiedName!~SqlCoreOracleInboundForeignKeyLiveParityTests&FullyQualifiedName!~SqlCoreOracleRenameConstraintLiveParityTests&FullyQualifiedName!~SqlCoreOracle26JoinedMutationLiveParityTests&FullyQualifiedName!~SqlCoreOracleLateralDerived121LiveParityTests&FullyQualifiedName!~SqlCoreOracleApplyLiveParityTests&FullyQualifiedName!~SqlCoreFilteredCountSqlServerLiveTests&FullyQualifiedName!~SqlCoreFilteredDistinctCountSqlServerLiveTests&FullyQualifiedName!~SqlCoreSqlServerWindowNullTreatmentLiveTests&FullyQualifiedName!~SqlCoreOracleWindowNullTreatmentLiveTests&FullyQualifiedName!~SqlCoreFirebirdInt128ExactNumericLiveParityTests&FullyQualifiedName!~SqlCoreFirebirdIsoWeekWeekdayLiveTests&FullyQualifiedName!~SqlCoreFirebirdClockExtractLiveTests&FullyQualifiedName!~SqlCoreFirebirdQuarterExtractLiveTests&FullyQualifiedName!~SqlCoreFirebirdYearDayParityLiveTests'
+          done
+        env:
+          TEST_POSTGRES_CONNECTION: "Host=localhost;Port=5432;Database=test;Username=test;Password=test"
+          TEST_MYSQL_CONNECTION: "Server=localhost;Port=3306;Database=test;User=root;Password=test"
+
+  sqlagent-fence-sqlserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "Strong_Password_123!"
+          MSSQL_PID: "Developer"
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Verify SQL Server Host DDL real transactional CREATE TABLE proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Isolate both TFMs against this job's single SQL Server physical database.
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~SqlCoreSqlServerDdlHostLiveTests'
+          done
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+      - name: Verify SQL Server 2022 physical Custom DML lost COMMIT ROLLBACK ACK and persisted Audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Isolate both TFMs against this job's single SQL Server physical database.
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~SqlServerPhysicalUnknownOutcomeIntegrationTests'
+          done
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+      - name: Verify SQL Server 2022 physical Custom DML 24-way load and cancellation
+        run: >
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 6
+          backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          'FullyQualifiedName~SqlServerPhysicalLoadIntegrationTests'
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+      - name: Verify SQL Server physical native-function Query whitelist fence (exact 2, no skips)
+        run: >
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 2
+          backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          'FullyQualifiedName~QueryNativeFunctionLiveTests.SqlServer_'
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+      - name: Require SQL Server real TCP-partition production Query failure and recovery
+        run: |
+          timeout --signal=INT --kill-after=10s 180s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 1 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~ProviderTcpPartitionTestcontainersTests.SqlServer_'
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+      - name: Verify real SQL Server DML fencing and DDL Catalog differential parity
+        # Dedicated service job to keep the regular SQL test shards lightweight.
+        # Missing/unready SQL Server is a hard failure in CI, never a skip.
+        # The same live SQL Server 2022 instance is reused by ordered steps.
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Isolate both TFMs against this job's single SQL Server physical database.
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~DmlTargetFenceSqlServerIntegrationTests|FullyQualifiedName~SqlCoreSqlServerLiveDdlParityTests|FullyQualifiedName~SqlCoreSqlServerApplyLiveParityTests|FullyQualifiedName~SqlCoreSqlServerWithMutationCteLiveParityTests|FullyQualifiedName~SqlCoreSqlServerWithInsertSelectLiveParityTests|FullyQualifiedName~SqlCoreSqlServerWithJoinedMutationSingletonLiveParityTests|FullyQualifiedName~SqlCoreSqlServerLiveUniqueKeyAttestationTests|FullyQualifiedName~SqlCoreSqlServerCompositeCteLiveProofTests|FullyQualifiedName~SqlCoreBoundedExactNumericLiveParityTests'
+          done
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+          SQLCORE_EXACT_NUMERIC_LIVE_PROVIDER: MsSqlServer
+      - name: Verify bounded SQL Server INSERT SELECT source-row approval against live physical tables
+        # TABLOCKX/HOLDLOCK tests must not race each other across net8/net10
+        # against the same physical database. Execute every case on both TFMs.
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~DmlSqlServerInsertSelectApprovalTests'
+          done
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+      - name: Verify SQL Server M10 MERGE HOLDLOCK, live unique-key and key-range serialization
+        # Real SQL Server only, isolated from parallel master sys-catalog DDL tests.
+        # A missing SQL Server connection fails CI; never run these on general shards.
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Isolate both TFMs against this job's single SQL Server physical database.
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~SqlCoreSqlServerMergeHoldLockLiveTests'
+          done
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+
+      - name: Verify G10 LAG LEAD IGNORE NULLS on real SQL Server 2022
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Isolate both TFMs against this job's single SQL Server physical database.
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~SqlCoreSqlServerWindowNullTreatmentLiveTests'
+          done
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+
+      - name: Verify G10 filtered DISTINCT COUNT on real SQL Server 2022
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Isolate both TFMs against this job's single SQL Server physical database.
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~SqlCoreFilteredDistinctCountSqlServerLiveTests'
+          done
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+
+      - name: Verify G10 bounded COUNT FILTER lowering on real SQL Server 2022
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Isolate both TFMs against this job's single SQL Server physical database.
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~SqlCoreFilteredCountSqlServerLiveTests'
+          done
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+
+      - name: Verify SQL Server MERGE MATCHED DELETE Host Preview, Approval and Commit on live key
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Isolate both TFMs against this job's single SQL Server physical database.
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~SqlServerMergeMatchedDeleteApprovalLiveTests'
+          done
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+
+      - name: Verify SQL Server MERGE MATCHED UPDATE physical row-value approval in real SQL Server 2022
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Isolate both TFMs against this job's single SQL Server physical database.
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~SqlServerMergeMatchedUpdateApprovalLiveTests'
+          done
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+
+      - name: Verify SQL Server MERGE NOT MATCHED INSERT real key absence and payload approval
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Isolate both TFMs against this job's single SQL Server physical database.
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~SqlServerMergeNotMatchedInsertApprovalLiveTests'
+          done
+        env:
+          TEST_SQLSERVER_CONNECTION: "Server=localhost,1433;Database=master;User Id=sa;Password=Strong_Password_123!;TrustServerCertificate=True;Encrypt=False;Pooling=False;Connect Timeout=5"
+
+  sqlagent-firebird-ddl-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    services:
+      firebird:
+        # Version pinned: never silently change engine semantics during CI.
+        image: firebirdsql/firebird:5.0.4-bookworm
+        env:
+          FIREBIRD_ROOT_PASSWORD: "Strong_Password_123!"
+          FIREBIRD_DATABASE: "sqlcore_p6.fdb"
+          FIREBIRD_DATABASE_DEFAULT_CHARSET: UTF8
+        ports:
+          - 3050:3050
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Verify Firebird 5 Host DDL preview, approval and commit against live metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~FirebirdDdlLiveTests'
+          done
+        env:
+          TEST_FIREBIRD_CONNECTION: "DataSource=localhost;Port=3050;Database=/var/lib/firebird/data/sqlcore_p6.fdb;User=SYSDBA;Password=Strong_Password_123!;Charset=UTF8;Dialect=3;Pooling=false"
+      - name: Verify Firebird 5 physical Custom DML lost COMMIT ROLLBACK ACK and persisted Audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~FirebirdPhysicalUnknownOutcomeIntegrationTests'
+          done
+        env:
+          TEST_FIREBIRD_CONNECTION: "DataSource=localhost;Port=3050;Database=/var/lib/firebird/data/sqlcore_p6.fdb;User=SYSDBA;Password=Strong_Password_123!;Charset=UTF8;Dialect=3;Pooling=false"
+      - name: Verify Firebird 5 physical Custom DML 24-way load and cancellation
+        run: >
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 6
+          backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          'FullyQualifiedName~FirebirdPhysicalLoadIntegrationTests'
+        env:
+          TEST_FIREBIRD_CONNECTION: "DataSource=localhost;Port=3050;Database=/var/lib/firebird/data/sqlcore_p6.fdb;User=SYSDBA;Password=Strong_Password_123!;Charset=UTF8;Dialect=3;Pooling=false"
+      - name: Verify Firebird 5 physical native-function Query whitelist fence (exact 1, no skips)
+        run: >
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 1
+          backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          'FullyQualifiedName~QueryNativeFunctionLiveTests.Firebird_'
+        env:
+          TEST_FIREBIRD_CONNECTION: "DataSource=localhost;Port=3050;Database=/var/lib/firebird/data/sqlcore_p6.fdb;User=SYSDBA;Password=Strong_Password_123!;Charset=UTF8;Dialect=3;Pooling=false"
+      - name: Require Firebird real TCP-partition production Query failure and recovery
+        run: |
+          timeout --signal=INT --kill-after=10s 180s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 1 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~ProviderTcpPartitionTestcontainersTests.Firebird_'
+        env:
+          TEST_FIREBIRD_CONNECTION: "DataSource=localhost;Port=3050;Database=/var/lib/firebird/data/sqlcore_p6.fdb;User=SYSDBA;Password=Strong_Password_123!;Charset=UTF8;Dialect=3;Pooling=false"
+      - name: Verify live Firebird 5 Catalog against modeled DDL
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --framework "$framework" \
+              --filter 'FullyQualifiedName~SqlCoreFirebirdLiveDdlParityTests|FullyQualifiedName~SqlCoreFirebirdInt128ExactNumericLiveParityTests|FullyQualifiedName~SqlCoreFirebirdIsoWeekWeekdayLiveTests|FullyQualifiedName~SqlCoreFirebirdClockExtractLiveTests|FullyQualifiedName~SqlCoreFirebirdQuarterExtractLiveTests|FullyQualifiedName~SqlCoreFirebirdYearDayParityLiveTests'
+          done
+        env:
+          TEST_FIREBIRD_CONNECTION: "DataSource=localhost;Port=3050;Database=/var/lib/firebird/data/sqlcore_p6.fdb;User=SYSDBA;Password=Strong_Password_123!;Charset=UTF8;Dialect=3;Pooling=false"
+
+  sqlagent-oracle-ddl-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    services:
+      oracle:
+        # Version-pinned Oracle Database Free. No implicit floating "latest".
+        # Engine setup can take longer than lightweight PostgreSQL/MySQL.
+        image: gvenzl/oracle-free:23.26.3-slim-faststart
+        env:
+          ORACLE_PASSWORD: "Strong_Password_123!"
+          APP_USER: sqlcore
+          APP_USER_PASSWORD: "Strong_Password_123!"
+        ports:
+          - 1521:1521
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Verify Oracle 26ai Host implicit-commit DDL, independent approval and live PDB metadata
+        run: >
+          dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          --filter 'FullyQualifiedName~OracleDdlLiveTests|FullyQualifiedName~OracleDdlVersionProofTests'
+        env:
+          TEST_ORACLE_CONNECTION: "User Id=sqlcore;Password=Strong_Password_123!;Data Source=localhost:1521/FREEPDB1;Pooling=false;Connection Timeout=5"
+          TEST_ORACLE_ADMIN_CONNECTION: "User Id=sys;Password=Strong_Password_123!;DBA Privilege=SYSDBA;Data Source=localhost:1521/FREEPDB1;Pooling=false;Connection Timeout=5"
+      - name: Verify Oracle 26ai physical Custom DML lost COMMIT ROLLBACK ACK and persisted Audit
+        run: >
+          dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          --filter 'FullyQualifiedName~OraclePhysicalUnknownOutcomeIntegrationTests'
+        env:
+          TEST_ORACLE_CONNECTION: "User Id=sqlcore;Password=Strong_Password_123!;Data Source=localhost:1521/FREEPDB1;Pooling=false;Connection Timeout=5"
+      - name: Verify Oracle 26ai physical Custom DML 24-way load and cancellation
+        run: >
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 6
+          backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          'FullyQualifiedName~OraclePhysicalLoadIntegrationTests'
+        env:
+          TEST_ORACLE_CONNECTION: "User Id=sqlcore;Password=Strong_Password_123!;Data Source=localhost:1521/FREEPDB1;Pooling=false;Connection Timeout=5"
+      - name: Verify Oracle 26ai physical native-function Query whitelist fence (exact 4, no skips)
+        run: >
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 4
+          backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
+          'FullyQualifiedName~QueryNativeFunctionLiveTests.Oracle_'
+        env:
+          TEST_ORACLE_CONNECTION: "User Id=sqlcore;Password=Strong_Password_123!;Data Source=localhost:1521/FREEPDB1;Pooling=false;Connection Timeout=5"
+      - name: Require Oracle real TCP-partition production Query failure and recovery
+        run: |
+          timeout --signal=INT --kill-after=10s 180s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 1 \
+            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
+            'FullyQualifiedName~ProviderTcpPartitionTestcontainersTests.Oracle_'
+        env:
+          TEST_ORACLE_CONNECTION: "User Id=sqlcore;Password=Strong_Password_123!;Data Source=localhost:1521/FREEPDB1;Pooling=false;Connection Timeout=5"
+      - name: Verify G10 LAG LEAD IGNORE NULLS on real Oracle
+        run: >
+          dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj
+          --filter 'FullyQualifiedName~SqlCoreOracleWindowNullTreatmentLiveTests'
+        env:
+          TEST_ORACLE_CONNECTION: "User Id=sqlcore;Password=Strong_Password_123!;Data Source=localhost:1521/FREEPDB1;Pooling=false;Connection Timeout=5"
+
+      - name: Verify real Oracle 26ai Catalog, joined DML and LATERAL DQL parity
+        run: >
+          dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj
+          --filter 'FullyQualifiedName~SqlCoreOracleLiveDdlParityTests|FullyQualifiedName~SqlCoreOracleInboundForeignKeyLiveParityTests|FullyQualifiedName~SqlCoreOracleRenameConstraintLiveParityTests|FullyQualifiedName~SqlCoreOracle26JoinedMutationLiveParityTests|FullyQualifiedName~SqlCoreOracleLateralDerived121LiveParityTests|FullyQualifiedName~SqlCoreOracleApplyLiveParityTests|FullyQualifiedName~SqlCoreOracleExactNumberLiveParityTests'
+        env:
+          TEST_ORACLE_CONNECTION: "User Id=sqlcore;Password=Strong_Password_123!;Data Source=localhost:1521/FREEPDB1;Pooling=false;Connection Timeout=5"
+          SQLCORE_ORACLE_EXACT_NUMERIC_LIVE: "true"

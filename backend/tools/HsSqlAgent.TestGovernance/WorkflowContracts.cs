@@ -4,6 +4,17 @@ namespace HsSqlAgent.TestGovernance;
 
 public static class WorkflowContracts
 {
+    // Audit the actual local reusable workflows referenced by the Tests caller.
+    // Keep support for a single-file workflow in the governance fixtures.
+    public static string ReadJobs(string root)
+    {
+        var directory = Path.Combine(root, ".github", "workflows");
+        var caller = File.ReadAllText(Path.Combine(directory, "test.yml"));
+        var files = Regex.Matches(caller, @"(?m)^    uses: \./\.github/workflows/(ci-[a-z-]+\.yml)[ \t]*\r?$")
+            .Select(match => match.Groups[1].Value).Distinct(StringComparer.Ordinal);
+        return string.Join('\n', new[] { caller }.Concat(files.Select(file => File.ReadAllText(Path.Combine(directory, file)))));
+    }
+
     public static string Job(string workflow, string job)
     {
         var lines = workflow.Replace("\r\n", "\n").Split('\n');
@@ -24,7 +35,8 @@ public static class WorkflowContracts
         var block = Job(workflow, "sql-syntax-parity");
         foreach (var required in new[]
         {
-            "if: github.event_name == 'pull_request' || github.event_name == 'push'",
+            "if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
+            "BASE_SHA=\"$(git rev-parse HEAD^)\"",
             "github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before)",
             " \"$BASE_SHA\" == \"$GITHUB_SHA\" ", "git fetch origin \"$BASE_SHA\" --depth=1"
         })

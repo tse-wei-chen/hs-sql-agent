@@ -7,6 +7,10 @@ on:
       - 'backend/src/Modules/HsSqlAgent.SqlCore/**'
       - 'backend/src/UnitTest/SqlAgent.Test/Services/SqlCore/**'
       - 'backend/tools/HsSqlAgent.SqlCore.Benchmarks/**'
+      - 'backend/tools/HsSqlAgent.TestGovernance/**'
+      - 'backend/Directory.Build.props'
+      - 'backend/Directory.Packages.props'
+      - 'global.json'
       - '.github/workflows/sqlcore-v3-baseline.yml'
   workflow_dispatch:
 

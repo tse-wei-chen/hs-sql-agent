@@ -32,10 +32,29 @@ public static class ReleaseEvidence
 {
     public static readonly string[] RequiredJobs =
     [
-        "admin-api-openapi", "admin-test", "auth-test", "common-test", "frontend-lint", "frontend-test",
-        "infrastructure-test", "redis-approval-integration", "server-test", "sql-syntax-parity",
-        "sqlagent-capability-stack", "sqlagent-fence-sqlserver", "sqlagent-firebird-ddl-parity",
-        "sqlagent-oracle-ddl-parity", "sqlagent-package-smoke", "sqlagent-syntax-matrix", "sqlagent-test", "sqlagent-test-rest"
+        "backend / admin-api-openapi",
+        "backend / admin-test",
+        "backend / auth-test",
+        "backend / common-test",
+        "backend / infrastructure-test",
+        "changes",
+        "ci-gate",
+        "deployment / demo-smoke",
+        "deployment / deployment-smoke",
+        "frontend / frontend-lint",
+        "frontend / frontend-test",
+        "integration / redis-approval-integration",
+        "integration / server-test",
+        "integration / sqlagent-fence-sqlserver",
+        "integration / sqlagent-firebird-ddl-parity",
+        "integration / sqlagent-oracle-ddl-parity",
+        "integration / sqlagent-test",
+        "integration / sqlagent-test-rest",
+        "package / sqlagent-package-smoke",
+        "security / dependency-security",
+        "sqlcore / sql-syntax-parity",
+        "sqlcore / sqlagent-capability-stack",
+        "sqlcore / sqlagent-syntax-matrix"
     ];
 
     private static string Text(JsonNode? node, string key) => node?[key]?.ToString() ?? "";
@@ -66,12 +85,12 @@ public static class ReleaseEvidence
         Console.WriteLine("Develop security and owner publication issues are completed; exact-main CI remains mandatory");
     }
 
-    public static JsonNode LatestRun(JsonNode response, string sha, string branch)
+    public static JsonNode LatestRun(JsonNode response, string sha, string branch, bool includeDispatch = false)
     {
         if (response["workflow_runs"] is not JsonArray runs)
             throw new GovernanceException("Missing workflow run evidence");
         var run = runs.Where(run => Text(run, "head_sha") == sha && Text(run, "head_branch") == branch
-                && Text(run, "event") == "push")
+                && (Text(run, "event") == "push" || (includeDispatch && Text(run, "event") == "workflow_dispatch")))
             .OrderByDescending(run => run?["id"]?.GetValue<long>() ?? throw new GovernanceException("Invalid run identity"))
             .FirstOrDefault();
         return run ?? throw new CandidatePendingException("No exact-branch push workflow run");
@@ -93,18 +112,26 @@ public static class ReleaseEvidence
         if (head["commit"]?["sha"]?.ToString() != identity.Sha)
             throw new GovernanceException($"Evidence SHA is not the current {branch} HEAD");
         JsonNode run;
+        void RequireSuccessful(JsonNode evidence)
+        {
+            if (Text(evidence, "status") != "completed")
+            {
+                if (pendingAllowed) throw new CandidatePendingException("Tests are still running");
+                throw new GovernanceException("Tests have not completed");
+            }
+            if (Text(evidence, "conclusion") != "success") throw new GovernanceException("Newest Tests run is unsuccessful");
+        }
         try
         {
-            run = LatestRun(github.Get($"repos/{identity.Repository}/actions/workflows/test.yml/runs?head_sha={identity.Sha}&branch={branch}&event=push&per_page=100"), identity.Sha, branch);
+            var runs = github.Get($"repos/{identity.Repository}/actions/workflows/test.yml/runs?head_sha={identity.Sha}&branch={branch}&per_page=100");
+            // A manual full run can supply exact-head evidence for documentation
+            // pushes, but must never hide a failed or pending branch push.
+            RequireSuccessful(LatestRun(runs, identity.Sha, branch));
+            run = LatestRun(runs, identity.Sha, branch, includeDispatch: true);
         }
         catch (CandidatePendingException) when (!pendingAllowed)
-        { throw new GovernanceException("No exact main push Tests run"); }
-        if (Text(run, "status") != "completed")
-        {
-            if (pendingAllowed) throw new CandidatePendingException("Tests are still running");
-            throw new GovernanceException("Tests have not completed");
-        }
-        if (Text(run, "conclusion") != "success") throw new GovernanceException("Newest Tests run is unsuccessful");
+        { throw new GovernanceException("No completed exact main push Tests evidence"); }
+        RequireSuccessful(run);
         var id = run["id"]!.GetValue<long>();
         VerifyJobs(github.Get($"repos/{identity.Repository}/actions/runs/{id}/jobs?per_page=100"));
         return id;
