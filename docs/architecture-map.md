@@ -94,6 +94,10 @@ They do not replace a full authentication/middleware or Admin API audit.
   CORS preflight is not an authenticated tool invocation.
 - [MCP registration](../backend/src/Modules/HsSqlAgent.Server/Extensions/HsSqlAgentMcpServiceExtensions.cs)
   filters session tool discovery; discovery is not execution authorization.
+  DDL discovery and invocation share SqlAgentTool.IsDdlEnabled, using the
+  registered scoped tool and its injected provider runtimes. Discovery retains
+  canonical provider-name matching and explicit grants; invocation separately
+  requires the actor/target identity and rechecks enablement.
   Published tools are selected for the bound database.
 - [McpToolRequestContext](../backend/src/Modules/HsSqlAgent.Server/Tools/McpToolRequestContext.cs)
   is the shared reader for built-in and published tool grants, table whitelist,

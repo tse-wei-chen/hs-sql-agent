@@ -18,7 +18,7 @@ public sealed class SqlAgentToolDdlSecurityTests
         Mock<ISqlProviderFactory> Factory,
         Mock<ISqlExecutionConcurrencyLimiter> Limiter,
         Mock<IAuditService> Audit)
-        Build(string? allowedTools, bool auditAvailable = true)
+        Build(string? allowedTools, bool auditAvailable = true, bool? runtimeEnabled = true)
     {
         var ctx = new DefaultHttpContext();
         ctx.Items[McpContextItemKeys.AccessKeyId] = 10;
@@ -41,12 +41,12 @@ public sealed class SqlAgentToolDdlSecurityTests
                 ? Task.CompletedTask
                 : Task.FromException(new InvalidOperationException("AuditLog unavailable.")));
         var limiter = new Mock<ISqlExecutionConcurrencyLimiter>(MockBehavior.Strict);
-        var runtime = new PostgresDdlRuntime(new PostgresDdlExecutionOptions
+        var runtime = runtimeEnabled.HasValue ? new PostgresDdlRuntime(new PostgresDdlExecutionOptions
         {
-            Enabled = true,
+            Enabled = runtimeEnabled.Value,
             AllowedSchemas = new HashSet<string>(StringComparer.Ordinal) { "app" },
             AllowCreateTable = true
-        });
+        }) : null;
         var tool = new SqlAgentTool(
             accessor.Object,
             factory.Object,
@@ -75,6 +75,22 @@ public sealed class SqlAgentToolDdlSecurityTests
         audit.Verify(x => x.WriteEventAsync("mcp.ddl.attempted", It.IsAny<string>(),
             "rejected", It.Is<AuditEventContext>(eventContext => eventContext.ErrorCategory == "ddl.permission_denied"),
             result.Message, CancellationToken.None), Times.Once);
+        factory.VerifyNoOtherCalls();
+        limiter.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public async Task ExplicitGrantWithoutEnabledRuntime_DeniedBeforeProviderOrAdmission(bool? runtimeEnabled)
+    {
+        var (tool, factory, limiter, _) = Build("execute_ddl_sql", runtimeEnabled: runtimeEnabled);
+        var result = await tool.ExecuteDdlSql("CREATE TABLE app.widgets (id INTEGER)",
+            previewOnly: false, TestContext.Current.CancellationToken);
+
+        Assert.Equal("rejected", result.Status);
+        Assert.False(result.CommitConfirmed);
+        Assert.Equal("ddl.permission_denied", result.Error?.Code);
         factory.VerifyNoOtherCalls();
         limiter.VerifyNoOtherCalls();
     }
