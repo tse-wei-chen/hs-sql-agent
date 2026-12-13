@@ -299,9 +299,9 @@ jobs:
             backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
             'FullyQualifiedName~PostgresNativeFaultTestcontainersTests|FullyQualifiedName~RedisProcessOutageTestcontainersTests'
 
-      - name: Require physical Redis split-brain counterexample (unsupported quorum guarantee)
+      - name: Require physical Redis split-brain counterexample and embedded connection isolation
         run: |
-          timeout --signal=INT --kill-after=10s 150s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 1 \
+          timeout --signal=INT --kill-after=10s 150s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- physical-tests 2 \
             backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
             'FullyQualifiedName~RedisIndependentPrimariesTestcontainersTests'
 
