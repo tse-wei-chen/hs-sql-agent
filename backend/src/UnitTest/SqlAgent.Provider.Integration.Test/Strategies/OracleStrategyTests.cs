@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using HsSqlAgent.SqlCore;
 using HsSqlAgent.SqlCore.SqlParsing;
@@ -90,6 +91,43 @@ public class OracleFixture : IDbFixture
 
 public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<OracleStrategy, OracleFixture>(fixture)
 {
+    [Fact]
+    public async Task Oracle_NativeSchemaProofHoldsTargetDdlLockUntilTransactionEnds()
+    {
+        await WithTargetFenceTablesAsync(async (connectionString, table, provider, token) =>
+        {
+            await using var connection = ProviderStrategy.CreateConnection(connectionString);
+            await connection.OpenAsync(token);
+            var parsed = CoreSqlTextParser.ParseDml(
+                $"INSERT INTO {table} (ID) VALUES (44)", provider);
+            var freshness = new NativeDmlSchemaSnapshotService();
+            var snapshot = await freshness.CaptureAsync(connection, provider, parsed, token);
+            Assert.NotNull(snapshot);
+
+            await using var tx = await connection.BeginTransactionAsync(
+                System.Data.IsolationLevel.Serializable, token);
+            try
+            {
+                var physicalDigest = await freshness.ReadCurrentSchemaDigestAsync(
+                    connection, tx, provider, snapshot, token);
+                Assert.Equal(snapshot.Sha256, physicalDigest);
+
+                await using var contender = ProviderStrategy.CreateConnection(connectionString);
+                await contender.OpenAsync(token);
+                await using var command = contender.CreateCommand();
+                command.CommandText = $"LOCK TABLE {table} IN EXCLUSIVE MODE NOWAIT";
+                var error = await Assert.ThrowsAnyAsync<DbException>(
+                    () => command.ExecuteNonQueryAsync(token));
+                Assert.Contains("ORA-00054", error.Message, StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                await tx.RollbackAsync(token);
+            }
+            Assert.Equal(0L, await CountTargetFenceRowsAsync(connection, table, token));
+        });
+    }
+
     protected override OracleStrategy CreateStrategy() => new();
 
     protected override string TestTableName => "HS_USERS";
