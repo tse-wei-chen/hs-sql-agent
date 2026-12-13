@@ -386,56 +386,19 @@ public class CustomToolProxy(
             : "transaction";
 
     private SqlRuntimeConfig ResolveSqlConfig()
-    {
-        var httpContext = _httpContextAccessor.HttpContext;
-        if (httpContext != null)
-        {
-            var provider = httpContext.Items[McpContextItemKeys.SqlProvider]?.ToString();
-            var connectionString = httpContext.Items[McpContextItemKeys.SqlConnectionString]?.ToString();
-            if (!string.IsNullOrWhiteSpace(provider) && !string.IsNullOrWhiteSpace(connectionString))
-                return new SqlRuntimeConfig { Provider = provider, ConnectionString = connectionString };
-        }
-        return new SqlRuntimeConfig();
-    }
+        => McpToolRequestContext.ResolveSqlConfig(_httpContextAccessor.HttpContext);
 
     private int? ResolveDbManagementId()
-    {
-        var context = _httpContextAccessor.HttpContext;
-        return context?.Items.TryGetValue(McpContextItemKeys.DbManagementId, out var value) == true
-               && value is int id ? id : null;
-    }
+        => McpToolRequestContext.ResolveId(_httpContextAccessor.HttpContext, McpContextItemKeys.DbManagementId);
 
     private int? ResolveAccessKeyId()
-    {
-        var context = _httpContextAccessor.HttpContext;
-        return context?.Items.TryGetValue(McpContextItemKeys.AccessKeyId, out var value) == true
-               && value is int id ? id : null;
-    }
+        => McpToolRequestContext.ResolveId(_httpContextAccessor.HttpContext, McpContextItemKeys.AccessKeyId);
 
     private HashSet<string>? ResolveTableWhitelist()
-    {
-        var context = _httpContextAccessor.HttpContext
-            ?? throw new UnauthorizedAccessException("MCP table authorization context is missing.");
-        if (!context.Items.TryGetValue(McpContextItemKeys.TableWhitelist, out var whitelistValue))
-            throw new UnauthorizedAccessException("MCP table authorization context is missing.");
-        var tableWhitelist = whitelistValue?.ToString();
-        if (string.IsNullOrWhiteSpace(tableWhitelist)) return null;
-        return tableWhitelist.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-    }
+        => McpToolRequestContext.ResolveTableWhitelist(_httpContextAccessor.HttpContext);
 
     private void ValidateToolAccess()
-    {
-        var context = _httpContextAccessor.HttpContext
-            ?? throw new UnauthorizedAccessException("MCP tool authorization context is missing.");
-        if (!context.Items.TryGetValue(McpContextItemKeys.AllowedTools, out var allowedToolsValue))
-            throw new UnauthorizedAccessException("MCP tool authorization context is missing.");
-        var allowedTools = allowedToolsValue?.ToString();
-        if (string.IsNullOrWhiteSpace(allowedTools)) return;
-        if (!allowedTools.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Any(x => string.Equals(x, _name, StringComparison.OrdinalIgnoreCase)))
-            throw new UnauthorizedAccessException($"API key does not have permission to use tool: {_name}");
-    }
+        => McpToolRequestContext.ValidateToolAccess(_httpContextAccessor.HttpContext, _name);
 }
 
 internal interface IDmlApprovalClient
