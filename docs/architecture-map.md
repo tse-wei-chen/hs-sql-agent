@@ -168,7 +168,10 @@ flowchart TD
 requires an explicit grant and target identity, verifies provider-specific
 enablement, records a request audit before mutation, acquires a lease and
 dispatches to the corresponding DDL runtime. Preview is the default.
-Execution approval is independent from DML approval.
+Execution approval is independent from DML approval. Host-level cancellation,
+authorization denial and pre-execution failure use the returned MCP outcome
+for the final audit status, error code and message. Provider-specific physical
+metadata and runtime audit diagnostics remain separate.
 
 Provider owners in Server/Services: [Postgres](../backend/src/Modules/HsSqlAgent.Server/Services/PostgresDdlRuntime.cs),
 [MySQL](../backend/src/Modules/HsSqlAgent.Server/Services/MySqlDdlRuntime.cs),

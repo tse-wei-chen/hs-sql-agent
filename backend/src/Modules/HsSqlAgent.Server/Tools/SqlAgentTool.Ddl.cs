@@ -66,6 +66,7 @@ public partial class SqlAgentTool
         var admissionToken = cancellationToken;
         var executionDelegated = false;
         string? providerName = null;
+        McpDdlToolResult? hostFailure = null;
 
         McpDdlToolResult UnconfirmedHostOutcome()
         {
@@ -175,10 +176,10 @@ public partial class SqlAgentTool
             if (executionDelegated)
                 return UnconfirmedHostOutcome();
             if (cancellationToken.IsCancellationRequested)
-                return new McpDdlToolResult("rejected", false, null, null, null, null,
+                return hostFailure = new McpDdlToolResult("rejected", false, null, null, null, null,
                     null, null, "DDL request cancelled before execution.",
                     new McpToolError("ddl.cancelled", "DDL request cancelled.", "Approval"));
-            return new McpDdlToolResult("rejected", false, null, null, null, null,
+            return hostFailure = new McpDdlToolResult("rejected", false, null, null, null, null,
                 null, null, "DDL lease was revoked before execution.",
                 new McpToolError("ddl.lease_revoked_before_execute",
                     "DDL admission expired before execution.", "Admission"));
@@ -186,14 +187,14 @@ public partial class SqlAgentTool
         catch (UnauthorizedAccessException)
         {
             const string denied = "DDL request denied by Host authorization policy.";
-            return new McpDdlToolResult("rejected", false, null, null, null, null,
+            return hostFailure = new McpDdlToolResult("rejected", false, null, null, null, null,
                 null, null, denied, new McpToolError("ddl.permission_denied", denied, "Authorization"));
         }
         catch (Exception)
         {
             if (executionDelegated)
                 return UnconfirmedHostOutcome();
-            return new McpDdlToolResult("failed", false, null, null, null, null,
+            return hostFailure = new McpDdlToolResult("failed", false, null, null, null, null,
                 null, null, "DDL Host failed before starting execution.",
                 new McpToolError("ddl.host_failed", "DDL Host failed before starting execution.", "Host"));
         }
@@ -220,7 +221,7 @@ public partial class SqlAgentTool
                                         ? mysql.DatabaseName + "." + mysql.TableName
                                         : oracleOutcome?.Preview?.Before is { } oracle
                                             ? oracle.PdbName + "." + oracle.SchemaName + "." + oracle.TableName : "ddl",
-                    (outcome?.Status ?? sqliteOutcome?.Status ?? sqlServerOutcome?.Status
+                    hostFailure?.Status ?? (outcome?.Status ?? sqliteOutcome?.Status ?? sqlServerOutcome?.Status
                         ?? firebirdOutcome?.Status ?? mySqlOutcome?.Status ?? oracleOutcome?.Status)?.ToString().ToLowerInvariant() ?? "rejected",
                     new AuditEventContext
                     {
@@ -240,11 +241,11 @@ public partial class SqlAgentTool
                             ?? firebirdOutcome?.Preview?.HumanReadableDiff
                             ?? mySqlOutcome?.Preview?.HumanReadableDiff
                             ?? oracleOutcome?.Preview?.HumanReadableDiff,
-                        ErrorCategory = outcome?.ErrorCode ?? sqliteOutcome?.ErrorCode
+                        ErrorCategory = hostFailure?.Error?.Code ?? outcome?.ErrorCode ?? sqliteOutcome?.ErrorCode
                             ?? sqlServerOutcome?.ErrorCode ?? firebirdOutcome?.ErrorCode
                             ?? mySqlOutcome?.ErrorCode ?? oracleOutcome?.ErrorCode
                     },
-                    outcome?.Message ?? sqliteOutcome?.Message ?? sqlServerOutcome?.Message
+                    hostFailure?.Message ?? outcome?.Message ?? sqliteOutcome?.Message ?? sqlServerOutcome?.Message
                         ?? firebirdOutcome?.Message ?? mySqlOutcome?.Message ?? oracleOutcome?.Message
                         ?? "Denied at DDL Host access boundary.",
                     CancellationToken.None);
