@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Frontend dependency security
 
-- Resolve patched glob 14.0.6, minimatch 11.0.8 and terser 5.51.3 through targeted pnpm overrides and a registry-generated lockfile. Scope includes older glob 10/minimatch 9 paths; validate lint, tests, static generation and packaged UI because glob/minimatch cross major versions.
+- Resolve patched glob 14.0.6, minimatch 11.0.8 and terser 5.51.3 through targeted pnpm overrides and a registry-generated lockfile. Scope includes older glob 10/minimatch 9 paths; validate lint, tests, static generation and packaged UI because glob/minimatch cross major versions. Use upstream eslint-plugin-import-x 4.18.0 to preserve lint compatibility with minimatch 11.
 
 ### Deployment hardening
 
