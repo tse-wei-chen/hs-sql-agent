@@ -1,3 +1,7 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Text;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.IdentityModel.Tokens;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Xml.Linq;
@@ -273,6 +277,29 @@ public class HostIntegrationRegistrationTests
                 .Get(HsSqlAgentAuthenticationSchemes.BrowserSession));
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData(SecurityAlgorithms.HmacSha256, false, true)]
+    [InlineData(SecurityAlgorithms.HmacSha384, false, false)]
+    [InlineData(SecurityAlgorithms.HmacSha256, true, false)]
+    public async Task BuiltInAuth_BearerValidationAcceptsOnlyCurrentHs256Key(string algorithm, bool retiredKey, bool accepted)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        var options = CreateOptions();
+        options.JwtSecretKey = new string('k', 64);
+        services.AddHsSqlAgentCore(options).AddHsSqlAgentBuiltInAuth();
+        using var provider = services.BuildServiceProvider();
+        var bearer = provider.GetRequiredService<IOptionsMonitor<JwtBearerOptions>>()
+            .Get(HsSqlAgentAuthenticationSchemes.Bearer);
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(retiredKey ? new string('r', 64) : options.JwtSecretKey));
+        var token = new JwtSecurityToken(options.JwtIssuer, options.JwtAudience,
+            [new Claim(JwtRegisteredClaimNames.Sub, "1")],
+            expires: DateTime.UtcNow.AddMinutes(5), signingCredentials: new SigningCredentials(key, algorithm));
+        var result = await bearer.TokenHandlers[0].ValidateTokenAsync(
+            new JwtSecurityTokenHandler().WriteToken(token), bearer.TokenValidationParameters);
+        Assert.Equal(accepted, result.IsValid);
     }
 
     private static ServiceProvider BuildProtectedAuth(string path, string application, string? cert = null, string? previous = null)

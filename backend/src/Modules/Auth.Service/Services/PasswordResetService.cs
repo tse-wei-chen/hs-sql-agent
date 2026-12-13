@@ -62,17 +62,26 @@ public class PasswordResetService(
         var sessions = await context.AuthSessions.Where(x => x.MemberId == token.MemberId && x.RevokedAt == null).ToListAsync(cancellationToken);
         foreach (var session in sessions) { session.RevokedAt = now; session.RevocationReason = "Password reset."; }
 
-        if (_authRuntimeStateCache is null)
+        try
         {
-            await context.SaveChangesAsync(cancellationToken);
+            // The UsedAt concurrency token guards this entire SaveChanges transaction.
+            // A competing redemption cannot commit the password or session changes.
+            if (_authRuntimeStateCache is null)
+            {
+                await context.SaveChangesAsync(cancellationToken);
+            }
+            else
+            {
+                await _authRuntimeStateCache.RunWithBarrierAsync(
+                    token.MemberId,
+                    "Password reset revoked authentication state.",
+                    ct => context.SaveChangesAsync(ct),
+                    cancellationToken);
+            }
         }
-        else
+        catch (DbUpdateConcurrencyException)
         {
-            await _authRuntimeStateCache.RunWithBarrierAsync(
-                token.MemberId,
-                "Password reset revoked authentication state.",
-                ct => context.SaveChangesAsync(ct),
-                cancellationToken);
+            throw new ArgumentException("Password reset token is invalid or expired.");
         }
     }
 
