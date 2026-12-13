@@ -202,6 +202,10 @@ public sealed class HsSqlAgentBuiltInAuthOptions
         target.RequireMfaForRoles = [.. source.RequireMfaForRoles];
         target.TotpIssuer = source.TotpIssuer;
         target.DataProtectionKeyPath = source.DataProtectionKeyPath;
+        target.DataProtectionApplicationName = source.DataProtectionApplicationName;
+        target.DataProtectionCertificate = source.DataProtectionCertificate;
+        target.DataProtectionPreviousCertificates = [.. source.DataProtectionPreviousCertificates];
+        target.AllowLegacyMfaProtection = source.AllowLegacyMfaProtection;
     }
 }
 
@@ -378,6 +382,16 @@ public class EnterpriseIdentityOptions
     public List<string> RequireMfaForRoles { get; set; } = [];
     public string TotpIssuer { get; set; } = "HS SQL Agent";
     public string DataProtectionKeyPath { get; set; } = string.Empty;
+    public string DataProtectionApplicationName { get; set; } = "HsSqlAgent";
+    public DataProtectionCertificateOptions DataProtectionCertificate { get; set; } = new();
+    public List<DataProtectionCertificateOptions> DataProtectionPreviousCertificates { get; set; } = [];
+    public bool AllowLegacyMfaProtection { get; set; } = true;
+}
+
+public sealed class DataProtectionCertificateOptions
+{
+    public string Path { get; set; } = string.Empty;
+    public string Password { get; set; } = string.Empty;
 }
 
 /// <summary>

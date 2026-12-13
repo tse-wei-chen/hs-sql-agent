@@ -1,3 +1,8 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Xml.Linq;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using System.Security.Claims;
 using HsSqlAgent.Server.Authorization;
 using HsSqlAgent.Server.Extensions;
@@ -165,6 +170,139 @@ public class HostIntegrationRegistrationTests
 
         var error = Assert.Throws<InvalidOperationException>(() => builder.AddHsSqlAgentBuiltInAuth());
         Assert.Contains("mutually exclusive", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void BuiltInAuth_ProtectedTicketsSurviveRestartAndRejectOtherApplications()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var first = BuildProtectedAuth(root, "application-a");
+            Assert.False(Directory.Exists(root)); // configuration alone must not write keys
+            var cookie = first.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.BrowserSession);
+            var oidc = first.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.Oidc);
+            var ticket = cookie.TicketDataFormat.Protect(new AuthenticationTicket(
+                new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "member")], "test")),
+                HsSqlAgentAuthenticationSchemes.BrowserSession));
+            var state = oidc.StateDataFormat.Protect(new AuthenticationProperties { RedirectUri = "/safe" });
+            var nonce = oidc.StringDataFormat.Protect("nonce");
+            using var restarted = BuildProtectedAuth(root, "application-a");
+            var restoredCookie = restarted.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.BrowserSession);
+            var restoredOidc = restarted.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.Oidc);
+            Assert.Equal("member", restoredCookie.TicketDataFormat.Unprotect(ticket)!.Principal.FindFirst("sub")!.Value);
+            Assert.Equal("/safe", restoredOidc.StateDataFormat.Unprotect(state)!.RedirectUri);
+            Assert.Equal("nonce", restoredOidc.StringDataFormat.Unprotect(nonce));
+            Assert.Null(restoredOidc.StringDataFormat.Unprotect(state));
+            using var other = BuildProtectedAuth(root, "application-b");
+            Assert.Null(other.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.BrowserSession).TicketDataFormat.Unprotect(ticket));
+            Assert.Null(other.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.Oidc).StateDataFormat.Unprotect(state));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void BuiltInAuth_CertificateProtectedRingRestartsWithRetainedCertificate()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var keys = Path.Combine(root, "keys");
+            var oldPath = Path.Combine(root, "old.pfx");
+            var newPath = Path.Combine(root, "new.pfx");
+            WriteCertificate(oldPath);
+            WriteCertificate(newPath);
+            using var first = BuildProtectedAuth(keys, "application", oldPath);
+            var provider = first.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.BrowserSession).DataProtectionProvider!;
+            var payload = provider.CreateProtector("test-purpose").Protect("secret");
+            var keyFiles = Directory.GetFiles(keys, "key-*.xml");
+            Assert.NotEmpty(keyFiles);
+            Assert.All(keyFiles, file =>
+            {
+                var xml = XDocument.Load(file);
+                Assert.Contains(xml.Descendants(), node => node.Name.LocalName == "encryptedSecret");
+                Assert.DoesNotContain(xml.Descendants(), node => node.Name.LocalName == "masterKey");
+            });
+            // Restore a copy of the actual encrypted XML ring.
+            var backup = Path.Combine(root, "restored");
+            Directory.CreateDirectory(backup);
+            foreach (var file in keyFiles) File.Copy(file, Path.Combine(backup, Path.GetFileName(file)));
+            using var rotated = BuildProtectedAuth(backup, "application", newPath, oldPath);
+            var rotatedProvider = rotated.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.BrowserSession).DataProtectionProvider!;
+            Assert.Equal("secret", rotatedProvider.CreateProtector("test-purpose").Unprotect(payload));
+            using var wrong = BuildProtectedAuth(keys, "application", newPath);
+            var wrongProvider = wrong.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.BrowserSession).DataProtectionProvider!;
+            Assert.ThrowsAny<CryptographicException>(() => wrongProvider.CreateProtector("test-purpose").Unprotect(payload));
+
+            // New ring creation under the replacement certificate must be encrypted too.
+            var replacementKeys = Path.Combine(root, "replacement");
+            using var replacement = BuildProtectedAuth(replacementKeys, "application", newPath);
+            var replacementProvider = replacement.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.BrowserSession).DataProtectionProvider!;
+            var newPayload = replacementProvider.CreateProtector("test-purpose").Protect("new-secret");
+            var replacementFiles = Directory.GetFiles(replacementKeys, "key-*.xml");
+            Assert.NotEmpty(replacementFiles);
+            Assert.All(replacementFiles, file => Assert.Contains(XDocument.Load(file).Descendants(),
+                node => node.Name.LocalName == "encryptedSecret"));
+            using var replacementRestart = BuildProtectedAuth(replacementKeys, "application", newPath);
+            Assert.Equal("new-secret", replacementRestart.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.BrowserSession).DataProtectionProvider!
+                .CreateProtector("test-purpose").Unprotect(newPayload));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public void BuiltInAuth_InvalidConfiguredCertificateDoesNotFallBack()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var services = BuildProtectedAuth(root, "application", Path.Combine(root, "missing.pfx"));
+            Assert.Throws<InvalidOperationException>(() => services.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.BrowserSession));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    private static ServiceProvider BuildProtectedAuth(string path, string application, string? cert = null, string? previous = null)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IDataProtectionProvider>(new EphemeralDataProtectionProvider());
+        services.AddHsSqlAgentCore(CreateOptions()).AddHsSqlAgentBuiltInAuth(options =>
+        {
+            var identity = options.EnterpriseIdentity;
+            identity.DataProtectionKeyPath = path;
+            identity.DataProtectionApplicationName = application;
+            identity.OidcEnabled = true;
+            identity.Authority = "https://identity.example.test";
+            identity.ClientId = "client";
+            if (cert is not null)
+                identity.DataProtectionCertificate = new() { Path = cert, Password = "fixture-password" };
+            if (previous is not null)
+                identity.DataProtectionPreviousCertificates = [new() { Path = previous, Password = "fixture-password" }];
+        });
+        return services.BuildServiceProvider();
+    }
+
+    private static void WriteCertificate(string path)
+    {
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Data Protection Test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyEncipherment, true));
+        using var cert = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        File.WriteAllBytes(path, cert.Export(X509ContentType.Pfx, "fixture-password"));
     }
 
     private static HsSqlAgentServiceOptions CreateOptions() => new()
