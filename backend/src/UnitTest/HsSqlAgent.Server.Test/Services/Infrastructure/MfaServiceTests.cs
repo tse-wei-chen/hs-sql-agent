@@ -1,3 +1,7 @@
+using Auth.Service.Interfaces;
+using HsSqlAgent.Server.Extensions;
+using HsSqlAgent.Server.Models;
+using Microsoft.Extensions.DependencyInjection;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Auth.Service.Data;
@@ -35,6 +39,62 @@ public class MfaServiceTests
         var status = await service.GetStatusAsync(member.Id, TestContext.Current.CancellationToken);
         Assert.True(status.Enabled);
         Assert.Equal(9, status.RecoveryCodesRemaining);
+    }
+
+    [Fact]
+    public async Task ConfiguredMfa_MigratesLegacySecretAndSurvivesRestart()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        await using var context = new AuthContext(new DbContextOptionsBuilder<AuthContext>().UseSqlite(connection).Options);
+        await context.Database.EnsureCreatedAsync(ct);
+        var member = new Member { Mail = "admin@test.com", NormalizedMail = "ADMIN@TEST.COM", Username = "admin", PasswordHash = "hash" };
+        context.Members.Add(member);
+        await context.SaveChangesAsync(ct);
+        var host = new EphemeralDataProtectionProvider();
+        var legacy = new MfaService(context, host, Options.Create(new EnterpriseIdentitySettings()));
+        var setup = await legacy.BeginSetupAsync(member.Id, ct);
+        await legacy.ConfirmSetupAsync(member.Id, CurrentCode(setup.Secret), ct);
+        var original = member.MfaSecretProtected;
+        try
+        {
+            ServiceProvider Build(IDataProtectionProvider hostProvider, bool allowLegacy)
+            {
+                var services = new ServiceCollection();
+                services.AddLogging();
+                services.AddSingleton(hostProvider);
+                services.AddHsSqlAgentCore(new HsSqlAgentServiceOptions
+                {
+                    AdminConnectionString = "Data Source=:memory:",
+                    SecretProtection = Common.Services.TestSecrets.Create(),
+                    HmacSecretKey = "test-hmac-key-that-is-at-least-32-bytes",
+                    JwtSecretKey = "test-jwt-key-that-is-at-least-32-bytes"
+                }).AddHsSqlAgentBuiltInAuth(options =>
+                {
+                    options.EnterpriseIdentity.DataProtectionKeyPath = path;
+                    options.EnterpriseIdentity.AllowLegacyMfaProtection = allowLegacy;
+                });
+                services.AddScoped<IAuthContext>(_ => context);
+                // No distributed cache required for this persistence regression.
+                return services.BuildServiceProvider();
+            }
+
+            using var first = Build(host, true);
+            using var firstScope = first.CreateScope();
+            var migrated = firstScope.ServiceProvider.GetRequiredService<IMfaService>();
+            Assert.False(await migrated.VerifyAsync(member.Id, "invalid", ct));
+            Assert.Equal(original, member.MfaSecretProtected);
+            Assert.True(await migrated.VerifyAsync(member.Id, CurrentCode(setup.Secret), ct));
+            await context.Entry(member).ReloadAsync(ct);
+            Assert.NotEqual(original, member.MfaSecretProtected);
+            using var second = Build(new EphemeralDataProtectionProvider(), false);
+            using var secondScope = second.CreateScope();
+            Assert.True(await secondScope.ServiceProvider.GetRequiredService<IMfaService>()
+                .VerifyAsync(member.Id, CurrentCode(setup.Secret), ct));
+        }
+        finally { if (Directory.Exists(path)) Directory.Delete(path, true); }
     }
 
     private static string CurrentCode(string base32)
