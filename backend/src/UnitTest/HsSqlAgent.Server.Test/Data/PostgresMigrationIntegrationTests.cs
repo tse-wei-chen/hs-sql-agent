@@ -1,4 +1,9 @@
+using System.Data.Common;
+using System.Text;
 using Admin.Service.Data;
+using Common.Interfaces;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Options;
 using Admin.Service.Data.Entites;
 using Auth.Service.Data;
 using Admin.Service.Interfaces;
@@ -346,4 +351,89 @@ public sealed class PostgresMigrationIntegrationTests(PostgresMigrationFixture f
             .Where(x => x.Id == saved.PublishedRevisionId).ToListAsync(ct));
         Assert.Equal(originalSql, revision.SqlTemplate);
     }
+
+    [Fact]
+    public async Task McpLifecycle_UpgradesExistingKeyAndRejectsStaleRotationOnPostgres()
+    {
+        // Reuse the physical migration fixture; only isolate the database.
+        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            Database = "hsqlagent_mcp_lifecycle"
+        }.ConnectionString;
+        const string signingSecret = "test-hmac-key-that-is-at-least-32-bytes";
+        const string rawKey = "legacy-key-preserved";
+        var services = new ServiceCollection();
+        services.AddHsSqlAgent(new HsSqlAgentServiceOptions
+        {
+            AdminDatabaseProvider = "Postgres",
+            AdminConnectionString = connectionString,
+            SecretProtection = Common.Services.TestSecrets.Create(),
+            HmacSecretKey = signingSecret,
+            JwtSecretKey = "test-jwt-key-that-is-at-least-32-bytes"
+        });
+        var ct = TestContext.Current.CancellationToken;
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var writer = scope.ServiceProvider.GetRequiredService<AdminContext>();
+        await scope.ServiceProvider.GetRequiredService<AuthContext>().Database.MigrateAsync(ct);
+
+        // Seed the actual pre-marker schema, not a model manufactured with EnsureCreated.
+        var migrations = writer.Database.GetMigrations().ToArray();
+        var markerIndex = Array.IndexOf(migrations, "20261213120000_McpKeyRotationMarkerPostgres");
+        Assert.True(markerIndex > 0);
+        await writer.GetService<IMigrator>().MigrateAsync(migrations[markerIndex - 1], ct);
+        var hash = McpAccessKeyCacheKeys.ComputeKeyHash(rawKey, Encoding.UTF8.GetBytes(signingSecret));
+        var expiry = DateTime.UtcNow.AddMinutes(5);
+        await writer.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "McpAccessKeys" ("Name", "KeyPrefix", "KeyHash", "IsActive", "CreatedAt", "ExpiresAt", "AllowedTools")
+            VALUES ({"legacy-mcp"}, {rawKey[..8]}, {hash}, {true}, {DateTime.UtcNow}, {expiry}, {"get_tables"})
+            """, ct);
+        await writer.Database.MigrateAsync(ct);
+        var original = await writer.McpAccessKeys.SingleAsync(ct);
+        Assert.Null(original.RotatedAt);
+        Assert.Equal(hash, original.KeyHash);
+        Assert.Equal("get_tables", original.AllowedTools);
+
+        var commands = new AdmissionReadCounter();
+        var readerOptions = new DbContextOptionsBuilder<AdminContext>().UseNpgsql(connectionString)
+            .AddInterceptors(commands).Options;
+        await using var reader = new AdminContext(readerOptions);
+        var validator = new McpAccessKeyService(reader,
+            Options.Create(new McpKeySettings { HmacSecretKey = signingSecret }),
+            scope.ServiceProvider.GetRequiredService<ICryptoService>(),
+            scope.ServiceProvider.GetRequiredService<ICacheService>(),
+            scope.ServiceProvider.GetRequiredService<ISecurityPolicyRuntimeState>());
+        var admitted = await validator.ValidateAsync(rawKey, ct);
+        Assert.True(admitted.IsValid);
+        Assert.Equal(1, commands.ReaderCount);
+
+        // Both DbContexts have loaded the same persisted key. Its old expiry is
+        // already shorter than the requested grace window; the marker must still change.
+        await reader.McpAccessKeys.SingleAsync(x => x.Id == original.Id, ct);
+        var issuer = scope.ServiceProvider.GetRequiredService<IMcpAccessKeyService>();
+        var replacement = Assert.IsType<McpAccessKeyIssueResult>(await issuer.RotateKeyAsync(
+            original.Id, new RotateMcpAccessKeyRequest { GracePeriodMinutes = 15 }, "winner", ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => validator.RotateKeyAsync(
+            original.Id, new RotateMcpAccessKeyRequest { GracePeriodMinutes = 15 }, "loser", ct));
+
+        Assert.Equal(2, await writer.McpAccessKeys.AsNoTracking().CountAsync(ct));
+        Assert.NotNull((await writer.McpAccessKeys.AsNoTracking().SingleAsync(x => x.Id == original.Id, ct)).RotatedAt);
+        Assert.True((await issuer.ValidateAsync(replacement.PlaintextKey, ct)).IsValid);
+        Assert.True(await issuer.RevokeKeyAsync(original.Id, "admin", ct));
+        Assert.False((await validator.ValidateAsync(rawKey, ct)).IsValid);
+    }
+
+    private sealed class AdmissionReadCounter : DbCommandInterceptor
+    {
+        public int ReaderCount { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            ReaderCount++;
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
 }
