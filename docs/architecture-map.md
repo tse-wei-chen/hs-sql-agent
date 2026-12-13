@@ -185,6 +185,10 @@ SQLite and SQL Server share the bounded singleton CTE traversal, not provider-sp
 name or shape rules. Live key assurance stays provider-local and unchanged; pipeline
 ordering, policy checks and diagnostic stages remain in `RewriteStages.fs`.
 
+The public CLR single-statement and batch parsers share source-profile validation.
+Batch splitting uses the same base lexical semantics as the core facade; script-only
+lexical overrides remain separate. Public parser and AST compatibility contracts remain.
+
 ## 5. Existing observability and verification
 
 [SqlCompileEvidenceObserver.cs](../backend/src/Modules/HsSqlAgent.Server/Services/SqlCompileEvidenceObserver.cs)

@@ -287,7 +287,7 @@ module internal RewriteFacadeAdapter =
         SqlDmlUpsertCapabilityRules.OnConflictSourceValidationError(source, sourceVersion)
         |> sourceCapabilityProof
 
-    let private sourceLexicalSemantics source (sourceProfile: SqlProviderCapabilityProfile | null) : RewriteLexer.LexicalSemantics =
+    let sourceLexicalSemantics source (sourceProfile: SqlProviderCapabilityProfile | null) : RewriteLexer.LexicalSemantics =
         let grammar = SqlSourceDialectGrammarRules.For(source)
         let delimiter feature =
             if grammar.SupportsLexicalFeature(feature) then
