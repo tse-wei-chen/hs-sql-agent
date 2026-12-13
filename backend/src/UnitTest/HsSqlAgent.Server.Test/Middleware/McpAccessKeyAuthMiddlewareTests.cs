@@ -1,7 +1,12 @@
+using Admin.Service.Data;
 using Admin.Service.Interfaces;
+using Admin.Service.Services;
 using Admin.Service.Models;
 using Common.Interfaces;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging;
 using Moq;
 using SqlAgent.Service.Interfaces;
@@ -259,6 +264,43 @@ public class McpAccessKeyAuthMiddlewareTests
         await _middleware.InvokeAsync(context, _ => { admitted = true; return Task.CompletedTask; });
         Assert.False(admitted);
         Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
+    }
+
+
+    [Fact]
+    public async Task InvokeAsync_CommittedRevocationDeniesNextAdmissionAgainstRealStore()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var writer = new AdminContext(options);
+        await writer.Database.EnsureCreatedAsync(ct);
+        var signing = Options.Create(new McpKeySettings { HmacSecretKey = new string('s', 32) });
+        var cache = new Mock<ICacheService>();
+        var policy = new Mock<ISecurityPolicyRuntimeState>();
+        McpAccessKeyService Service(AdminContext db) => new(db, signing, _cryptoServiceMock.Object,
+            cache.Object, policy.Object);
+        var issuer = Service(writer);
+        var issued = await issuer.IssueKeyAsync(new IssueMcpAccessKeyModel { Name = "admission" }, "setup", ct);
+        await using var reader = new AdminContext(options);
+        var middleware = new McpAccessKeyAuthMiddleware(Service(reader), _auditServiceMock.Object,
+            _lastUsedQueueMock.Object, _dbSetterServiceMock.Object, _cryptoServiceMock.Object, _loggerMock.Object);
+
+        async Task<(int Status, bool Admitted)> AdmitAsync()
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Headers.Authorization = "Bearer " + issued.PlaintextKey;
+            context.Response.Body = new MemoryStream();
+            context.RequestAborted = ct;
+            var admitted = false;
+            await middleware.InvokeAsync(context, _ => { admitted = true; return Task.CompletedTask; });
+            return (context.Response.StatusCode, admitted);
+        }
+
+        Assert.Equal((StatusCodes.Status200OK, true), await AdmitAsync());
+        Assert.True(await issuer.RevokeKeyAsync(issued.Id, "admin", ct));
+        Assert.Equal((StatusCodes.Status401Unauthorized, false), await AdmitAsync());
     }
 
 }

@@ -477,11 +477,6 @@ public class McpAccessKeyService(
             // A stale writer must not remove another writer's denial marker.
             throw new InvalidOperationException("MCP key changed concurrently. Reload its current state.");
         }
-        catch
-        {
-            // Legacy markers expire; do not clear another writer's marker on failure.
-            throw;
-        }
 
         // Keep the legacy changed marker until its TTL expires. A v3 runtime will keep
         // revalidating beyond its five-minute validation-cache lifetime during a rolling upgrade.
@@ -512,11 +507,6 @@ public class McpAccessKeyService(
         {
             // A stale writer must not remove another writer's denial marker.
             throw new InvalidOperationException("MCP key changed concurrently. Reload its current state.");
-        }
-        catch
-        {
-            // Legacy markers expire; do not clear another writer's marker on failure.
-            throw;
         }
     }
 

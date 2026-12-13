@@ -657,6 +657,49 @@ public class McpAccessKeyServiceTests
         Assert.True((await service.ValidateAsync(replacement.PlaintextKey, ct)).IsValid);
     }
 
+    [Fact]
+    public async Task ValidateAsync_UsesCommittedGrantAndBoundDestinationAndRejectsMissingDatabase()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var writer = new AdminContext(options);
+        await writer.Database.EnsureCreatedAsync(ct);
+        var database = new DbManagement { Name = "target", SqlProvider = "Postgres", Host = "old.example.test" };
+        writer.DbManagement.Add(database);
+        await writer.SaveChangesAsync(ct);
+        McpAccessKeyService Service(AdminContext db) => new(db, _settingsMock.Object,
+            _cryptoServiceMock.Object, _cacheMock.Object, _securityPolicyRuntimeStateMock.Object);
+        var service = Service(writer);
+        var key = await service.IssueKeyAsync(new IssueMcpAccessKeyModel
+        {
+            Name = "bound", DbManagementId = database.Id, AllowedTools = "get_tables,execute_dml_sql"
+        }, "setup", ct);
+        await using var reader = new AdminContext(options);
+        var validator = Service(reader);
+        var initial = await validator.ValidateAsync(key.PlaintextKey, ct);
+        Assert.True(initial.IsValid);
+        Assert.Contains("execute_dml_sql", initial.AllowedTools);
+        Assert.Equal("old.example.test", initial.DatabaseConfiguration?.Host);
+
+        await service.UpdateKeyAsync(key.Id, new UpdateMcpAccessKeyRequest
+        {
+            Name = "bound", DbManagementId = database.Id, AllowedTools = "get_tables"
+        }, "admin", ct);
+        database.Host = "new.example.test";
+        await writer.SaveChangesAsync(ct);
+        var current = await validator.ValidateAsync(key.PlaintextKey, ct);
+        Assert.True(current.IsValid);
+        Assert.Equal("get_tables", current.AllowedTools);
+        Assert.Equal("new.example.test", current.DatabaseConfiguration?.Host);
+
+        // Model a missing destination from a concurrent delete or imported store.
+        writer.DbManagement.Remove(database);
+        await writer.SaveChangesAsync(ct);
+        Assert.False((await validator.ValidateAsync(key.PlaintextKey, ct)).IsValid);
+    }
+
     #region ValidateAsync Tests
 
     private string GenerateTestHash(string plaintext)
