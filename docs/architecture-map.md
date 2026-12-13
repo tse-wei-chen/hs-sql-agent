@@ -180,6 +180,11 @@ analyzer retains Catalog coordination and final projection; simple legacy JOIN
 paths retain their existing contract. FROM instance identity is not a physical
 Catalog relation identity.
 
+DML cardinality and physical target proof is owned by `RewriteDmlCardinalityProof.fs`.
+SQLite and SQL Server share the bounded singleton CTE traversal, not provider-specific
+name or shape rules. Live key assurance stays provider-local and unchanged; pipeline
+ordering, policy checks and diagnostic stages remain in `RewriteStages.fs`.
+
 ## 5. Existing observability and verification
 
 [SqlCompileEvidenceObserver.cs](../backend/src/Modules/HsSqlAgent.Server/Services/SqlCompileEvidenceObserver.cs)

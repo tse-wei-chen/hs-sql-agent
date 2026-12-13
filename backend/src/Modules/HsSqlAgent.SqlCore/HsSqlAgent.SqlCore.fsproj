@@ -78,6 +78,7 @@
     <Compile Include="RewriteSchemaValidation.fs" />
     <Compile Include="RewriteSchemaTypeValidation.fs" />
     <Compile Include="RewriteInspection.fs" />
+    <Compile Include="RewriteDmlCardinalityProof.fs" />
     <Compile Include="RewriteStages.fs" />
     <Compile Include="RewritePolicy.fs" />
     <Compile Include="RewriteQueryPolicy.fs" />
