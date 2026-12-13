@@ -101,6 +101,7 @@
     <Compile Include="RewritePrimitiveTypeEvidence.fs" />
     <Compile Include="RewriteProceduralBodyAnalyzer.fs" />
     <Compile Include="RewriteProceduralAnalyzer.fs" />
+    <Compile Include="RewriteViewJoinProof.fs" />
     <Compile Include="RewriteScriptAnalyzer.fs" />
     <Compile Include="InspectionFacade.fs" />
     <Compile Include="CompatibilityParserFacade.fs" />

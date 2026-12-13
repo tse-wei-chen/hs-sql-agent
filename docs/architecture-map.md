@@ -173,6 +173,13 @@ Separate the following questions when diagnosing a SQL rejection:
 - Is compilation/lowering supported for the verified target?
 - Does the Host grant this operation and satisfy its physical execution policy?
 
+The View JOIN graph proof is owned by `RewriteViewJoinProof.fs`: both repeated
+FROM instances and distinct-relation multi-USING graphs use one stage-local
+binding, comparison, null-extension and physical-lineage algorithm. The Script
+analyzer retains Catalog coordination and final projection; simple legacy JOIN
+paths retain their existing contract. FROM instance identity is not a physical
+Catalog relation identity.
+
 ## 5. Existing observability and verification
 
 [SqlCompileEvidenceObserver.cs](../backend/src/Modules/HsSqlAgent.Server/Services/SqlCompileEvidenceObserver.cs)

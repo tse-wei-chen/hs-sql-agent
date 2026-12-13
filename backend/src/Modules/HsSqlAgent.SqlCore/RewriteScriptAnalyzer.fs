@@ -8,461 +8,11 @@ open HsSqlAgent.SqlCore.Enums
 open HsSqlAgent.SqlCore.Models
 open HsSqlAgent.SqlCore.Script
 open HsSqlAgent.SqlCore.Rewrite.RewriteSchemaAnalyzer
+open HsSqlAgent.SqlCore.Rewrite.RewriteViewJoinProof
 
 /// Statement-order coordinator. A Catalog is simulated, not queried or
 /// executed; neither successful analysis nor a known Catalog authorizes SQL.
 module internal RewriteScriptAnalyzer =
-
-    /// One visible stage-column can represent several physical USING
-    /// inputs. The chosen projected owner and the complete physical
-    /// dependency lineage are deliberately distinct.
-    type private ViewGraphColumn =
-        { Output: SqlCatalogColumn
-          Owner: SqlCatalogQualifiedName
-          PhysicalName: string
-          Lineage: (SqlCatalogQualifiedName * string) list }
-
-    /// New relational comparisons require a proven PostgreSQL scalar
-    /// operator, rather than accepting arbitrary same-name SQL type tags.
-    /// Existing equality / NULL-safe equality retain their prior contract.
-    let private provenOnComparison op (typeName: string) =
-        let name = typeName.ToUpperInvariant()
-        let ordered =
-            List.contains name
-                ["SMALLINT"; "INT"; "INTEGER"; "BIGINT"; "REAL";
-                 "DOUBLE PRECISION"; "TEXT"; "DATE"]
-            || name.StartsWith("VARCHAR(", StringComparison.Ordinal)
-            || name.StartsWith("CHAR(", StringComparison.Ordinal)
-            || name.StartsWith("DECIMAL(", StringComparison.Ordinal)
-            || name.StartsWith("NUMERIC(", StringComparison.Ordinal)
-        let scalar = ordered || List.contains name ["BOOLEAN"; "UUID"]
-        match op with
-        | OrdinaryEquality | NullSafeEquality -> true
-        | OrdinaryInequality | NullSafeInequality -> scalar
-        | LessThan | LessThanOrEqual | GreaterThan | GreaterThanOrEqual -> ordered
-
-    /// PostgreSQL cannot generally plan FULL JOIN without a joinable
-    /// cross-input equality. OR alternatives do not establish a mandatory
-    /// equality, even when some OR branches individually contain one.
-    /// This is stricter than SQL parsing: it proves a usable View contract.
-    let private hasFullJoinEquiAnchor
-            (condition: ViewJoinCriteria)
-            (crossEqui: ViewPredicateColumn -> ViewPredicateColumn -> bool) =
-        let rec mandatory node =
-            RewriteResourceBudget.checkpoint ()
-            match node with
-            | OnCompare(left, OrdinaryEquality, right) -> crossEqui left right
-            | OnCompare _ -> false
-            | OnAnd(left, right) -> mandatory left || mandatory right
-            | OnOr _ -> false
-        match condition with
-        | UsingKeys keys -> not keys.IsEmpty
-        | OnEquality comparisons ->
-            comparisons |> List.exists (fun (left, op, right) ->
-                op = OrdinaryEquality && crossEqui left right)
-        | OnBoolean expression -> mandatory expression
-
-    /// Collect every typed comparison leaf while keeping the original
-    /// OnBoolean tree intact for SQL three-valued Boolean semantics.
-    /// Every leaf, including alternate OR branches, must prove its
-    /// source binding and physical dependency independently.
-    let rec private viewOnLeaves predicate =
-        RewriteResourceBudget.checkpoint ()
-        match predicate with
-        | OnCompare(left, op, right) -> [left, op, right]
-        | OnAnd(left, right)
-        | OnOr(left, right) ->
-            viewOnLeaves left @ viewOnLeaves right
-
-    let private viewOnCriteriaLeaves condition =
-        match condition with
-        | OnEquality pairs -> pairs
-        | OnBoolean predicate -> viewOnLeaves predicate
-        | UsingKeys _ -> []
-
-    /// One equality operand binds to one side of the *current* join edge.
-    /// A prior merged USING column can own several physical dependencies
-    /// without losing its single stage-visible SQL name or type.
-    type private ViewStageOnSide =
-        | PriorStage
-        | IntroducedSource
-
-    type private ViewStageOnOperand =
-        { Side: ViewStageOnSide
-          TypeName: string
-          Lineage: (SqlCatalogQualifiedName * string) list }
-
-    /// Closed left-deep multi-source JOIN proof. An ON operand may be
-    /// physically qualified or uniquely visible at this precise stage.
-    /// Neither form may cross to a future source or resolve ambiguity
-    /// by guessing one of several same-named physical columns.
-    let private proveMultiUsingGraph
-            (proven: (SqlCatalogQualifiedName * string * SqlCatalogColumn list) list)
-            (joins: ViewJoinEdge list)
-            : (ViewGraphColumn list * (SqlCatalogQualifiedName * string) list) option =
-        match proven with
-        | [] -> None
-        | (firstId, _, firstColumns)::_ ->
-            let bindPhysical identity (column: SqlCatalogColumn) =
-                { Output = column
-                  Owner = identity
-                  PhysicalName = column.Name
-                  Lineage = [identity, column.Name] }
-            let nullExtend (field: ViewGraphColumn) =
-                { field with
-                    Output = SqlCatalogColumn(
-                        field.Output.Name, field.Output.TypeName, true) }
-            let mutable visible =
-                firstColumns |> List.map (bindPhysical firstId)
-            let required = ResizeArray<SqlCatalogQualifiedName * string>()
-            let mutable provenGraph = true
-            for edgeIndex in 0 .. joins.Length - 1 do
-                RewriteResourceBudget.checkpoint ()
-                if provenGraph then
-                    let edge = joins.[edgeIndex]
-                    let newId, _, newColumns = proven.[edgeIndex + 1]
-                    let newlyBound = newColumns |> List.map (bindPhysical newId)
-                    let extendLeft =
-                        edge.Kind = RightOuterJoin || edge.Kind = FullOuterJoin
-                    let extendRight =
-                        edge.Kind = LeftOuterJoin || edge.Kind = FullOuterJoin
-                    let extend apply fields =
-                        if apply then fields |> List.map nullExtend else fields
-                    let next =
-                        match edge.Condition with
-                        | UsingKeys keys ->
-                            if (keys |> List.distinct |> List.length) <> keys.Length then
-                                None
-                            else
-                                let keyProof key =
-                                    RewriteResourceBudget.checkpoint ()
-                                    let byName fields =
-                                        fields |> List.filter (fun field ->
-                                            String.Equals(field.Output.Name, key,
-                                                          StringComparison.Ordinal))
-                                    match byName visible, byName newlyBound with
-                                    | [left], [right] when
-                                        String.Equals(left.Output.TypeName,
-                                                      right.Output.TypeName,
-                                                      StringComparison.Ordinal) ->
-                                        let chosen, nullable =
-                                            match edge.Kind with
-                                            | InnerJoin | LeftOuterJoin ->
-                                                left, left.Output.Nullable
-                                            | RightOuterJoin ->
-                                                right, right.Output.Nullable
-                                            | FullOuterJoin ->
-                                                left,
-                                                (left.Output.Nullable
-                                                 || right.Output.Nullable)
-                                        Some {
-                                            Output = SqlCatalogColumn(
-                                                key, chosen.Output.TypeName, nullable)
-                                            Owner = chosen.Owner
-                                            PhysicalName = chosen.PhysicalName
-                                            Lineage = left.Lineage @ right.Lineage }
-                                    | _ -> None
-                                let proofs = keys |> List.map keyProof
-                                if proofs |> List.exists Option.isNone then None
-                                else
-                                    let merged = proofs |> List.choose id
-                                    let keySet = Set.ofList keys
-                                    let notMerged (field: ViewGraphColumn) =
-                                        not (Set.contains field.Output.Name keySet)
-                                    let leftRest =
-                                        visible |> List.filter notMerged
-                                        |> extend extendLeft
-                                    let rightRest =
-                                        newlyBound |> List.filter notMerged
-                                        |> extend extendRight
-                                    Some(merged @ leftRest @ rightRest,
-                                         merged |> List.collect (fun field -> field.Lineage))
-                        | OnEquality _ | OnBoolean _ ->
-                            let pairs = viewOnCriteriaLeaves edge.Condition
-                            let bindOperand (operand: ViewPredicateColumn)
-                                    : ViewStageOnOperand option =
-                                match operand.Qualifier with
-                                | None ->
-                                    // PostgreSQL name resolution uses the
-                                    // prior visible LEFT join result plus the
-                                    // newly introduced RIGHT input, *not*
-                                    // all underlying physical source columns.
-                                    let matches =
-                                        (visible |> List.map (fun field ->
-                                            PriorStage, field))
-                                        @ (newlyBound |> List.map (fun field ->
-                                            IntroducedSource, field))
-                                        |> List.filter (fun (_, field) ->
-                                            String.Equals(
-                                                field.Output.Name,
-                                                operand.SourceColumn,
-                                                StringComparison.Ordinal))
-                                    match matches with
-                                    | [side, field] ->
-                                        Some {
-                                            Side = side
-                                            TypeName = field.Output.TypeName
-                                            Lineage = field.Lineage }
-                                    | _ -> None
-                                | Some qualifier ->
-                                    let matches =
-                                        proven |> List.take (edgeIndex + 2)
-                                        |> List.collect (fun (identity, alias, cols) ->
-                                            if not (String.Equals(alias, qualifier,
-                                                                  StringComparison.Ordinal))
-                                            then []
-                                            else
-                                                cols |> List.filter (fun column ->
-                                                    String.Equals(
-                                                        column.Name, operand.SourceColumn,
-                                                        StringComparison.Ordinal))
-                                                |> List.map (fun column -> identity, column))
-                                    match matches with
-                                    | [identity, column] ->
-                                        let side =
-                                            if String.Equals(
-                                                identity.Key, newId.Key,
-                                                StringComparison.Ordinal)
-                                            then IntroducedSource
-                                            else PriorStage
-                                        Some {
-                                            Side = side
-                                            TypeName = column.TypeName
-                                            Lineage = [identity, column.Name] }
-                                    | _ -> None
-                            let proofs =
-                                pairs |> List.map (fun (left, operator, right) ->
-                                    RewriteResourceBudget.checkpoint ()
-                                    // Preserve original SQL comparison and
-                                    // separately prove the operator/type pair.
-                                    match bindOperand left, bindOperand right with
-                                    | Some(leftBound), Some(rightBound)
-                                        when String.Equals(
-                                                leftBound.TypeName,
-                                                rightBound.TypeName,
-                                                StringComparison.Ordinal)
-                                             && provenOnComparison operator
-                                                    leftBound.TypeName ->
-                                        // Preserve each local/cross operand's
-                                        // physical dependencies; do not move
-                                        // local ON conditions to WHERE.
-                                        Some(leftBound.Lineage @ rightBound.Lineage)
-                                    | _ -> None)
-                            let fullJoinAnchor =
-                                edge.Kind <> FullOuterJoin
-                                || hasFullJoinEquiAnchor edge.Condition (fun left right ->
-                                    match bindOperand left, bindOperand right with
-                                    | Some a, Some b ->
-                                        a.Side <> b.Side
-                                        && String.Equals(a.TypeName, b.TypeName,
-                                                         StringComparison.Ordinal)
-                                        && provenOnComparison OrdinaryInequality a.TypeName
-                                    | _ -> false)
-                            if proofs.IsEmpty
-                               || (proofs |> List.exists Option.isNone)
-                               || not fullJoinAnchor then None
-                            else
-                                Some(extend extendLeft visible @
-                                     extend extendRight newlyBound,
-                                     proofs |> List.choose id |> List.concat)
-                    match next with
-                    | Some(fields, refs) ->
-                        visible <- fields
-                        for reference in refs do
-                            required.Add(reference)
-                    | None -> provenGraph <- false
-            if provenGraph then Some(visible, required |> Seq.toList)
-            else None
-
-
-    /// FROM instance and physical relation have different identities.
-    /// Only instance indices can determine JOIN sides / null extension.
-    /// Persistent Catalog dependencies still refer to the physical owner.
-    type private ViewInstanceField =
-        { Output: SqlCatalogColumn
-          SourceIndex: int
-          PhysicalName: string
-          Lineage: (SqlCatalogQualifiedName * string) list }
-
-    /// A bounded, alias-scoped self-JOIN proof. No synthetic relation ID
-    /// escapes into SqlCatalogViewSourceBinding or DROP dependency metadata.
-    let private proveInstanceJoinGraph
-            (proven: (SqlCatalogQualifiedName * string * SqlCatalogColumn list) list)
-            (joins: ViewJoinEdge list)
-            : (ViewInstanceField list *
-               (SqlCatalogQualifiedName * string) list * Set<int>) option =
-        let nodes = proven |> List.toArray
-        if nodes.Length < 2 || joins.Length <> nodes.Length - 1 then None
-        else
-            let idAt index =
-                let id, _, _ = nodes.[index]
-                id
-            let newField index (col: SqlCatalogColumn) =
-                { Output = col
-                  SourceIndex = index
-                  PhysicalName = col.Name
-                  Lineage = [idAt index, col.Name] }
-            let extend (field: ViewInstanceField) =
-                { field with
-                    Output = SqlCatalogColumn(
-                        field.Output.Name, field.Output.TypeName, true) }
-            let _, _, firstCols = nodes.[0]
-            let mutable visible = firstCols |> List.map (newField 0)
-            let mutable nullableIndices: Set<int> = Set.empty
-            let dependencies = ResizeArray<SqlCatalogQualifiedName * string>()
-            let mutable complete = true
-            for edgeIndex in 0 .. joins.Length - 1 do
-                RewriteResourceBudget.checkpoint ()
-                if complete then
-                    let rightIndex = edgeIndex + 1
-                    let _, _, rightCols = nodes.[rightIndex]
-                    let incoming = rightCols |> List.map (newField rightIndex)
-                    let edge = joins.[edgeIndex]
-                    let extendLeft =
-                        edge.Kind = RightOuterJoin || edge.Kind = FullOuterJoin
-                    let extendRight =
-                        edge.Kind = LeftOuterJoin || edge.Kind = FullOuterJoin
-                    let withNullable apply fields =
-                        if apply then fields |> List.map extend else fields
-                    let next:
-                        (ViewInstanceField list *
-                         (SqlCatalogQualifiedName * string) list) option =
-                        match edge.Condition with
-                        | UsingKeys keys ->
-                            if (keys |> List.distinct |> List.length) <> keys.Length
-                            then None
-                            else
-                                let keyProof key =
-                                    RewriteResourceBudget.checkpoint ()
-                                    let find fields =
-                                        fields |> List.filter (fun field ->
-                                            String.Equals(field.Output.Name, key,
-                                                          StringComparison.Ordinal))
-                                    match find visible, find incoming with
-                                    | [left], [right] when
-                                        String.Equals(left.Output.TypeName,
-                                                      right.Output.TypeName,
-                                                      StringComparison.Ordinal) ->
-                                        let selected, nullable =
-                                            match edge.Kind with
-                                            | InnerJoin | LeftOuterJoin ->
-                                                left, left.Output.Nullable
-                                            | RightOuterJoin ->
-                                                right, right.Output.Nullable
-                                            | FullOuterJoin ->
-                                                left,
-                                                (left.Output.Nullable
-                                                 || right.Output.Nullable)
-                                        Some {
-                                            Output = SqlCatalogColumn(
-                                                key, selected.Output.TypeName, nullable)
-                                            SourceIndex = selected.SourceIndex
-                                            PhysicalName = selected.PhysicalName
-                                            Lineage = left.Lineage @ right.Lineage }
-                                    | _ -> None
-                                let keysProven = keys |> List.map keyProof
-                                if keysProven |> List.exists Option.isNone then None
-                                else
-                                    let merged = keysProven |> List.choose id
-                                    let keyNames = keys |> Set.ofList
-                                    let nonKey (field: ViewInstanceField) =
-                                        not (Set.contains field.Output.Name keyNames)
-                                    Some(merged
-                                         @ (visible |> List.filter nonKey
-                                            |> withNullable extendLeft)
-                                         @ (incoming |> List.filter nonKey
-                                            |> withNullable extendRight),
-                                         merged |> List.collect (fun f -> f.Lineage))
-                        | OnEquality _ | OnBoolean _ ->
-                            let comparisons = viewOnCriteriaLeaves edge.Condition
-                            let bind (operand: ViewPredicateColumn) =
-                                match operand.Qualifier with
-                                | None ->
-                                    let hits =
-                                        (visible |> List.map (fun f -> PriorStage, f))
-                                        @ (incoming |> List.map (fun f ->
-                                            IntroducedSource, f))
-                                        |> List.filter (fun (_, f) ->
-                                            String.Equals(f.Output.Name,
-                                                          operand.SourceColumn,
-                                                          StringComparison.Ordinal))
-                                    match hits with
-                                    | [side, field] ->
-                                        Some {
-                                            Side = side
-                                            TypeName = field.Output.TypeName
-                                            Lineage = field.Lineage }
-                                    | _ -> None
-                                | Some alias ->
-                                    let matches =
-                                        nodes |> Array.mapi (fun index (_, nodeAlias, cols) ->
-                                            if index > rightIndex
-                                               || not (String.Equals(
-                                                   nodeAlias, alias,
-                                                   StringComparison.Ordinal))
-                                            then []
-                                            else
-                                                cols |> List.filter (fun col ->
-                                                    String.Equals(col.Name,
-                                                                  operand.SourceColumn,
-                                                                  StringComparison.Ordinal))
-                                                |> List.map (fun col -> index, col))
-                                        |> Array.toList |> List.concat
-                                    match matches with
-                                    | [index, col] ->
-                                        Some {
-                                            Side =
-                                                if index = rightIndex
-                                                then IntroducedSource
-                                                else PriorStage
-                                            TypeName = col.TypeName
-                                            Lineage = [idAt index, col.Name] }
-                                    | _ -> None
-                            let proofs =
-                                comparisons |> List.map (fun (left, op, right) ->
-                                    RewriteResourceBudget.checkpoint ()
-                                    match bind left, bind right with
-                                    | Some a, Some b
-                                        when String.Equals(a.TypeName, b.TypeName,
-                                                           StringComparison.Ordinal)
-                                             && provenOnComparison op a.TypeName ->
-                                        Some(a.Lineage @ b.Lineage)
-                                    | _ -> None)
-                            let fullJoinAnchor =
-                                edge.Kind <> FullOuterJoin
-                                || hasFullJoinEquiAnchor edge.Condition (fun left right ->
-                                    match bind left, bind right with
-                                    | Some a, Some b ->
-                                        a.Side <> b.Side
-                                        && String.Equals(a.TypeName, b.TypeName,
-                                                         StringComparison.Ordinal)
-                                        && provenOnComparison OrdinaryInequality a.TypeName
-                                    | _ -> false)
-                            if proofs.IsEmpty
-                               || (proofs |> List.exists Option.isNone)
-                               || not fullJoinAnchor then None
-                            else
-                                Some((visible |> withNullable extendLeft)
-                                     @ (incoming |> withNullable extendRight),
-                                     proofs |> List.choose id |> List.concat)
-                    match next with
-                    | None -> complete <- false
-                    | Some(fields, refs) ->
-                        visible <- fields
-                        for reference in refs do dependencies.Add(reference)
-                        match edge.Kind with
-                        | InnerJoin -> ()
-                        | LeftOuterJoin ->
-                            nullableIndices <- Set.add rightIndex nullableIndices
-                        | RightOuterJoin ->
-                            for i in 0 .. edgeIndex do
-                                nullableIndices <- Set.add i nullableIndices
-                        | FullOuterJoin ->
-                            for i in 0 .. rightIndex do
-                                nullableIndices <- Set.add i nullableIndices
-            if complete then
-                Some(visible, dependencies |> Seq.toList, nullableIndices)
-            else None
 
     type private BatchIndexResolution =
         | BatchIndexFound of SqlCatalogQualifiedName * string
@@ -966,11 +516,20 @@ module internal RewriteScriptAnalyzer =
                     let isSelfJoin =
                         (proven |> List.map (fun (id, _, _) -> id.Key)
                          |> List.distinct |> List.length) <> proven.Length
-                    let instanceGraph =
-                        if isSelfJoin then proveInstanceJoinGraph proven joins
+                    let hasMultiUsing =
+                        joins.Length > 1
+                        && (joins |> List.exists (fun edge ->
+                            match edge.Condition with
+                            | UsingKeys _ -> true
+                            | OnEquality _ | OnBoolean _ -> false))
+                    let joinGraph =
+                        if isSelfJoin || hasMultiUsing then proveGraph proven joins
                         else None
+                    let physicalOwner (field: ViewInstanceField) =
+                        let identity, _, _ = proven.[field.SourceIndex]
+                        identity
                     let bindInstance qualifier name =
-                        match instanceGraph with
+                        match joinGraph with
                         | None -> None
                         | Some(fields, _, nullableIndices) ->
                             match qualifier with
@@ -1003,26 +562,16 @@ module internal RewriteScriptAnalyzer =
                                 match matches with
                                 | [only] -> Some only
                                 | _ -> None
-                    let hasMultiUsing =
-                        joins.Length > 1
-                        && (joins |> List.exists (fun edge ->
-                            match edge.Condition with
-                            | UsingKeys _ -> true
-                            | OnEquality _ | OnBoolean _ -> false))
-                    let multiUsingGraph =
-                        if hasMultiUsing && not isSelfJoin then
-                            proveMultiUsingGraph proven joins
-                        else None
                     let projected =
                         match projection with
                         | Wildcard None when isSelfJoin ->
-                            instanceGraph |> Option.map (fun (fields, _, _) ->
+                            joinGraph |> Option.map (fun (fields, _, _) ->
                                 fields |> List.map (fun f -> f.Output),
                                 fields |> List.map (fun f ->
                                     let identity, _, _ = proven.[f.SourceIndex]
                                     identity, f.PhysicalName))
                         | Wildcard(Some alias) when isSelfJoin ->
-                            match instanceGraph with
+                            match joinGraph with
                             | None -> None
                             | Some(_, _, nullableIndices) ->
                                 let matches =
@@ -1051,10 +600,10 @@ module internal RewriteScriptAnalyzer =
                             if resolved.Length <> members.Length then None
                             else Some(resolved |> List.map fst, resolved |> List.map snd)
                         | Wildcard None when hasMultiUsing ->
-                            multiUsingGraph |> Option.map (fun (fields, _) ->
+                            joinGraph |> Option.map (fun (fields, _, _) ->
                                 fields |> List.map (fun field -> field.Output),
                                 fields |> List.map (fun field ->
-                                    field.Owner, field.PhysicalName))
+                                    physicalOwner field, field.PhysicalName))
                         | Wildcard None when not (Set.isEmpty mergedUsingKeys) ->
                             // PostgreSQL USING exposes keys once in USING
                             // order, then left nonkeys and right nonkeys in
@@ -1105,9 +654,9 @@ module internal RewriteScriptAnalyzer =
                             let found =
                                 members |> List.choose (fun memberInfo ->
                                     if hasMultiUsing && memberInfo.Qualifier.IsNone then
-                                        match multiUsingGraph with
+                                        match joinGraph with
                                         | None -> None
-                                        | Some(fields, _) ->
+                                        | Some(fields, _, _) ->
                                             match fields |> List.filter (fun field ->
                                                 String.Equals(
                                                     field.Output.Name,
@@ -1118,7 +667,7 @@ module internal RewriteScriptAnalyzer =
                                                     memberInfo.OutputColumn,
                                                     field.Output.TypeName,
                                                     field.Output.Nullable),
-                                                     (field.Owner, field.PhysicalName))
+                                                     (physicalOwner field, field.PhysicalName))
                                             | _ -> None
                                     elif memberInfo.Qualifier.IsNone
                                          && Set.contains memberInfo.SourceColumn mergedUsingKeys then
@@ -1220,9 +769,8 @@ module internal RewriteScriptAnalyzer =
                         if proofs |> List.exists Option.isNone then None
                         else Some(proofs |> List.choose id |> List.concat)
                     let joinRefs =
-                        if isSelfJoin then
-                            instanceGraph |> Option.map (fun (_, refs, _) -> refs)
-                        elif hasMultiUsing then multiUsingGraph |> Option.map snd
+                        if isSelfJoin || hasMultiUsing then
+                            joinGraph |> Option.map (fun (_, refs, _) -> refs)
                         else legacyJoinRefs
                     let rec provePredicate expression =
                         let bind col =
@@ -1230,14 +778,14 @@ module internal RewriteScriptAnalyzer =
                                 bindInstance col.Qualifier col.SourceColumn
                                 |> Option.map (fun (info, (identity, _)) -> identity, info)
                             elif hasMultiUsing && col.Qualifier.IsNone then
-                                match multiUsingGraph with
+                                match joinGraph with
                                 | None -> None
-                                | Some(fields, _) ->
+                                | Some(fields, _, _) ->
                                     match fields |> List.filter (fun field ->
                                         String.Equals(
                                             field.Output.Name, col.SourceColumn,
                                             StringComparison.Ordinal)) with
-                                    | [field] -> Some(field.Owner, field.Output)
+                                    | [field] -> Some(physicalOwner field, field.Output)
                                     | _ -> None
                             else resolveColumn col.Qualifier col.SourceColumn
                         match expression with
