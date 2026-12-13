@@ -32,6 +32,9 @@ export default defineNuxtConfig({
 
   // 2.
   nitro: {
+    devProxy: {
+      "/api": { target: "http://localhost:8080/api", changeOrigin: false },
+    },
     output: {
       publicDir: "dist",
     },

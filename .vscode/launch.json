@@ -10,6 +10,14 @@
 			"request": "launch",
 			"program": "${workspaceFolder}/backend/src/ToolBox/bin/Debug/net10.0/ToolBox.dll",
 			"cwd": "${workspaceFolder}/backend/src/ToolBox/bin/Debug/net10.0",
+			"envFile": "${workspaceFolder}/.env",
+			"env": {
+				"HSSQLAGENT_CONTENT_ROOT": "${workspaceFolder}",
+				"Connections__admin__ConnectionString": "Data Source=${workspaceFolder}/data/hsqlagent.db",
+				"EnterpriseIdentity__DataProtectionKeyPath": "${workspaceFolder}/data/data-protection-keys",
+				"Operability__AuditArchivePath": "${workspaceFolder}/data/audit-archive",
+				"Operability__AuditFallbackPath": "${workspaceFolder}/data/audit-fallback.jsonl"
+			},
 			"stopAtEntry": false,
 			"console": "internalConsole",
 			"internalConsoleOptions": "openOnSessionStart",

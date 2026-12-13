@@ -62,7 +62,7 @@ static WebApplicationBuilder CreateHostBuilder(string[] arguments)
     var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     {
         Args = arguments,
-        ContentRootPath = AppContext.BaseDirectory
+        ContentRootPath = Environment.GetEnvironmentVariable("HSSQLAGENT_CONTENT_ROOT") ?? AppContext.BaseDirectory
     });
 
     // CreateBuilder already loads appsettings.json, environment-specific JSON,
