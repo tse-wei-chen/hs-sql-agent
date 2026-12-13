@@ -180,6 +180,7 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                     ValidateLifetime = true,
                     ValidIssuer = options.Jwt.Issuer,
                     ValidAudience = options.Jwt.Audience,
+                    ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
                     IssuerSigningKey = signingKey,
                     ClockSkew = TimeSpan.Zero
                 };

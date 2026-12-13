@@ -10,6 +10,7 @@ using Auth.Service.Models;
 using HsSqlAgent.Server.Services;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Xunit;
@@ -100,6 +101,52 @@ public class MfaServiceTests
                 .VerifyAsync(member.Id, CurrentCode(setup.Secret), ct));
         }
         finally { if (Directory.Exists(path)) Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public async Task RecoveryCode_ConcurrentRedemptionHasExactlyOneWinner()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AuthContext>().UseSqlite(connection).Options;
+        await using var winner = new AuthContext(options);
+        await winner.Database.EnsureCreatedAsync(ct);
+        var member = new Member { Mail = "race@test.com", NormalizedMail = "RACE@TEST.COM", Username = "race", PasswordHash = "hash" };
+        winner.Members.Add(member);
+        await winner.SaveChangesAsync(ct);
+        var protection = new EphemeralDataProtectionProvider();
+        var settings = Options.Create(new EnterpriseIdentitySettings());
+        var first = new MfaService(winner, protection, settings);
+        var setup = await first.BeginSetupAsync(member.Id, ct);
+        var code = (await first.ConfirmSetupAsync(member.Id, CurrentCode(setup.Secret), ct)).First();
+
+        // Interleave at the database save boundary after the losing request has read the code.
+        var interleave = new BeforeRecoverySave(async token =>
+            Assert.True(await first.VerifyAsync(member.Id, code, token)));
+        var loserOptions = new DbContextOptionsBuilder<AuthContext>().UseSqlite(connection)
+            .AddInterceptors(interleave).Options;
+        await using var loser = new AuthContext(loserOptions);
+        var second = new MfaService(loser, protection, settings);
+        Assert.False(await second.VerifyAsync(member.Id, code, ct));
+        Assert.True(interleave.Invoked);
+
+        await using var verified = new AuthContext(options);
+        Assert.Equal(1, await verified.MfaRecoveryCodes.CountAsync(x => x.MemberId == member.Id && x.UsedAt != null, ct));
+        Assert.Equal(9, await verified.MfaRecoveryCodes.CountAsync(x => x.MemberId == member.Id && x.UsedAt == null, ct));
+    }
+
+    private sealed class BeforeRecoverySave(Func<CancellationToken, Task> beforeSave) : SaveChangesInterceptor
+    {
+        public bool Invoked { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Invoked = true;
+            await beforeSave(cancellationToken);
+            return result;
+        }
     }
 
     private static string CurrentCode(string base32)
