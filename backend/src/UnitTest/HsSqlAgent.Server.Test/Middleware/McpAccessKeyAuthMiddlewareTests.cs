@@ -342,4 +342,22 @@ public class McpAccessKeyAuthMiddlewareTests
         Assert.True(DateTime.UtcNow + capturedCacheExpiry <= expiresAt.AddMilliseconds(100));
         Assert.True(capturedCacheExpiry < TimeSpan.FromMinutes(5));
     }
+
+    [Fact]
+    public async Task InvokeAsync_StalePositiveCacheCannotAuthorizeRevokedKey()
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Authorization = "Bearer revoked-key";
+        context.Response.Body = new MemoryStream();
+        _cacheMock.Setup(c => c.GetAsync<McpAccessKeyValidationResult>(
+            It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new McpAccessKeyValidationResult { IsValid = true, KeyId = 42 });
+        _keyServiceMock.Setup(k => k.ValidateAsync("revoked-key", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new McpAccessKeyValidationResult { IsValid = false, Reason = "Key revoked." });
+        var admitted = false;
+        await _middleware.InvokeAsync(context, _ => { admitted = true; return Task.CompletedTask; });
+        Assert.False(admitted);
+        Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
+    }
+
 }
