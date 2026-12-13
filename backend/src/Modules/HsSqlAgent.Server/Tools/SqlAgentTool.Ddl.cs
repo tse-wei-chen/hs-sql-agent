@@ -35,6 +35,17 @@ public partial class SqlAgentTool
             context.Items[McpContextItemKeys.DatabaseName]!.ToString()!.Trim());
     }
 
+    internal bool IsDdlEnabled(SqlAgentToolType providerType) => providerType switch
+    {
+        SqlAgentToolType.Postgres => _postgresDdlRuntime is { Enabled: true },
+        SqlAgentToolType.Sqlite => _sqliteDdlRuntime is { Enabled: true },
+        SqlAgentToolType.MsSqlServer => _sqlServerDdlRuntime is { Enabled: true },
+        SqlAgentToolType.Firebird => _firebirdDdlRuntime is { Enabled: true },
+        SqlAgentToolType.MySQL => _mySqlDdlRuntime is { Enabled: true },
+        SqlAgentToolType.Oracle => _oracleDdlRuntime is { Enabled: true },
+        _ => false
+    };
+
     [McpServerTool(UseStructuredContent = true, ReadOnly = false), Description(@"
         Preview or execute allowed SQL DDL. PostgreSQL also supports a separately enabled 2–4 statement atomic batch:
         independent CREATE TABLE or one new CREATE→nullable ADD→optional final INDEX chain;
@@ -95,17 +106,7 @@ public partial class SqlAgentTool
             if (!CheckProviderAndConnectionString(config, out var providerType))
                 throw new UnauthorizedAccessException("DDL provider or connection is unverified.");
             providerName = providerType.ToString();
-            var configured = providerType switch
-            {
-                SqlAgentToolType.Postgres => _postgresDdlRuntime is { Enabled: true },
-                SqlAgentToolType.Sqlite => _sqliteDdlRuntime is { Enabled: true },
-                SqlAgentToolType.MsSqlServer => _sqlServerDdlRuntime is { Enabled: true },
-                SqlAgentToolType.Firebird => _firebirdDdlRuntime is { Enabled: true },
-                SqlAgentToolType.MySQL => _mySqlDdlRuntime is { Enabled: true },
-                SqlAgentToolType.Oracle => _oracleDdlRuntime is { Enabled: true },
-                _ => false
-            };
-            if (!configured)
+            if (!IsDdlEnabled(providerType))
                 throw new UnauthorizedAccessException("DDL must be explicitly enabled for the target provider.");
             // A durable request audit must succeed BEFORE any possible
             // schema mutation, even if the outcome audit later fails.

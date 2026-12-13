@@ -100,25 +100,13 @@ public static class HsSqlAgentMcpServiceExtensions
                         {
                             // No implicit exposure from missing AllowedTools
                             // or ordinary DML permission, even if host opts in.
-                            var provider = httpContext.Items[Common.Models.McpContextItemKeys.SqlProvider]?.ToString();
-                            var enabled = provider switch
-                            {
-                                string name when name.Equals("Postgres", StringComparison.OrdinalIgnoreCase) =>
-                                    httpContext.RequestServices.GetService<PostgresDdlRuntime>() is { Enabled: true },
-                                string name when name.Equals("Sqlite", StringComparison.OrdinalIgnoreCase) =>
-                                    httpContext.RequestServices.GetService<SqliteDdlRuntime>() is { Enabled: true },
-                                string name when name.Equals("MsSqlServer", StringComparison.OrdinalIgnoreCase) =>
-                                    httpContext.RequestServices.GetService<SqlServerDdlRuntime>() is { Enabled: true },
-                                string name when name.Equals("Firebird", StringComparison.OrdinalIgnoreCase) =>
-                                    httpContext.RequestServices.GetService<FirebirdDdlRuntime>() is { Enabled: true },
-                                string name when name.Equals("MySQL", StringComparison.OrdinalIgnoreCase) =>
-                                    httpContext.RequestServices.GetService<MySqlDdlRuntime>() is { Enabled: true },
-                                string name when name.Equals("Oracle", StringComparison.OrdinalIgnoreCase) =>
-                                    httpContext.RequestServices.GetService<OracleDdlRuntime>() is { Enabled: true },
-                                _ => false
-                            };
-                            if (!enabled || allowedNames is null
-                                || !allowedNames.Contains(McpBuiltInTools.ExecuteDdlSql))
+                            if (allowedNames is null || !allowedNames.Contains(McpBuiltInTools.ExecuteDdlSql))
+                                continue;
+                            var provider = httpContext.Items[McpContextItemKeys.SqlProvider]?.ToString();
+                            // Preserve discovery's canonical-name contract (no numeric or whitespace aliases).
+                            if (!Enum.TryParse<SqlAgentToolType>(provider, true, out var providerType)
+                                || !string.Equals(provider, providerType.ToString(), StringComparison.OrdinalIgnoreCase)
+                                || !httpContext.RequestServices.GetRequiredService<SqlAgentTool>().IsDdlEnabled(providerType))
                                 continue;
                         }
                         if (allowedNames == null || allowedNames.Contains(tool.ProtocolTool.Name))
