@@ -356,72 +356,25 @@ public partial class SqlAgentTool
         _ => null
     };
 
-    private static string DescribeDml(ParsedStatement parsedMutation)
-    {
-        var descriptor = DescribeMutation(parsedMutation);
-        var valueFields = parsedMutation.Statement switch
+    private static string DescribeDmlBatch(ParsedDmlBatch parsedBatch) =>
+        JsonSerializer.Serialize(new
         {
-            UpdateStatement updateStatement => updateStatement.Assignments.Select(assignment => IdentifierText(assignment.Column)).ToArray(),
-            InsertStatement insertStatement => insertStatement.Columns.Select(IdentifierText).ToArray(),
-            _ => []
-        };
-        var hasWhere = parsedMutation.Statement switch
-        {
-            UpdateStatement updateWithPredicate => updateWithPredicate.Predicate is not null,
-            DeleteStatement deleteWithPredicate => deleteWithPredicate.Predicate is not null,
-            _ => false
-        };
-        return JsonSerializer.Serialize(new
-        {
-            descriptor.Operation,
-            TableName = descriptor.Table,
-            ValueFields = valueFields,
-            HasWhere = hasWhere
+            StatementCount = parsedBatch.Count,
+            Statements = DmlAuditStatement.DescribeBatch(parsedBatch)
         });
-    }
-
-    private static string DescribeDmlBatch(ParsedDmlBatch parsedBatch)
-    {
-        var statements = parsedBatch.Statements.Select((parsedMutation, index) =>
-        {
-            using var document = JsonDocument.Parse(DescribeDml(parsedMutation));
-            var root = document.RootElement;
-            return new
-            {
-                Index = index + 1,
-                Operation = root.GetProperty("Operation").GetString(),
-                TableName = root.GetProperty("TableName").GetString(),
-                ValueFields = root.GetProperty("ValueFields").EnumerateArray().Select(value => value.GetString()).ToArray(),
-                HasWhere = root.GetProperty("HasWhere").GetBoolean()
-            };
-        }).ToArray();
-        return JsonSerializer.Serialize(new { StatementCount = parsedBatch.Count, Statements = statements });
-    }
 
     private static DmlBatchDescriptor DescribeBatch(ParsedDmlBatch parsedBatch)
     {
         if (parsedBatch.Count == 1)
         {
-            var descriptor = DescribeMutation(parsedBatch.Statements[0]);
-            return new DmlBatchDescriptor(descriptor.Operation, descriptor.Table);
+            var (operation, table) = DmlAuditStatement.DescribeTarget(parsedBatch.Statements[0]);
+            return new DmlBatchDescriptor(operation, table);
         }
         return new DmlBatchDescriptor("TRANSACTION", "multiple");
     }
 
-    private static DmlDescriptor DescribeMutation(ParsedStatement parsedMutation) => parsedMutation.Statement switch
-    {
-        UpdateStatement updateTarget => new DmlDescriptor("UPDATE", IdentifierText(updateTarget.Target.Name)),
-        DeleteStatement deleteTarget => new DmlDescriptor("DELETE", IdentifierText(deleteTarget.Target.Name)),
-        InsertStatement insertTarget => new DmlDescriptor("INSERT", IdentifierText(insertTarget.Target.Name)),
-        _ => new DmlDescriptor(parsedMutation.Statement.GetType().Name, "unknown")
-    };
-
-    private static string IdentifierText(SqlIdentifier identifier) =>
-        string.Join('.', identifier.Parts.Select(part => part.Value));
-
     private static long ProcessingDuration(Stopwatch stopwatch, long approvalWaitDurationMs) =>
         Math.Max(0, stopwatch.ElapsedMilliseconds - approvalWaitDurationMs);
 
-    private sealed record DmlDescriptor(string Operation, string Table);
     private sealed record DmlBatchDescriptor(string Operation, string Resource);
 }

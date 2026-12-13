@@ -124,6 +124,10 @@ flowchart TD
   are in SqlAgent.Service/Core/Execution (including DmlCoordinator,
   DmlAtomicTransactionCoordinator, DmlTargetExecutionFence and
   DmlTargetCommitWitness). The exact provider and transaction guarantees vary.
+- Both MCP surfaces use DmlAuditStatement for AST-derived audit metadata.
+  The built-in envelope keeps uppercase operation names; custom tools keep
+  lowercase names and approval-request correlation. Literal values are not
+  included in this metadata. The response and audit envelopes remain separate.
 - Approval wait is outside the preview lease; approved execution requires a
   fresh admission lease. Pending is a durable lifecycle handoff, not a commit.
   [DurableDmlApprovalLifecycle](../backend/src/Modules/HsSqlAgent.Server/Services/DurableDmlApprovalLifecycle.cs)
@@ -191,11 +195,11 @@ or physical database execution proof.
 | Candidate | Evidence at baseline | Acceptance condition |
 | --- | --- | --- |
 | Query coordination | Shared runtime/facts dispatch; entry-specific admission scopes and late-lease checks remain explicit | Review admission lifetime and policy snapshot semantics before any further convergence; preserve authorization, audit and result contracts |
-| DML entry consistency | Two handlers construct the same transaction flow, with distinct approval/resume metadata | Keep the common flow and prove metadata, current policy, durable pending behavior and unknown outcomes remain correct |
+| DML entry consistency | Two handlers construct the same transaction flow; shared AST audit projection with separate envelopes | Preserve distinct approval/resume metadata, current policy, durable pending behavior and unknown outcomes |
 | Server composition | 16 direct project references | Separate required composition edges from genuine responsibility overlap; no assembly churn for its own sake |
 | SqlCore file ownership | RewriteScriptAnalyzer.fs, RewriteStages.fs, RewriteParser.fs and RewriteRenderer.fs are about 725 KB combined | Identify cohesive responsibilities and dependency/order constraints before any move; preserve supported grammar and failure boundaries |
 | Compatibility surface | Legacy/Compatibility adapters still appear in project compilation order | Establish real callers, package contract and removal policy first |
-| Remaining call maps | Admin draft/test execution, authentication, durable callback/resume and physical provider internals are not fully traced here | Trace each from actual entry point to decision/execution boundary before changing it |
+| Remaining call maps | Admin draft/test execution, authentication, durable callback/resume and physical provider internals are not fully traced here | Trace each from actual entry point to decision/execution boundary before changing it; Admin DML preview needs separate review of lease revocation and runtime composition |
 
 For every subsequent convergence PR: identify the behavior owner, demonstrate
 the current overlap or ambiguity, preserve security/compatibility contracts,
