@@ -11,4 +11,6 @@ public sealed class ManagementApiOperationAttribute : Attribute
     // GitOps plan/apply validate the actual draft and published revision inside
     // the reconciliation action; a tool ID is not a database ID.
     public bool ScopedGitOps { get; set; }
+    // Only the guarded MCP credential actions may use an explicit delegation envelope.
+    public bool ScopedMcpDelegation { get; set; }
 }

@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.Json;
 using Admin.Service.Interfaces;
 using Admin.Service.Models;
+using Admin.Service.Services;
+using HsSqlAgent.Server.Services;
 using Common.Interfaces;
 using Common.Models;
 using HsSqlAgent.Server.Authorization;
@@ -62,7 +64,7 @@ public class RuntimeAdminController(
         return Ok(McpBuiltInTools.AdminSelectableCatalog.Concat(customTools));
     }
 
-    [ManagementApiOperation]
+    [ManagementApiOperation(ScopedMcpDelegation = true)]
     [HttpPost("mcp-keys")]
     [ProducesResponseType(typeof(McpAccessKeyIssueResult), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -72,8 +74,7 @@ public class RuntimeAdminController(
         if (request is null || string.IsNullOrWhiteSpace(request.Name))
             return BadRequest("Key name is required.");
 
-        var result = await keyService.IssueKeyAsync(
-            new IssueMcpAccessKeyModel
+        var model = new IssueMcpAccessKeyModel
             {
                 Name = request.Name,
                 ExpiresAt = request.ExpiresAt,
@@ -84,9 +85,16 @@ public class RuntimeAdminController(
                 RateLimitMode = request.RateLimitMode,
                 PermitLimitOverride = request.PermitLimitOverride,
                 WindowSecondsOverride = request.WindowSecondsOverride
-            },
-            User.FindFirstValue(JwtRegisteredClaimNames.Sub) ?? User.FindFirstValue(ClaimTypes.NameIdentifier),
-            cancellationToken);
+            };
+        McpAccessKeyIssueResult result;
+        try
+        {
+            var authority = GetDelegationAuthority();
+            result = authority is null
+                ? await keyService.IssueKeyAsync(model, ResolveActorId(), cancellationToken)
+                : await GuardedKeyService().IssueDelegatedKeyAsync(model, ResolveActorId(), authority, cancellationToken);
+        }
+        catch (UnauthorizedAccessException) { return StatusCode(StatusCodes.Status403Forbidden); }
 
         await auditService.WriteLogAsync("mcp.key.issued", result.Name, "success", result.KeyPrefix, cancellationToken: cancellationToken);
         return Ok(result);
@@ -105,7 +113,7 @@ public class RuntimeAdminController(
         return Ok(new { success = true });
     }
 
-    [ManagementApiOperation]
+    [ManagementApiOperation(ScopedMcpDelegation = true)]
     [HttpPut("mcp-keys/{id:int}")]
     [ProducesResponseType(typeof(McpAccessKeyListItem), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -115,7 +123,15 @@ public class RuntimeAdminController(
         [FromBody] UpdateMcpAccessKeyRequest request,
         CancellationToken cancellationToken)
     {
-        var result = await keyService.UpdateKeyAsync(id, request, ResolveActorId(), cancellationToken);
+        McpAccessKeyListItem? result;
+        try
+        {
+            var authority = GetDelegationAuthority();
+            result = authority is null
+                ? await keyService.UpdateKeyAsync(id, request, ResolveActorId(), cancellationToken)
+                : await GuardedKeyService().UpdateDelegatedKeyAsync(id, request, ResolveActorId(), authority, cancellationToken);
+        }
+        catch (UnauthorizedAccessException) { return StatusCode(StatusCodes.Status403Forbidden); }
         if (result is null) return NotFound("MCP key not found.");
         await auditService.WriteLogAsync(
             "mcp.key.updated",
@@ -126,7 +142,7 @@ public class RuntimeAdminController(
         return Ok(result);
     }
 
-    [ManagementApiOperation]
+    [ManagementApiOperation(ScopedMcpDelegation = true)]
     [HttpPost("mcp-keys/{id:int}/rotate")]
     [ProducesResponseType(typeof(McpAccessKeyIssueResult), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -136,7 +152,15 @@ public class RuntimeAdminController(
         [FromBody] RotateMcpAccessKeyRequest request,
         CancellationToken cancellationToken)
     {
-        var result = await keyService.RotateKeyAsync(id, request, ResolveActorId(), cancellationToken);
+        McpAccessKeyIssueResult? result;
+        try
+        {
+            var authority = GetDelegationAuthority();
+            result = authority is null
+                ? await keyService.RotateKeyAsync(id, request, ResolveActorId(), cancellationToken)
+                : await GuardedKeyService().RotateDelegatedKeyAsync(id, request, ResolveActorId(), authority, cancellationToken);
+        }
+        catch (UnauthorizedAccessException) { return StatusCode(StatusCodes.Status403Forbidden); }
         if (result is null) return NotFound("MCP key not found.");
         await auditService.WriteLogAsync(
             "mcp.key.rotated",
@@ -157,6 +181,8 @@ public class RuntimeAdminController(
         [FromBody] CloneMcpAccessKeyRequest request,
         CancellationToken cancellationToken)
     {
+        if (HttpContext?.Request.Headers.ContainsKey("X-API-Key") == true)
+            return StatusCode(StatusCodes.Status403Forbidden);
         var result = await keyService.CloneKeyAsync(id, request, ResolveActorId(), cancellationToken);
         if (result is null) return NotFound("MCP key not found.");
         await auditService.WriteLogAsync(
@@ -167,6 +193,20 @@ public class RuntimeAdminController(
             cancellationToken);
         return Ok(result);
     }
+
+    private McpKeyDelegationAuthority? GetDelegationAuthority()
+    {
+        if (HttpContext?.Request.Headers.ContainsKey("X-API-Key") != true)
+            return null;
+        if (HttpContext.Items[typeof(ValidManagementApiKey)] is not ValidManagementApiKey
+            { GlobalAccess: false, McpDelegation: { } grant } key)
+            throw new UnauthorizedAccessException("MCP delegation denied.");
+        return new(key.DatabaseIds, key.ExpiresAt, grant);
+    }
+
+    private McpAccessKeyService GuardedKeyService()
+        => keyService as McpAccessKeyService
+           ?? throw new UnauthorizedAccessException("MCP delegation cannot be proven by this key service.");
 
     [HttpPost("mcp-keys/test-db-connection")]
     [HasAnyPermission(

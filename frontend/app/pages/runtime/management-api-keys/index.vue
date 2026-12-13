@@ -17,11 +17,20 @@ const catalog = ref<string[]>([]);
 const selected = ref<string[]>([]);
 const globalAccess = ref(false);
 const databaseIds = ref("");
-const selectableGrants = computed(() => globalAccess.value ? catalog.value :
-  catalog.value.filter(grant => grant === "/runtime/db-management.view" ||
-    grant === "/runtime/db-management/semantic.view" ||
-    grant === "/runtime/custom-tools.view" || grant === "/runtime/custom-tools.edit"));
-watch(globalAccess, () => {
+const delegationEnabled = ref(false);
+const delegationTools = ref<string[]>([]);
+const delegationTables = ref("");
+const delegationPermits = ref("60");
+const delegationWindow = ref("60");
+const delegationCatalog = ["get_schemas", "get_tables", "get_columns", "execute_query_sql"];
+const isDelegation = (grant: string) => grant === "/runtime/mcp-keys.create" || grant === "/runtime/mcp-keys.edit";
+const selectableGrants = computed(() => catalog.value.filter(grant =>
+  isDelegation(grant) ? !globalAccess.value && delegationEnabled.value :
+  globalAccess.value || grant === "/runtime/db-management.view" ||
+  grant === "/runtime/db-management/semantic.view" ||
+  grant === "/runtime/custom-tools.view" || grant === "/runtime/custom-tools.edit"));
+watch([globalAccess, delegationEnabled], () => {
+  if (globalAccess.value) delegationEnabled.value = false;
   selected.value = selected.value.filter(grant => selectableGrants.value.includes(grant));
 });
 const name = ref("");
@@ -55,6 +64,16 @@ const issue = async () => {
     toast.error("Enter 1–100 valid database IDs separated by commas.");
     return;
   }
+  const hasDelegation = !globalAccess.value && delegationEnabled.value && selected.value.some(isDelegation);
+  const tables = delegationTables.value.split(",").map(table => table.trim()).filter(Boolean);
+  const permitLimit = Number(delegationPermits.value);
+  const windowSeconds = Number(delegationWindow.value);
+  if (hasDelegation && (!delegationTools.value.length || !tables.length || tables.length > 100 ||
+      !Number.isInteger(permitLimit) || permitLimit < 1 || permitLimit > 1000000 ||
+      !Number.isInteger(windowSeconds) || windowSeconds < 1 || windowSeconds > 86400)) {
+    toast.error("Select explicit tools, tables and a valid rate limit.");
+    return;
+  }
   busy.value = true;
   plaintext.value = "";
   try {
@@ -63,7 +82,8 @@ const issue = async () => {
       expiresAt: new Date(expiry.value + "Z").toISOString(),
       permissions: selected.value,
       globalAccess: globalAccess.value,
-      databaseIds: ids
+      databaseIds: ids,
+      mcpDelegation: hasDelegation ? { tools: delegationTools.value, tables, permitLimit, windowSeconds } : undefined
     });
     reveal(result);
     name.value = "";
@@ -155,7 +175,30 @@ onBeforeUnmount(() => { plaintext.value = ""; });
           <label v-if="!globalAccess" class="space-y-1 text-sm">Allowed database IDs
             <Input v-model="databaseIds" placeholder="1, 4, 9" />
           </label>
-          <p class="text-xs text-muted-foreground">Database-scoped keys can read selected database metadata and semantic models and reconcile Custom Tool drafts via GitOps when granted. Publication, rollback, other mutations and key delegation require global access. Global access is privileged.</p>
+          <p class="text-xs text-muted-foreground">Database-scoped keys can read selected metadata and reconcile Custom Tool drafts. MCP key issue, update and immediate rotation require a separate explicit delegation ceiling; global access alone cannot delegate credentials.</p>
+        </fieldset>
+        <fieldset v-if="!globalAccess" class="space-y-2">
+          <legend class="text-sm font-medium">MCP credential delegation</legend>
+          <label class="flex items-center gap-2 text-sm">
+            <input v-model="delegationEnabled" type="checkbox" /> Allow bounded MCP credential delegation
+          </label>
+          <div v-if="delegationEnabled" class="space-y-3">
+            <p class="text-xs text-muted-foreground">Read-only built-ins only. Child expiry cannot exceed this key. Clone, rebind and grace rotation are denied.</p>
+            <label v-for="tool in delegationCatalog" :key="tool" class="flex items-center gap-2 text-sm">
+              <input v-model="delegationTools" type="checkbox" :value="tool" /> {{ tool }}
+            </label>
+            <label class="space-y-1 text-sm">Allowed tables (comma-separated)
+              <Input v-model="delegationTables" placeholder="public.orders, public.customers" />
+            </label>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <label class="space-y-1 text-sm">Maximum permits per key
+                <Input v-model="delegationPermits" type="number" min="1" max="1000000" />
+              </label>
+              <label class="space-y-1 text-sm">Fixed window (seconds)
+                <Input v-model="delegationWindow" type="number" min="1" max="86400" />
+              </label>
+            </div>
+          </div>
         </fieldset>
         <fieldset class="space-y-2">
           <legend class="text-sm font-medium">Allowed API permissions ({{ selected.length }} selected)</legend>
@@ -190,6 +233,10 @@ onBeforeUnmount(() => { plaintext.value = ""; });
               Expires {{ formatDate(item.expiresAt) }} · Last used {{ formatDate(item.lastUsedAt) }}
             </p>
             <div class="text-xs text-muted-foreground">{{ item.permissions.join(", ") }}</div>
+            <p v-if="item.mcpDelegation" class="text-xs text-muted-foreground">
+              Delegation: {{ item.mcpDelegation.tools.join(", ") }} · {{ item.mcpDelegation.tables.join(", ") }} · {{ item.mcpDelegation.permitLimit }}/{{ item.mcpDelegation.windowSeconds }}s per key
+            </p>
+            <p v-else-if="item.permissions.some(isDelegation)" class="text-xs text-muted-foreground">MCP delegation denied — explicitly reissue a bounded key.</p>
             <p class="text-xs text-muted-foreground">{{ item.requiresReissue ? "Legacy scope — cannot authenticate or rotate" : item.globalAccess ? "Global access" : "Databases: " + item.databaseIds.join(", ") }}</p>
           </div>
           <div class="flex gap-2">

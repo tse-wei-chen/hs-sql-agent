@@ -1,4 +1,5 @@
 using Admin.Service.Data;
+using Admin.Service.Models;
 using HsSqlAgent.Server.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -177,4 +178,41 @@ public sealed class ManagementApiKeyPermissionTests
         await Assert.ThrowsAsync<ArgumentException>(() => service.IssueAsync(
             new("long lived", DateTime.UtcNow.AddDays(400), ["/runtime/mcp-keys.create"]) { GlobalAccess = true }, null, ct));
     }
+
+    [Fact]
+    public async Task ExplicitDelegation_PersistsVersionedCeilingAndSurvivesRotation()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        await using var db = new AdminContext(new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync(ct);
+        var database = new Admin.Service.Data.Entites.DbManagement { Name = "allowed" };
+        db.DbManagement.Add(database);
+        await db.SaveChangesAsync(ct);
+        var service = new ManagementApiKeyService(db);
+        var request = new ManagementApiKeyRequest("provisioner", DateTime.UtcNow.AddHours(2),
+            ["/runtime/mcp-keys.create", "/runtime/mcp-keys.edit"])
+        {
+            DatabaseIds = [database.Id], McpDelegation = new(["get_tables"], ["public.orders"], 10, 60)
+        };
+        await Assert.ThrowsAsync<ArgumentException>(() => service.IssueAsync(
+            request with { GlobalAccess = true, DatabaseIds = null }, "human", ct));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.IssueAsync(
+            request with { McpDelegation = new(["execute_dml_sql"], ["public.orders"], 10, 60) }, "human", ct));
+        var issued = await service.IssueAsync(request, "human", ct);
+        var rotated = Assert.IsType<IssuedManagementApiKey>(await service.RotateAsync(issued.Key.Id, "human", ct));
+        var valid = Assert.IsType<ValidManagementApiKey>(await service.ValidateAsync(rotated.PlaintextKey, ct));
+        Assert.False(valid.GlobalAccess);
+        Assert.Equal(new[] { database.Id }, valid.DatabaseIds);
+        Assert.Equal(new[] { "get_tables" }, valid.McpDelegation!.Tools);
+        Assert.Equal(new[] { "public.orders" }, valid.McpDelegation.Tables);
+        Assert.Equal(10, valid.McpDelegation.PermitLimit);
+        Assert.Equal(issued.Key.ExpiresAt, valid.ExpiresAt);
+        var row = await db.ManagementApiKeys.SingleAsync(x => x.Id == rotated.Key.Id, ct);
+        row.PermissionsJson = row.PermissionsJson.Replace("\"Version\":2", "\"Version\":1", StringComparison.Ordinal);
+        await db.SaveChangesAsync(ct);
+        Assert.Null(await service.ValidateAsync(rotated.PlaintextKey, ct));
+    }
+
 }

@@ -859,6 +859,119 @@ try
         client.DefaultRequestHeaders.Remove("X-API-Key");
         Console.WriteLine("Management resource boundary: scoped list and detail, semantic read, denied other database and mutation.");
 
+        // Exercise real mounted HTTPS MVC admission and persistence using the
+        // same host, database and existing machine/human credential fixtures.
+        var mcpKeyPath = prefix + "/api/runtime/mcp-keys";
+        var childExpiry = DateTime.UtcNow.AddMinutes(20);
+        var childRequest = new Admin.Service.Models.IssueMcpAccessKeyRequest
+        {
+            Name = "bounded-child", DbManagementId = protectedId,
+            AllowedTools = "get_tables", TableWhitelist = "public.orders",
+            ExpiresAt = childExpiry, RateLimitMode = Admin.Service.Models.McpKeyRateLimitMode.Custom,
+            PermitLimitOverride = 10, WindowSecondsOverride = 60
+        };
+        async Task ExpectDelegationDenialAsync(HttpMethod method, string path, object? body)
+        {
+            using var request = new HttpRequestMessage(method, path);
+            if (body != null) request.Content = JsonContent.Create(body);
+            using var response = await client.SendAsync(request);
+            if (response.StatusCode != HttpStatusCode.Forbidden || response.Headers.CacheControl?.NoStore != true)
+                throw new InvalidOperationException("Delegation denial or no-store contract failed: " + method + " " + path
+                    + " (" + (int)response.StatusCode + ").");
+        }
+        client.DefaultRequestHeaders.Add("X-API-Key", machineKey);
+        await ExpectDelegationDenialAsync(HttpMethod.Post, mcpKeyPath, childRequest);
+        client.DefaultRequestHeaders.Remove("X-API-Key");
+
+        string delegationKey;
+        int delegationId;
+        int foreignChildId;
+        int beforeChildCount;
+        using (var scope = uiApp.Services.CreateScope())
+        {
+            var keys = scope.ServiceProvider.GetRequiredService<HsSqlAgent.Server.Services.IManagementApiKeyService>();
+            var delegated = await keys.IssueAsync(new("bounded-provisioner", DateTime.UtcNow.AddHours(1),
+                ["/runtime/mcp-keys.create", "/runtime/mcp-keys.edit", "/runtime/custom-tools.view"])
+            {
+                DatabaseIds = [protectedId],
+                McpDelegation = new(["get_tables"], ["public.orders"], 10, 60)
+            }, "fixture", CancellationToken.None);
+            delegationKey = delegated.PlaintextKey;
+            delegationId = delegated.Key.Id;
+            var mcpKeys = scope.ServiceProvider.GetRequiredService<Admin.Service.Interfaces.IMcpAccessKeyService>();
+            var foreign = await mcpKeys.IssueKeyAsync(new Admin.Service.Models.IssueMcpAccessKeyModel
+            {
+                Name = "foreign-child", DbManagementId = otherId,
+                AllowedTools = childRequest.AllowedTools, TableWhitelist = childRequest.TableWhitelist,
+                ExpiresAt = childExpiry, RateLimitMode = childRequest.RateLimitMode,
+                PermitLimitOverride = 10, WindowSecondsOverride = 60
+            }, "fixture");
+            foreignChildId = foreign.Id;
+            var db = scope.ServiceProvider.GetRequiredService<Admin.Service.Data.IAdminContext>();
+            beforeChildCount = await db.McpAccessKeys.CountAsync();
+        }
+        client.DefaultRequestHeaders.Add("X-API-Key", delegationKey);
+        childRequest.DbManagementId = otherId;
+        await ExpectDelegationDenialAsync(HttpMethod.Post, mcpKeyPath, childRequest);
+        childRequest.DbManagementId = protectedId;
+        childRequest.AllowedTools = "get_tables,execute_dml_sql";
+        await ExpectDelegationDenialAsync(HttpMethod.Post, mcpKeyPath, childRequest);
+        childRequest.AllowedTools = "get_tables";
+        using var childResponse = await client.PostAsJsonAsync(mcpKeyPath, childRequest);
+        childResponse.EnsureSuccessStatusCode();
+        if (childResponse.Headers.CacheControl?.NoStore != true)
+            throw new InvalidOperationException("Delegated key issuance exposed a cacheable credential.");
+        using var childJson = JsonDocument.Parse(await childResponse.Content.ReadAsStringAsync());
+        var childId = childJson.RootElement.GetProperty("id").GetInt32();
+
+        var update = new Admin.Service.Models.UpdateMcpAccessKeyRequest
+        {
+            Name = "narrowed-child", DbManagementId = protectedId,
+            AllowedTools = childRequest.AllowedTools, TableWhitelist = childRequest.TableWhitelist,
+            ExpiresAt = childExpiry, RateLimitMode = childRequest.RateLimitMode,
+            PermitLimitOverride = 5, WindowSecondsOverride = 60
+        };
+        await ExpectDelegationDenialAsync(HttpMethod.Put, mcpKeyPath + "/" + foreignChildId, update);
+        await ExpectDelegationDenialAsync(HttpMethod.Put, mcpKeyPath + "/2147483647", update);
+        update.DbManagementId = otherId;
+        await ExpectDelegationDenialAsync(HttpMethod.Put, mcpKeyPath + "/" + childId, update);
+        update.DbManagementId = protectedId;
+        using var narrowed = await client.PutAsJsonAsync(mcpKeyPath + "/" + childId, update);
+        narrowed.EnsureSuccessStatusCode();
+        await ExpectDelegationDenialAsync(HttpMethod.Post, mcpKeyPath + "/" + childId + "/clone",
+            new { name = "denied-clone", expiresAt = childExpiry });
+        await ExpectDelegationDenialAsync(HttpMethod.Post, mcpKeyPath + "/" + childId + "/rotate",
+            new { expiresAt = childExpiry, gracePeriodMinutes = 5 });
+        using var rotatedChild = await client.PostAsJsonAsync(mcpKeyPath + "/" + childId + "/rotate",
+            new { expiresAt = childExpiry, gracePeriodMinutes = 0 });
+        rotatedChild.EnsureSuccessStatusCode();
+        using var rotatedJson = JsonDocument.Parse(await rotatedChild.Content.ReadAsStringAsync());
+        var replacementId = rotatedJson.RootElement.GetProperty("id").GetInt32();
+        foreach (var suffix in new[] { "/revisions", "/export?revisionId=1", "/impact" })
+            await ExpectDelegationDenialAsync(HttpMethod.Get, prefix + "/api/CustomSqlTool/1" + suffix, null);
+        using (var scope = uiApp.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Admin.Service.Data.IAdminContext>();
+            if (await db.McpAccessKeys.CountAsync() != beforeChildCount + 2)
+                throw new InvalidOperationException("Denied delegation persisted an unexpected key.");
+            var original = await db.McpAccessKeys.AsNoTracking().SingleAsync(row => row.Id == childId);
+            var replacement = await db.McpAccessKeys.AsNoTracking().SingleAsync(row => row.Id == replacementId);
+            var foreign = await db.McpAccessKeys.AsNoTracking().SingleAsync(row => row.Id == foreignChildId);
+            if (original.IsActive || original.RevokedAt == null || replacement.DbManagementId != protectedId
+                || replacement.PermitLimitOverride != 5 || replacement.TableWhitelist != "public.orders"
+                || foreign.DbManagementId != otherId || foreign.PermitLimitOverride != 10)
+                throw new InvalidOperationException("Delegation persisted unexpected source or target grants.");
+            var keys = scope.ServiceProvider.GetRequiredService<HsSqlAgent.Server.Services.IManagementApiKeyService>();
+            if (!await keys.RevokeAsync(delegationId, "fixture", CancellationToken.None))
+                throw new InvalidOperationException("Fixture could not revoke delegation parent.");
+        }
+        using var afterParentRevoke = await client.PostAsJsonAsync(mcpKeyPath, childRequest);
+        if (afterParentRevoke.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Revoked parent admitted a new delegation request.");
+        client.DefaultRequestHeaders.Remove("X-API-Key");
+        Console.WriteLine("MCP delegation HTTPS boundary: explicit issue/update/rotate, denied legacy/cross-scope/clone/grace/history, persisted grants and revoked parent.");
+
+
         browserClient.DefaultRequestHeaders.Remove("Origin");
         using var rejectedLogout = await browserClient.PostAsync(browserPath + "/sign-out", null);
         if (rejectedLogout.StatusCode != HttpStatusCode.Forbidden)

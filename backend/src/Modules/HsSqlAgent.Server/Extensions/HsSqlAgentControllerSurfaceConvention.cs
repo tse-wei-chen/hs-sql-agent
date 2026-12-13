@@ -49,6 +49,13 @@ internal sealed class HsSqlAgentControllerSurfaceConvention(HsSqlAgentRegistrati
                       action.ActionMethod.Name != nameof(CustomSqlToolController.ApplyGitOps))))
                     throw new InvalidOperationException("Scoped GitOps is reserved for the draft reconciliation actions.");
 
+                if (operation.ScopedMcpDelegation &&
+                    (controllerType != typeof(RuntimeAdminController) ||
+                     (action.ActionMethod.Name != nameof(RuntimeAdminController.IssueKey) &&
+                      action.ActionMethod.Name != nameof(RuntimeAdminController.UpdateKey) &&
+                      action.ActionMethod.Name != nameof(RuntimeAdminController.RotateKey))))
+                    throw new InvalidOperationException("Scoped MCP delegation is reserved for guarded credential actions.");
+
                 var permissions = action.Attributes.OfType<HasPermissionAttribute>()
                     .Select(attribute => attribute.Permission).ToArray();
                 if (permissions.Length == 0 ||

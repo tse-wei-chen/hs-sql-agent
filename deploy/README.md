@@ -111,6 +111,10 @@ Use independent randomly generated values for built-in JWT, MCP HMAC, database-p
 
 These are coordinated operational procedures, not online secret rewrap or automatic disaster recovery.
 
+### Bounded MCP credential delegation
+
+Existing Management API keys with global MCP create/edit permissions can no longer issue, update, clone or rotate MCP credentials. Reissue a database-scoped Management key with an explicit delegation ceiling through the Management Keys screen or API (`mcpDelegation: { tools, tables, permitLimit, windowSeconds }`). Only the four read-only built-ins are supported; select tools explicitly, use nonempty literal table names, set child expiry in UTC no later than parent expiry, and use Custom rate mode with the same fixed window and a permit count no greater than the ceiling. Updates and immediate rotation check persisted source and proposed target; machine clone, database rebind and grace rotation are denied. Human/host operations retain their existing authorization. Rate limits are per child key, not an aggregate provisioning quota. Revoking the parent prevents future delegated operations, but does not automatically revoke already issued children. Explicitly revoke children as part of incident response. Database-wide schema names may be visible if get_schemas is explicitly granted.
+
 ### MCP key lifecycle upgrade
 
 Upgrade every MCP authentication replica together before resuming traffic. New admissions read the authoritative Admin Store, including the bound database configuration, rather than trusting a positive validation cache. Old replicas can still accept stale snapshots and are not supported in a mixed-version rollout. Keep the Admin Store available and monitor admission latency and database load. This does not cancel SQL already admitted before a change.
