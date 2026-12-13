@@ -11,7 +11,7 @@ cleanup() {
   if ((${#active[@]})); then "${active[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true; fi
   # PostgreSQL's bind-mounted directory is private and owned by its
   # container UID. Remove only this test's isolated data using the CI image.
-  if [[ -d "$work/distributed/data" ]]; then
+  if [[ -d "$work/data" || -d "$work/distributed/data" ]]; then
     docker run --rm --user 0 --entrypoint sh -v "$work:/work" "$HSSQLAGENT_IMAGE" \
       -c 'rm -rf /work/distributed/data /work/data' >/dev/null 2>&1 || true
   fi
@@ -29,13 +29,17 @@ fi
 rm .env
 
 bash "$root/scripts/init-env.sh"
+# Explicit fresh bind-mount preparation; never let Docker create a root-owned
+# application directory on behalf of the unprivileged runtime.
+sudo -n install -d -m 0700 -o 1654 -g 1654 data
 active=(docker compose -p "$project" -f docker-compose.yml)
 "${active[@]}" config --quiet
 # Run the exact container CLI before startup. It must not create the Admin
 # Store or data protection key directory, even when the path is configured.
 "${active[@]}" run --rm --no-deps hs-sql-agent config validate > "$work/validate.log" 2>&1
 grep -q '^PASS Configuration:' "$work/validate.log"
-[[ ! -e data/hsqlagent.db && ! -e data/data-protection-keys ]]
+sudo -n test ! -e data/hsqlagent.db
+sudo -n test ! -e data/data-protection-keys
 if "${active[@]}" run --rm --no-deps -e JwtSettings__SecretKey=fixture-invalid-secret hs-sql-agent config validate > "$work/invalid.log" 2>&1; then
   echo "Validation accepted a missing/short signing key." >&2
   exit 1
@@ -52,10 +56,12 @@ if "${active[@]}" run --rm --no-deps hs-sql-agent config doctor > "$work/uniniti
   exit 1
 fi
 grep -q '^FAIL AdminDatabase:' "$work/uninitialized.log"
-[[ ! -e data/hsqlagent.db && ! -e data/data-protection-keys ]]
+sudo -n test ! -e data/hsqlagent.db
+sudo -n test ! -e data/data-protection-keys
 "${active[@]}" up -d --wait --wait-timeout 180 --no-build
 [[ "$(curl --fail --silent --max-time 5 http://127.0.0.1:8080/api/Auth/first-run)" == true ]]
-[[ -s data/hsqlagent.db ]]
+"${active[@]}" exec -T hs-sql-agent sh -ec 'test "$(id -u):$(id -g)" = 1654:1654 && test -w /app/data && ! test -w /app/ToolBox.dll'
+sudo -n test -s data/hsqlagent.db
 [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/health/live)" == 200 ]]
 [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/health/ready)" == 200 ]]
 "${active[@]}" exec -T hs-sql-agent dotnet ToolBox.dll config doctor > "$work/sqlite-doctor.log"
@@ -64,7 +70,7 @@ grep -q '^PASS AdminDatabase:' "$work/sqlite-doctor.log"
 standalone_id="$("${active[@]}" ps -q hs-sql-agent)"
 "${active[@]}" stop hs-sql-agent
 [[ "$(docker inspect --format '{{.State.ExitCode}}' "$standalone_id")" == 0 ]]
-[[ -s data/hsqlagent.db ]]
+sudo -n test -s data/hsqlagent.db
 "${active[@]}" down --remove-orphans
 active=()
 # Separate fresh directories; never reuse real deployment data.
@@ -72,12 +78,14 @@ mkdir distributed
 cd distributed
 cp "$root/.env.distributed.example" "$root/docker-compose.distributed.yml" .
 bash "$root/scripts/init-env.sh" --distributed
+sudo -n install -d -m 0700 -o 1654 -g 1654 data
 active=(docker compose --env-file .env.distributed -p "$project" -f docker-compose.distributed.yml)
 "${active[@]}" config --quiet
 "${active[@]}" up -d --wait --wait-timeout 180 --no-build
 [[ "$(curl --fail --silent --max-time 5 http://127.0.0.1:8080/api/Auth/first-run)" == true ]]
 # Verify the actual Admin Store was migrated on Postgres, not a fallback SQLite file.
-[[ ! -e data/hsqlagent.db ]]
+sudo -n test ! -e data/hsqlagent.db
+"${active[@]}" exec -T hs-sql-agent sh -ec 'test "$(id -u):$(id -g)" = 1654:1654 && test -w /app/data'
 [[ "$("${active[@]}" exec -T postgres psql -U hsqlagent -d hsqlagent -tAc 'SELECT count(*) FROM "__AdminMigrationsHistory";')" =~ ^[1-9][0-9]*$ ]]
 [[ "$("${active[@]}" exec -T redis redis-cli ping)" == PONG ]]
 "${active[@]}" exec -T hs-sql-agent dotnet ToolBox.dll config doctor > "$work/distributed-doctor.log"

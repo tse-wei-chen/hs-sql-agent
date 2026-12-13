@@ -6,6 +6,7 @@ These templates require an image built from compatible source; they do not targe
 
 ```bash
 bash scripts/init-env.sh
+sudo install -d -m 0700 -o 1654 -g 1654 data
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
@@ -15,6 +16,7 @@ The initializer copies the standalone sample into `appsettings.json` and generat
 
 ```bash
 bash scripts/init-env.sh --distributed
+sudo install -d -m 0700 -o 1654 -g 1654 data
 docker compose --env-file .env.distributed -f docker-compose.distributed.yml -f docker-compose.build.yml up -d --build
 ```
 
@@ -26,6 +28,10 @@ The application listener is loopback-only by default (8080); the demo uses 8081.
 
 ```bash
 bash scripts/init-demo.sh
+sudo chown 1654:1654 .demo/data
+sudo chgrp 1654 .demo/sample .demo/sample/demo.db
+chmod 750 .demo/sample
+chmod 640 .demo/sample/demo.db
 docker compose -f docker-compose.demo.yml up -d --build
 ```
 
@@ -111,6 +117,24 @@ Use independent randomly generated values for built-in JWT, MCP HMAC, database-p
 
 These are coordinated operational procedures, not online secret rewrap or automatic disaster recovery.
 
+### Non-root runtime and existing data
+
+The image now defaults to numeric UID/GID 1654:1654, consistent with the Kubernetes reference. The application payload remains root-owned; the image provides a private writable `/app/data`, but a bind mount replaces its ownership. The fresh Linux Docker examples explicitly prepare the host directory; do not run those fresh-install commands against existing data. Rootless Docker, user-namespace remapping, Docker Desktop and remote/shared filesystems may map numeric ownership differently: provision equivalent access in the effective container identity and verify it before startup.
+
+For existing installations stop and drain the old host, reconcile DML outcomes, back up data and all original secrets/rings, and inventory the configured SQLite files (including WAL/SHM), audit paths, application-owned Data Protection directories and any custom writable paths. Transfer ownership or grant narrowly scoped read/write/traverse access to the new effective runtime identity for **only those application-owned paths**, including the parent application data directory. Preserve original keys, permissions on other resources and data contents. Do not recursively chown the entire distributed data tree: PostgreSQL and Redis retain their independent identities and subdirectories. Review legacy Host Data Protection key storage as well (including the old root user's ring); explicitly preserve/mount the original ring with the same discriminator and access for legacy MFA recovery before migration. The new home directory does not automatically carry old root-home keys. Do not reset or regenerate keys.
+
+Keep ordinary config readable and mounted secrets private. For a staged legacy migration on a standard Linux Docker host, after reviewing the still-private staged files, grant only the application group access to the mounted app config and secret files:
+
+```bash
+sudo chgrp 1654 .migration/appsettings.json .migration/secrets .migration/secrets/*
+chmod 640 .migration/appsettings.json .migration/secrets/*
+chmod 750 .migration/secrets
+```
+
+Keep the enclosing .migration directory private (700), and leave the separately mounted PostgreSQL password file and PostgreSQL/Redis data directories unchanged. For other mounted secrets or certificates grant only the new runtime identity the required read access. Do not make secrets world-readable. Inspect symlinks, ownership and ACLs before changing any real deployment. These are explicit operator steps, not automatic migration or permission repair.
+
+Before exposing traffic, run the selected Compose profile's one-off container with `--entrypoint sh` and `id; test -r /app/appsettings.json && test -w /app/data` (also check each configured secret mount and existing application file), then `config validate`, start, verify readiness and `config doctor`. An unreadable mount is an upgrade blocker; do not work around it with root execution or a fresh store. Test restart, credential use and restore in your environment. The shipped bind mounts refuse implicit creation of the application data directory.
+
 ### Bounded MCP credential delegation
 
 Existing Management API keys with global MCP create/edit permissions can no longer issue, update, clone or rotate MCP credentials. Reissue a database-scoped Management key with an explicit delegation ceiling through the Management Keys screen or API (`mcpDelegation: { tools, tables, permitLimit, windowSeconds }`). Only the four read-only built-ins are supported; select tools explicitly, use nonempty literal table names, set child expiry in UTC no later than parent expiry, and use Custom rate mode with the same fixed window and a permit count no greater than the ceiling. Updates and immediate rotation check persisted source and proposed target; machine clone, database rebind and grace rotation are denied. Human/host operations retain their existing authorization. Rate limits are per child key, not an aggregate provisioning quota. Revoking the parent prevents future delegated operations, but does not automatically revoke already issued children. Explicitly revoke children as part of incident response. Database-wide schema names may be visible if get_schemas is explicitly granted.
@@ -141,7 +165,7 @@ Use `distributed` and the original env-file path for distributed mode. Docker Co
 
 The utility creates a new private `.migration/` directory with a named appsettings file, mounted secret files, and a separate Compose JSON reference. It does not change the original files, rotate keys, start containers, or write the database. Complete legacy connection strings (including password and TLS options) are retained as secret files; identical Redis strings are deduplicated. Original PostgreSQL database, user, password and bind mount are retained separately. Noncanonical Bootstrap IDs or noncanonical CSV grants retain their legacy indexed representation rather than being renamed. DML approval storage is not automatically switched to Redis. Review bootstrap behavior before starting: existing bootstrap declarations may reactivate a managed key, as before. A legacy declaration with an omitted grant continues to preserve the stored grant.
 
-After backing up the old store and keys, stopping old workers, draining approvals and reconciling uncertain outcomes, review the staged configuration and run:
+After backing up the old store and keys, stopping old workers, draining approvals and reconciling uncertain outcomes, review the staged configuration and complete the [non-root data and secret access preparation](#non-root-runtime-and-existing-data) before running:
 
 ```bash
 cd /path/to/old-deployment

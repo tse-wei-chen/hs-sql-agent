@@ -55,4 +55,9 @@ EXPOSE 8080
 
 COPY --from=backend-builder /app/publish .
 
+# Match the reference Kubernetes identity. Keep the application payload
+# root-owned; only the persistent application data directory is writable.
+RUN install -d -m 0700 -o 1654 -g 1654 /app/data
+USER 1654:1654
+
 ENTRYPOINT ["dotnet", "ToolBox.dll"]
