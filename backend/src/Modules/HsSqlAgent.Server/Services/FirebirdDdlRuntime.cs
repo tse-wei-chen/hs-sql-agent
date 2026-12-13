@@ -149,17 +149,13 @@ public sealed class FirebirdDdlRuntime(
                 return Deny("ddl.approval_provider_failed",
                     "Independent Firebird DDL approval failed.", preview);
             }
-            if (decision is null
-                || !string.Equals(decision.RequestId, nonce, StringComparison.Ordinal)
-                || !string.Equals(decision.ApprovalFingerprint, fingerprint, StringComparison.Ordinal))
+            var approval = DdlApprovalDecisionPolicy.Evaluate(decision, nonce, fingerprint, actor.PrincipalIdentity);
+            if (approval == DdlApprovalVerdict.Mismatch)
                 return Deny("ddl.approval_mismatch", "DDL approval fingerprint mismatch.", preview);
-            if (decision.State == DdlApprovalState.Pending)
+            if (approval == DdlApprovalVerdict.Pending)
                 return new(DdlRuntimeStatus.Pending, preview,
                     "Pending DDL approval is not resumable; issue a new preview.");
-            if (decision.State != DdlApprovalState.Approved
-                || string.IsNullOrWhiteSpace(decision.ApproverIdentity)
-                || string.Equals(decision.ApproverIdentity, actor.PrincipalIdentity,
-                    StringComparison.Ordinal))
+            if (approval != DdlApprovalVerdict.Approved)
                 return Deny("ddl.approval_denied", "Independent DDL approval denied.", preview);
             if (_time.GetUtcNow() >= expiry || policy != PolicyMaterial())
                 return Deny("ddl.policy_changed", "Approval expired or DDL policy changed.", preview);
