@@ -132,3 +132,5 @@ commands alone are not a replacement for the full CI matrix.
   physical database evidence.
 - Review the ~87 KB strategy test class separately. This PR does not change fixture
   disposal, concurrency, xUnit collections, namespaces, or test behavior.
+
+Provider-specific live proofs belong to their concrete provider test class, not an inherited `[Fact]` that returns without asserting on other engines. The Oracle DDL-lock proof runs once per TFM in `OracleStrategyTests`, retaining its physical contender lock, rollback and zero-row assertions; the five prior non-Oracle early returns were not executed proof. Do not count them as coverage.
