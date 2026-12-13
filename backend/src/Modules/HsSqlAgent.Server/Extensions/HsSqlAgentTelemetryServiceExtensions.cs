@@ -21,7 +21,6 @@ public static class HsSqlAgentTelemetryServiceExtensions
             ? TelemetryOptions.FromLegacy(legacy)
             : new TelemetryOptions());
         configure?.Invoke(options);
-        if (!builder.TryRegister("telemetry")) return builder;
 
         var services = builder.Services;
         if (options.PrometheusEnabled && options.PrometheusPort is < 1 or > 65535)
@@ -34,6 +33,8 @@ public static class HsSqlAgentTelemetryServiceExtensions
             (!Uri.TryCreate(options.OtlpEndpoint, UriKind.Absolute, out var otlpUri) ||
              otlpUri.Scheme is not ("http" or "https")))
             throw new InvalidOperationException("Telemetry OtlpEndpoint must be an absolute HTTP or HTTPS URL.");
+
+        if (!builder.TryRegister("telemetry")) return builder;
 
         services.Configure<TelemetryOptions>(telemetry =>
         {

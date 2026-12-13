@@ -32,7 +32,6 @@ public static class HsSqlAgentMcpServiceExtensions
             ? McpOptions.FromLegacy(legacy)
             : new McpOptions());
         configure?.Invoke(options);
-        if (!builder.TryRegister("mcp")) return builder;
 
         var services = builder.Services;
         if (string.IsNullOrWhiteSpace(options.HmacSecretKey) || System.Text.Encoding.UTF8.GetByteCount(options.HmacSecretKey) < 32)
@@ -49,6 +48,8 @@ public static class HsSqlAgentMcpServiceExtensions
             (!string.Equals(mcpPublicEndpoint.AbsolutePath, builder.PublicMountPrefix + HsSqlAgentHttpPaths.Mcp, StringComparison.Ordinal) ||
              mcpPublicEndpoint.UserInfo.Length != 0 || mcpPublicEndpoint.Query.Length != 0 || mcpPublicEndpoint.Fragment.Length != 0))
             throw new InvalidOperationException("Mcp:PublicEndpoint must match the configured public PathBase and mount.");
+
+        if (!builder.TryRegister("mcp")) return builder;
 
         services.Configure<McpKeySettings>(mcp => mcp.HmacSecretKey = options.HmacSecretKey);
         services.Configure<McpOptions>(mcp =>
