@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Deployment hardening
+
+- The container image defaults to non-root UID/GID 1654 with root-owned application files and a private application data directory. Compose requires explicitly prepared bind mounts. Existing deployments must review and transfer only application-owned data/secret access before upgrade; no automatic recursive ownership repair, key regeneration or PostgreSQL/Redis identity change. Real default-image, Compose and persisted-store cutover checks cover the contract.
+
 ### Resource scope and delegation
 
 - Management API keys require an explicit version-2 bounded delegation grant to issue, edit or immediately rotate read-only MCP credentials. Legacy global operation permissions do not imply delegation authority. Child database, explicit tools and tables, expiry and per-key custom rate limit are checked; machine clone, rebind, grace rotation and unsupported custom/DDL/DML delegation fail closed. Human provisioning remains separate.

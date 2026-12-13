@@ -11,7 +11,11 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - ./data:/app/data
+      - type: bind
+        source: ./data
+        target: /app/data
+        bind:
+          create_host_path: false
     env_file:
       - .env
     environment:

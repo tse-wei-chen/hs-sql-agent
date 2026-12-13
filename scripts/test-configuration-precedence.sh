@@ -61,6 +61,10 @@ printf '%s\n' "$(openssl rand -hex 32)" > "$work/mounted-secrets/Bootstrap__Data
   printf 'Bootstrap__Databases__sales__McpKeys__sales-reader__Key=%s\n' "$(openssl rand -hex 32)"
 } > "$work/secrets.env"
 
+# Share only the disposable mounted fixture secrets with the runtime GID.
+sudo -n chgrp 1654 "$work/mounted-secrets" "$work/mounted-secrets/"*
+chmod 750 "$work/mounted-secrets"
+chmod 640 "$work/mounted-secrets/"*
 container="$(docker run -d --env-file "$work/secrets.env" \
   --mount "type=bind,source=$work/appsettings.json,target=/app/appsettings.json,readonly" \
   --mount "type=bind,source=$work/appsettings.Production.json,target=/app/appsettings.Production.json,readonly" \

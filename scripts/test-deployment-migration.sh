@@ -107,7 +107,9 @@ JS
     exit 1
   fi
   cp "$directory/.env" "$directory/source-copy"
-  printf 'services:\n  hs-sql-agent:\n    image: %s\n' "$image" > "$directory/legacy-image.yml"
+  # Model the old root-running image with the exact current binary. No
+  # root override is carried into the generated new Compose reference.
+  printf 'services:\n  hs-sql-agent:\n    image: %s\n    user: "0:0"\n' "$image" > "$directory/legacy-image.yml"
   project="hsa-migration-$profile-$$"
   phase=legacy
   compose up -d --no-build hs-sql-agent >/dev/null
@@ -155,9 +157,25 @@ JS
   fi
   grep -Fxq 'Migration refused: Migration output already exists or cannot be created. No source files were changed.' "$directory/repeated.log"
   phase=new
+  # Private staging remains unchanged until the operator explicitly grants
+  # the new runtime access. A missing permission is not silently repaired.
+  compose run --rm --no-deps --entrypoint sh hs-sql-agent -ec \
+    'test "$(id -u):$(id -g)" = 1654:1654 && ! test -r /run/secrets/JwtSettings__SecretKey && ! test -w /app/data'
+  # Only this isolated fixture's known application paths are transferred.
+  # Never recurse across data/postgres or data/redis.
+  sudo -n chown 1654:1654 "$directory/data"
+  for name in hsqlagent.db hsqlagent.db-wal hsqlagent.db-shm sales.db audit-fallback.jsonl data-protection-keys audit-archive; do
+    if sudo -n test -e "$directory/data/$name"; then
+      sudo -n chown -R 1654:1654 "$directory/data/$name"
+    fi
+  done
+  sudo -n chgrp 1654 "$directory/.migration/appsettings.json" "$directory/.migration/secrets" "$directory/.migration/secrets/"*
+  chmod 640 "$directory/.migration/appsettings.json" "$directory/.migration/secrets/"*
+  chmod 750 "$directory/.migration/secrets"
   compose run --rm --no-deps hs-sql-agent config validate
   compose up -d --wait --wait-timeout 180 --no-build >/dev/null
   wait_ready
+  compose exec -T hs-sql-agent sh -ec 'test "$(id -u):$(id -g)" = 1654:1654 && test -r /run/secrets/JwtSettings__SecretKey && test -w /app/data'
   compose exec -T hs-sql-agent dotnet ToolBox.dll config doctor >/dev/null
   snapshot after
   cmp -s "$directory/before" "$directory/after" || { echo "Persisted resource identity or authorization changed." >&2; exit 1; }

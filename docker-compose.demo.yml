@@ -13,7 +13,11 @@ services:
         read_only: true
         bind:
           create_host_path: false
-      - ./.demo/data:/app/data
+      - type: bind
+        source: ./.demo/data
+        target: /app/data
+        bind:
+          create_host_path: false
       - ./.demo/sample:/app/demo:ro
     env_file:
       - ./.demo/.env
