@@ -85,15 +85,44 @@ public static class ReleaseEvidence
         Console.WriteLine("Develop security and owner publication issues are completed; exact-main CI remains mandatory");
     }
 
-    public static JsonNode LatestRun(JsonNode response, string sha, string branch, bool includeDispatch = false)
+    private static JsonNode? FindLatestRun(JsonNode response, string sha, string branch, bool includeDispatch)
     {
         if (response["workflow_runs"] is not JsonArray runs)
             throw new GovernanceException("Missing workflow run evidence");
-        var run = runs.Where(run => Text(run, "head_sha") == sha && Text(run, "head_branch") == branch
+        return runs.Where(run => Text(run, "head_sha") == sha && Text(run, "head_branch") == branch
                 && (Text(run, "event") == "push" || (includeDispatch && Text(run, "event") == "workflow_dispatch")))
             .OrderByDescending(run => run?["id"]?.GetValue<long>() ?? throw new GovernanceException("Invalid run identity"))
             .FirstOrDefault();
-        return run ?? throw new CandidatePendingException("No exact-branch push workflow run");
+    }
+
+    public static JsonNode LatestRun(JsonNode response, string sha, string branch, bool includeDispatch = false)
+        => FindLatestRun(response, sha, branch, includeDispatch)
+            ?? throw new CandidatePendingException("No exact-branch workflow run");
+
+    // The unfiltered Trivy push independently classifies the complete Git diff.
+    // Absence of Tests alone is never proof that native path filtering was safe.
+    private static void VerifyDocumentationPush(ReleaseIdentity identity, IGitHubEvidence github, string branch)
+    {
+        var scans = github.Get($"repos/{identity.Repository}/actions/workflows/trivy.yml/runs?head_sha={identity.Sha}&branch={branch}&per_page=100");
+        var scan = LatestRun(scans, identity.Sha, branch);
+        if (Text(scan, "status") != "completed")
+            throw new CandidatePendingException("Documentation push security evidence is still running");
+        if (Text(scan, "conclusion") != "success")
+            throw new GovernanceException("Documentation push security evidence is unsuccessful");
+        var scanId = scan["id"]!.GetValue<long>();
+        var response = github.Get($"repos/{identity.Repository}/actions/runs/{scanId}/jobs?per_page=100");
+        if (response["total_count"]?.GetValue<int>() != 2 || response["jobs"] is not JsonArray jobs
+            || jobs.Count != 2
+            || !jobs.Select(job => Text(job, "name")).Order(StringComparer.Ordinal)
+                .SequenceEqual(new[] { "Dependencies, IaC and secrets", "changes" })
+            || jobs.Any(job => Text(job, "status") != "completed" || Text(job, "conclusion") != "success"))
+            throw new GovernanceException("Missing successful exact-head documentation security jobs");
+        var changes = jobs.Single(job => Text(job, "name") == "changes");
+        if (changes?["steps"] is not JsonArray steps
+            || steps.Count(step => Text(step, "name") == "Confirm documentation-only push") != 1
+            || !steps.Any(step => Text(step, "name") == "Confirm documentation-only push"
+                && Text(step, "status") == "completed" && Text(step, "conclusion") == "success"))
+            throw new GovernanceException("Missing exact push documentation-only routing proof; absent Tests is not release evidence");
     }
 
     public static void VerifyJobs(JsonNode response)
@@ -125,13 +154,15 @@ public static class ReleaseEvidence
         {
             var runs = github.Get($"repos/{identity.Repository}/actions/workflows/test.yml/runs?head_sha={identity.Sha}&branch={branch}&per_page=100");
             // A successful selective push is a daily CI signal, not full evidence.
-            // A manual full run may supply missing exact-head jobs but must
-            // never hide a failed or pending branch push.
-            RequireSuccessful(LatestRun(runs, identity.Sha, branch));
+            // If native filtering suppressed Tests, require independent exact-push
+            // documentation proof. Neither path can hide failed/pending Tests.
+            var push = FindLatestRun(runs, identity.Sha, branch, includeDispatch: false);
+            if (push is not null) RequireSuccessful(push);
             run = LatestRun(runs, identity.Sha, branch, includeDispatch: true);
+            if (push is null) VerifyDocumentationPush(identity, github, branch);
         }
         catch (CandidatePendingException) when (!pendingAllowed)
-        { throw new GovernanceException("No completed exact main push Tests evidence"); }
+        { throw new GovernanceException("No completed exact main Tests and push evidence"); }
         RequireSuccessful(run);
         var id = run["id"]!.GetValue<long>();
         VerifyJobs(github.Get($"repos/{identity.Repository}/actions/runs/{id}/jobs?per_page=100"));

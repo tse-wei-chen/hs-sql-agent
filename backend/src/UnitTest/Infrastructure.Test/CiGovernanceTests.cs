@@ -141,6 +141,15 @@ public sealed class CiGovernanceTests
     [InlineData("manual-full", false)]
     [InlineData("manual-after-selective-push", false)]
     [InlineData("manual-after-failed-push", true)]
+    [InlineData("docs-manual", false)]
+    [InlineData("docs-no-proof", true)]
+    [InlineData("docs-scan-failed", true)]
+    [InlineData("docs-scan-pending", true)]
+    [InlineData("docs-scan-wrong-sha", true)]
+    [InlineData("docs-scan-wrong-event", true)]
+    [InlineData("docs-missing-scan-job", true)]
+    [InlineData("docs-manual-skipped-job", true)]
+    [InlineData("docs-no-manual", true)]
     public void MainHeadGate_RejectsStaleWrongOrIncompleteCi(string scenario, bool rejected)
     {
         var github = new FakeGitHub { Scenario = scenario };
@@ -153,6 +162,10 @@ public sealed class CiGovernanceTests
     [InlineData("wrong-branch")]
     [InlineData("wrong-sha")]
     [InlineData("newer-pending")]
+    [InlineData("docs-scan-pending")]
+    [InlineData("docs-no-manual")]
+    [InlineData("docs-scan-wrong-sha")]
+    [InlineData("docs-scan-wrong-event")]
     public void DevelopCandidate_DistinguishesPendingEvidence(string scenario)
     {
         using var fixture = new Fixture();
@@ -171,6 +184,10 @@ public sealed class CiGovernanceTests
     [InlineData("api-failure")]
     [InlineData("missing-artifact")]
     [InlineData("expired-artifact")]
+    [InlineData("docs-no-proof")]
+    [InlineData("docs-scan-failed")]
+    [InlineData("docs-missing-scan-job")]
+    [InlineData("docs-manual-skipped-job")]
     public void DevelopCandidate_RejectsInvalidOrMissingEvidence(string scenario)
     {
         using var fixture = new Fixture();
@@ -178,12 +195,14 @@ public sealed class CiGovernanceTests
             "refs/heads/develop", Identity, new FakeGitHub { Branch = "develop", Scenario = scenario }));
     }
 
-    [Fact]
-    public void DevelopCandidate_AcceptsFullManualRunAfterSuccessfulSelectivePush()
+    [Theory]
+    [InlineData("manual-after-selective-push")]
+    [InlineData("docs-manual")]
+    public void DevelopCandidate_AcceptsFullManualRunWithValidPushEvidence(string scenario)
     {
         using var fixture = new Fixture();
         var report = ReleaseEvidence.DevelopCandidate(Root, Path.Combine(fixture.Root, "report.json"),
-            "refs/heads/develop", Identity, new FakeGitHub { Branch = "develop", Scenario = "manual-after-selective-push" });
+            "refs/heads/develop", Identity, new FakeGitHub { Branch = "develop", Scenario = scenario });
         Assert.Equal(102L, report["testsRunId"]!.GetValue<long>());
         Assert.Equal(ReleaseEvidence.RequiredJobs.Length, report["testsJobsPassed"]!.GetValue<int>());
     }
@@ -322,6 +341,20 @@ public sealed class CiGovernanceTests
                     ["head_branch"] = Scenario == "wrong-branch" ? "other" : Branch, ["event"] = Scenario == "wrong-event" ? "pull_request" : eventName,
                     ["status"] = status, ["conclusion"] = conclusion };
                 var runs = new JsonArray();
+                if (Scenario.StartsWith("docs-", StringComparison.Ordinal))
+                {
+                    if (path.Contains("/trivy.yml/", StringComparison.Ordinal))
+                    {
+                        var scan = Run(200, status: Scenario == "docs-scan-pending" ? "in_progress" : "completed",
+                            conclusion: Scenario == "docs-scan-failed" ? "failure" : "success",
+                            eventName: Scenario == "docs-scan-wrong-event" ? "workflow_dispatch" : "push");
+                        if (Scenario == "docs-scan-wrong-sha") scan["head_sha"] = new string('b', 40);
+                        runs.Add(scan);
+                    }
+                    else if (Scenario != "docs-no-manual")
+                        runs.Add(Run(102, eventName: "workflow_dispatch"));
+                    return new JsonObject { ["workflow_runs"] = runs };
+                }
                 if (Scenario != "missing-run") runs.Add(Run(100, conclusion: Scenario == "manual-after-failed-push" ? "failure" : "success"));
                 if (Scenario is "manual-full" or "manual-after-failed-push" or "manual-after-selective-push") runs.Add(Run(102, eventName: "workflow_dispatch"));
                 if (Scenario == "newer-failed") runs.Add(Run(101, conclusion: "failure"));
@@ -331,12 +364,21 @@ public sealed class CiGovernanceTests
             if (path.Contains("/jobs?", StringComparison.Ordinal))
             {
                 var jobs = new JsonArray();
+                if (path.Contains("/runs/200/jobs", StringComparison.Ordinal))
+                {
+                    jobs.Add(new JsonObject { ["name"] = "changes", ["status"] = "completed", ["conclusion"] = "success",
+                        ["steps"] = new JsonArray(new JsonObject { ["name"] = "Confirm documentation-only push", ["status"] = "completed",
+                            ["conclusion"] = Scenario == "docs-no-proof" ? "skipped" : "success" }) });
+                    if (Scenario != "docs-missing-scan-job")
+                        jobs.Add(new JsonObject { ["name"] = "Dependencies, IaC and secrets", ["status"] = "completed", ["conclusion"] = "success" });
+                    return new JsonObject { ["total_count"] = jobs.Count, ["jobs"] = jobs };
+                }
                 // A successful daily run can contain only its routing and gate jobs.
                 var selective = path.Contains("/runs/100/jobs", StringComparison.Ordinal)
                     && Scenario is ("selective-push" or "manual-after-selective-push");
                 var names = selective ? new[] { "changes", "ci-gate" } : ReleaseEvidence.RequiredJobs;
                 foreach (var name in names.Skip(Scenario == "missing-job" ? 1 : 0))
-                    jobs.Add(new JsonObject { ["name"] = Scenario == "impostor-job" && jobs.Count == 0 ? "impostor" : name, ["status"] = "completed", ["conclusion"] = Scenario == "failed-job" ? "failure" : Scenario == "skipped-job" ? "skipped" : "success" });
+                    jobs.Add(new JsonObject { ["name"] = Scenario == "impostor-job" && jobs.Count == 0 ? "impostor" : name, ["status"] = "completed", ["conclusion"] = Scenario == "failed-job" ? "failure" : Scenario is "skipped-job" or "docs-manual-skipped-job" ? "skipped" : "success" });
                 return new JsonObject { ["total_count"] = jobs.Count, ["jobs"] = jobs };
             }
             if (path.Contains("/artifacts?", StringComparison.Ordinal)) return new JsonObject { ["artifacts"] = Scenario == "missing-artifact" ? new JsonArray() : new JsonArray(new JsonObject

@@ -1,9 +1,22 @@
 name: Tests
 
+# Native skip is deliberately restricted to a small exact-path allowlist.
+# All other changes still use the uncapped exact Git diff router below.
+# Do not configure ci-gate as a required check on path-filtered events.
 on:
   push:
     branches: [main, develop]
-  pull_request: {}
+    paths-ignore:
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'CHANGELOG.md'
+      - 'frontend/README.md'
+  pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'CHANGELOG.md'
+      - 'frontend/README.md'
   workflow_dispatch:
 
 permissions:
