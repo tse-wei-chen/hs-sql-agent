@@ -32,6 +32,9 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before) || '' }}
         run: bash scripts/ci-paths.sh "$GITHUB_EVENT_NAME" "$BASE_SHA" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Confirm documentation-only push
+        if: github.event_name == 'push' && steps.paths.outputs.docs_only == 'true'
+        run: echo 'Exact push diff contains only documentation; full manual Tests still required before release.'
 
   repository-scan:
     needs: changes
