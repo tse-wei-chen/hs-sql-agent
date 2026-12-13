@@ -37,6 +37,11 @@ public static class HsSqlAgentMcpServiceExtensions
         var services = builder.Services;
         if (string.IsNullOrWhiteSpace(options.HmacSecretKey) || System.Text.Encoding.UTF8.GetByteCount(options.HmacSecretKey) < 32)
             throw new InvalidOperationException("Mcp HmacSecretKey must be at least 32 bytes.");
+        var secretConflict = SigningSecretPolicy.FindConflict(
+            builder.GetRequiredOptions<HsSqlAgentRuntimeOptions>().SecretProtection,
+            builder.IsRegistered("built-in-auth") ? builder.GetRequiredOptions<HsSqlAgentBuiltInAuthOptions>().Jwt.SecretKey : null,
+            options.HmacSecretKey);
+        if (secretConflict is not null) throw new InvalidOperationException(secretConflict);
         if (!Uri.TryCreate(options.PublicEndpoint, UriKind.Absolute, out var mcpPublicEndpoint)
             || mcpPublicEndpoint.Scheme is not ("http" or "https"))
             throw new InvalidOperationException("Mcp:PublicEndpoint must be an absolute HTTP or HTTPS URL.");

@@ -70,6 +70,17 @@ public sealed class RuntimeDoctorAnalyzerTests
     }
 
     [Fact]
+    public void Analyze_SharedSigningSecretFailsReadinessWithoutDisclosure()
+    {
+        var values = BuildHealthyBase();
+        var secret = values["McpKeySettings:HmacSecretKey"]!;
+        values["JwtSettings:SecretKey"] = secret;
+        var result = RuntimeDoctorAnalyzer.Analyze(BuildConfiguration(values), "Production", 1, 1, 1);
+        Assert.Equal("Error", Assert.Single(result.Checks, check => check.Id == "security.secret-protection").Status);
+        Assert.DoesNotContain(secret, JsonSerializer.Serialize(result), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Analyze_HealthySingleNodeConfiguration_IsHealthyAndDoesNotExposeSecrets()
     {
         const string hmac = "0123456789abcdef0123456789abcdef";

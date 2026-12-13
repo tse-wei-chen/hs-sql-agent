@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Credential lifecycle
 
+- Built-in JWT and MCP HMAC signing secrets must be independent of each other and all active/retained database/DML protection keys. Both registration orders reject reuse, matching Runtime Doctor; deployment documentation explains coordinated signing rotation and recovery limits.
+
 - Password reset tokens use optimistic concurrency on redemption. Concurrent reuse rolls back the losing password and session changes in the same transaction and returns the existing invalid-token error; no database schema change is required.
 - Built-in Bearer JWT validation explicitly accepts only HS256, matching the issuer. Retired signing keys and alternative HMAC algorithms are rejected; no changes to host-owned authentication. Concurrent external login and MFA recovery redemption have dedicated real-store regression tests.
 
