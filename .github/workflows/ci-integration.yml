@@ -258,22 +258,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: test
-          POSTGRES_PASSWORD: test
-          POSTGRES_DB: test
-        ports:
-          - 5432:5432
-      mysql:
-        image: mysql:8
-        env:
-          MYSQL_ROOT_PASSWORD: test
-          MYSQL_DATABASE: test
-        ports:
-          - 3306:3306
+    # The remaining offline tests and provider-owned Testcontainers do not
+    # consume fixed-port PostgreSQL/MySQL service containers.
     steps:
       - uses: actions/checkout@v4
         with:
@@ -287,13 +273,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Cold TCPS image downloads dominated the first framework in #778.
+          # Overlap image preparation (not container startup) with compilation.
+          oracle_image=gvenzl/oracle-free:23.26.3-full-faststart
+          (docker image inspect "$oracle_image" >/dev/null 2>&1 || docker pull "$oracle_image") &
+          oracle_pull=$!
+          trap 'kill "$oracle_pull" 2>/dev/null || true' EXIT
           for framework in net10.0 net8.0; do
             dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --framework "$framework" --filter 'FullyQualifiedName!~SqlAgent.Test.Services&FullyQualifiedName!~DmlTargetFenceSqlServerIntegrationTests&FullyQualifiedName!~SqlCoreSqlServerLiveDdlParityTests&FullyQualifiedName!~SqlCoreSqlServerApplyLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithMutationCteLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithInsertSelectLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerWithJoinedMutationSingletonLiveParityTests&FullyQualifiedName!~SqlCoreSqlServerLiveUniqueKeyAttestationTests&FullyQualifiedName!~SqlCoreSqlServerCompositeCteLiveProofTests&FullyQualifiedName!~DmlSqlServerInsertSelectApprovalTests&FullyQualifiedName!~SqlCoreSqlServerMergeHoldLockLiveTests&FullyQualifiedName!~SqlCoreFirebirdLiveDdlParityTests&FullyQualifiedName!~SqlCoreOracleLiveDdlParityTests&FullyQualifiedName!~SqlCoreOracleInboundForeignKeyLiveParityTests&FullyQualifiedName!~SqlCoreOracleRenameConstraintLiveParityTests&FullyQualifiedName!~SqlCoreOracle26JoinedMutationLiveParityTests&FullyQualifiedName!~SqlCoreOracleLateralDerived121LiveParityTests&FullyQualifiedName!~SqlCoreOracleApplyLiveParityTests&FullyQualifiedName!~SqlCoreFilteredCountSqlServerLiveTests&FullyQualifiedName!~SqlCoreFilteredDistinctCountSqlServerLiveTests&FullyQualifiedName!~SqlCoreSqlServerWindowNullTreatmentLiveTests&FullyQualifiedName!~SqlCoreOracleWindowNullTreatmentLiveTests&FullyQualifiedName!~SqlCoreFirebirdInt128ExactNumericLiveParityTests&FullyQualifiedName!~SqlCoreFirebirdIsoWeekWeekdayLiveTests&FullyQualifiedName!~SqlCoreFirebirdClockExtractLiveTests&FullyQualifiedName!~SqlCoreFirebirdQuarterExtractLiveTests&FullyQualifiedName!~SqlCoreFirebirdYearDayParityLiveTests'
+            if [[ "$framework" == net10.0 ]]; then
+              # A failed optional prefetch never substitutes for the real fixture.
+              # Testcontainers retains its own image acquisition and readiness checks.
+              if ! wait "$oracle_pull"; then
+                echo "::warning::Oracle image prefetch failed; fixture will acquire its image normally."
+              fi
+              trap - EXIT
+            fi
             dotnet test --project backend/src/UnitTest/SqlAgent.Provider.Integration.Test/SqlAgent.Provider.Integration.Test.csproj --framework "$framework"
           done
-        env:
-          TEST_POSTGRES_CONNECTION: "Host=localhost;Port=5432;Database=test;Username=test;Password=test"
-          TEST_MYSQL_CONNECTION: "Server=localhost;Port=3306;Database=test;User=root;Password=test"
 
   sqlagent-fence-sqlserver:
     runs-on: ubuntu-latest

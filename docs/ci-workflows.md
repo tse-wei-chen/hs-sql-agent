@@ -39,3 +39,7 @@ The repeated Server, PostgreSQL/MySQL, SQL Server, Firebird and Oracle shards bu
 ## Provider integration project boundary
 
 `SqlAgent.Provider.Integration.Test` owns the six physical provider strategy suites and five native driver transport suites, including their existing fixture/harness and coverage contract. `sqlagent-test-rest` runs the remaining original project and the new project once per TFM, on the same runner sequentially. The 23-job release inventory remains unchanged. The new project has its own solution entry and does not reference the original test assembly. A physical project split alone does not guarantee faster CI; compare the combined per-framework test counts and elapsed time against the prior 482-case-per-TFM rest shard before claiming a speedup.
+
+## Provider container startup
+
+The remaining SQL/provider job no longer starts unused PostgreSQL 16 and MySQL 8 service containers or exports their fixed-port connection strings. The 56-case remaining shard uses offline/SQLite contracts; the independent provider project owns its physical Testcontainers fixtures. All existing fixture image versions, TLS trust boundaries, per-framework isolation and test filters remain unchanged. The native Oracle TCPS image is prefetched on the same runner during the first framework's build/offline tests. If prefetch fails, the actual fixture still acquires its image and must pass; no database proof is skipped. Compare both framework totals (482 cases each at the #778 baseline), container startup and end-to-end CI duration before claiming a speedup.
