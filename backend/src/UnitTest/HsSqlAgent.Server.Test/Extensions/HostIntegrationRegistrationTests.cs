@@ -223,20 +223,41 @@ public class HostIntegrationRegistrationTests
             var provider = first.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
                 .Get(HsSqlAgentAuthenticationSchemes.BrowserSession).DataProtectionProvider!;
             var payload = provider.CreateProtector("test-purpose").Protect("secret");
-            Assert.All(Directory.GetFiles(keys, "key-*.xml"), file =>
+            var keyFiles = Directory.GetFiles(keys, "key-*.xml");
+            Assert.NotEmpty(keyFiles);
+            Assert.All(keyFiles, file =>
             {
                 var xml = XDocument.Load(file);
                 Assert.Contains(xml.Descendants(), node => node.Name.LocalName == "encryptedSecret");
                 Assert.DoesNotContain(xml.Descendants(), node => node.Name.LocalName == "masterKey");
             });
-            using var rotated = BuildProtectedAuth(keys, "application", newPath, oldPath);
+            // Restore a copy of the actual encrypted XML ring.
+            var backup = Path.Combine(root, "restored");
+            Directory.CreateDirectory(backup);
+            foreach (var file in keyFiles) File.Copy(file, Path.Combine(backup, Path.GetFileName(file)));
+            using var rotated = BuildProtectedAuth(backup, "application", newPath, oldPath);
             var rotatedProvider = rotated.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
                 .Get(HsSqlAgentAuthenticationSchemes.BrowserSession).DataProtectionProvider!;
             Assert.Equal("secret", rotatedProvider.CreateProtector("test-purpose").Unprotect(payload));
             using var wrong = BuildProtectedAuth(keys, "application", newPath);
             var wrongProvider = wrong.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
                 .Get(HsSqlAgentAuthenticationSchemes.BrowserSession).DataProtectionProvider!;
-            Assert.Throws<CryptographicException>(() => wrongProvider.CreateProtector("test-purpose").Unprotect(payload));
+            Assert.ThrowsAny<CryptographicException>(() => wrongProvider.CreateProtector("test-purpose").Unprotect(payload));
+
+            // New ring creation under the replacement certificate must be encrypted too.
+            var replacementKeys = Path.Combine(root, "replacement");
+            using var replacement = BuildProtectedAuth(replacementKeys, "application", newPath);
+            var replacementProvider = replacement.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.BrowserSession).DataProtectionProvider!;
+            var newPayload = replacementProvider.CreateProtector("test-purpose").Protect("new-secret");
+            var replacementFiles = Directory.GetFiles(replacementKeys, "key-*.xml");
+            Assert.NotEmpty(replacementFiles);
+            Assert.All(replacementFiles, file => Assert.Contains(XDocument.Load(file).Descendants(),
+                node => node.Name.LocalName == "encryptedSecret"));
+            using var replacementRestart = BuildProtectedAuth(replacementKeys, "application", newPath);
+            Assert.Equal("new-secret", replacementRestart.GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(HsSqlAgentAuthenticationSchemes.BrowserSession).DataProtectionProvider!
+                .CreateProtector("test-purpose").Unprotect(newPayload));
         }
         finally { Directory.Delete(root, true); }
     }

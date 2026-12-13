@@ -76,15 +76,20 @@ public class MfaServiceTests
                     options.EnterpriseIdentity.DataProtectionKeyPath = path;
                     options.EnterpriseIdentity.AllowLegacyMfaProtection = allowLegacy;
                 });
-                services.AddScoped<IAuthContext>(_ => context);
+                services.AddScoped<IAuthContext>(_ => new AuthContext(new DbContextOptionsBuilder<AuthContext>().UseSqlite(connection).Options));
                 // No distributed cache required for this persistence regression.
                 return services.BuildServiceProvider();
             }
 
+            using var strict = Build(host, false);
+            using var strictScope = strict.CreateScope();
+            Assert.False(await strictScope.ServiceProvider.GetRequiredService<IMfaService>()
+                .VerifyAsync(member.Id, CurrentCode(setup.Secret), ct));
             using var first = Build(host, true);
             using var firstScope = first.CreateScope();
             var migrated = firstScope.ServiceProvider.GetRequiredService<IMfaService>();
             Assert.False(await migrated.VerifyAsync(member.Id, "invalid", ct));
+            await context.Entry(member).ReloadAsync(ct);
             Assert.Equal(original, member.MfaSecretProtected);
             Assert.True(await migrated.VerifyAsync(member.Id, CurrentCode(setup.Secret), ct));
             await context.Entry(member).ReloadAsync(ct);

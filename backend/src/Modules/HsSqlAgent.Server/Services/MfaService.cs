@@ -36,6 +36,7 @@ public class MfaService : IMfaService
         : this(context, dataProtectionProvider, settings, authRuntimeStateCache)
     {
         _isolated = true;
+        _protector = dataProtectionProvider.CreateProtector("HsSqlAgent.MfaSecret.v2");
         _legacyProtector = legacyProvider?.CreateProtector(SecretPurpose);
     }
 
