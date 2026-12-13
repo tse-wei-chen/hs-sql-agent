@@ -10,14 +10,38 @@ using Microsoft.Extensions.Options;
 
 namespace HsSqlAgent.Server.Services;
 
-public class MfaService(
-    IAuthContext context,
-    IDataProtectionProvider dataProtectionProvider,
-    IOptions<EnterpriseIdentitySettings> settings,
-    IAuthRuntimeStateCache? authRuntimeStateCache = null) : IMfaService
+public class MfaService : IMfaService
 {
-    private readonly IDataProtector _protector = dataProtectionProvider.CreateProtector("HsSqlAgent.MfaSecret.v1");
-    private readonly IAuthRuntimeStateCache? _authRuntimeStateCache = authRuntimeStateCache;
+    private const string SecretPurpose = "HsSqlAgent.MfaSecret.v1";
+    private const string IsolatedPrefix = "dp2:";
+    private readonly IAuthContext context;
+    private readonly IOptions<EnterpriseIdentitySettings> settings;
+    private readonly IDataProtector _protector;
+    private readonly IDataProtector? _legacyProtector;
+    private readonly bool _isolated;
+    private readonly IAuthRuntimeStateCache? _authRuntimeStateCache;
+
+    public MfaService(IAuthContext context, IDataProtectionProvider dataProtectionProvider,
+        IOptions<EnterpriseIdentitySettings> settings, IAuthRuntimeStateCache? authRuntimeStateCache = null)
+    {
+        this.context = context;
+        this.settings = settings;
+        _protector = dataProtectionProvider.CreateProtector(SecretPurpose);
+        _authRuntimeStateCache = authRuntimeStateCache;
+    }
+
+    internal MfaService(IAuthContext context, IDataProtectionProvider dataProtectionProvider,
+        IOptions<EnterpriseIdentitySettings> settings, IAuthRuntimeStateCache? authRuntimeStateCache,
+        IDataProtectionProvider? legacyProvider)
+        : this(context, dataProtectionProvider, settings, authRuntimeStateCache)
+    {
+        _isolated = true;
+        _protector = dataProtectionProvider.CreateProtector("HsSqlAgent.MfaSecret.v2");
+        _legacyProtector = legacyProvider?.CreateProtector(SecretPurpose);
+    }
+
+    private string ProtectSecret(string secret) =>
+        (_isolated ? IsolatedPrefix : string.Empty) + _protector.Protect(secret);
 
     public async Task<MfaSetupVM> BeginSetupAsync(int memberId, CancellationToken cancellationToken = default)
     {
@@ -26,7 +50,7 @@ public class MfaService(
         if (member.MfaEnabled) throw new InvalidOperationException("MFA is already enabled.");
         var secret = RandomNumberGenerator.GetBytes(20);
         var encoded = Base32Encode(secret);
-        member.MfaSecretProtected = _protector.Protect(encoded);
+        member.MfaSecretProtected = ProtectSecret(encoded);
         await context.SaveChangesAsync(cancellationToken);
         var issuer = settings.Value.TotpIssuer;
         return new MfaSetupVM
@@ -40,8 +64,9 @@ public class MfaService(
     {
         var member = await context.Members.FirstOrDefaultAsync(x => x.Id == memberId, cancellationToken)
             ?? throw new InvalidOperationException("Member not found.");
-        if (string.IsNullOrWhiteSpace(member.MfaSecretProtected) || !VerifyTotp(member.MfaSecretProtected, code))
+        if (string.IsNullOrWhiteSpace(member.MfaSecretProtected) || !VerifyTotp(member.MfaSecretProtected, code, out var replacement))
             throw new ArgumentException("Invalid authenticator code.");
+        if (replacement is not null) member.MfaSecretProtected = replacement;
 
         var existing = await context.MfaRecoveryCodes.Where(x => x.MemberId == memberId).ToListAsync(cancellationToken);
         context.MfaRecoveryCodes.RemoveRange(existing);
@@ -62,7 +87,16 @@ public class MfaService(
     {
         var member = await context.Members.FirstOrDefaultAsync(x => x.Id == memberId, cancellationToken);
         if (member is null || !member.MfaEnabled || string.IsNullOrWhiteSpace(member.MfaSecretProtected)) return false;
-        if (VerifyTotp(member.MfaSecretProtected, code)) return true;
+        if (VerifyTotp(member.MfaSecretProtected, code, out var replacement))
+        {
+            if (replacement is null) return true;
+            // Migrate only after valid TOTP, and never overwrite concurrent disable/re-enrollment.
+            var original = member.MfaSecretProtected;
+            return await context.Members.Where(x => x.Id == memberId && x.MfaEnabled &&
+                    x.MfaSecretProtected == original)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.MfaSecretProtected, replacement),
+                    cancellationToken) == 1;
+        }
 
         var hash = HashRecoveryCode(code);
         var recovery = await context.MfaRecoveryCodes
@@ -110,13 +144,24 @@ public class MfaService(
                 mutation,
                 cancellationToken);
 
-    private bool VerifyTotp(string protectedSecret, string code)
+    private bool VerifyTotp(string protectedSecret, string code, out string? replacement)
     {
+        replacement = null;
         var normalizedCode = code.Replace(" ", "");
         if (normalizedCode.Length != 6 || !normalizedCode.All(char.IsDigit) || !int.TryParse(normalizedCode, out var supplied)) return false;
-        var secret = Base32Decode(_protector.Unprotect(protectedSecret));
+        var isolatedPayload = protectedSecret.StartsWith(IsolatedPrefix, StringComparison.Ordinal);
+        // A versioned ciphertext must never be retried against the legacy host ring.
+        var protector = isolatedPayload ? (_isolated ? _protector : null)
+            : (_isolated ? _legacyProtector : _protector);
+        if (protector is null) return false;
+        string encoded;
+        try { encoded = protector.Unprotect(isolatedPayload ? protectedSecret[IsolatedPrefix.Length..] : protectedSecret); }
+        catch (CryptographicException) { return false; }
+        var secret = Base32Decode(encoded);
         var counter = DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30;
-        return Enumerable.Range(-1, 3).Any(offset => ComputeTotp(secret, counter + offset) == supplied);
+        if (!Enumerable.Range(-1, 3).Any(offset => ComputeTotp(secret, counter + offset) == supplied)) return false;
+        if (_isolated && !isolatedPayload) replacement = ProtectSecret(encoded);
+        return true;
     }
 
     private static int ComputeTotp(byte[] secret, long counter)

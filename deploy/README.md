@@ -47,6 +47,26 @@ The generated loopback-only Compose profiles explicitly set `Authentication:Allo
 
 For network-exposed deployments set `Authentication:AllowLoopbackHttp=false` (the default), use HTTPS, and configure trusted forwarding so ASP.NET Core sees the correct external scheme and host. HsSqlAgent checks ASP.NET Core's resolved request scheme, not raw Forwarded or X-Forwarded-Proto values. Configure trusted proxy forwarding before HsSqlAgent middleware; the application does not configure proxy trust for you. Direct HTTP on these protected surfaces returns 403 without redirect. The caller must use HTTPS from the first request; rejecting HTTP cannot undo a credential already sent over plaintext. Webhook callbacks and outbound provider TLS are separate controls. Persist and protect the Data Protection keys and Admin Store across restarts, and share the appropriate keys and identity state between authorized replicas. Existing local configuration files are not overwritten by initialization; explicitly enable the local exception only for genuinely loopback-only installations.
 
+## Authentication key ring and upgrade
+
+When `EnterpriseIdentity:DataProtectionKeyPath` is configured, built-in cookies, OIDC state/nonce and MFA share one isolated provider. Keep the path on durable storage and the application name stable across replicas of the same deployment. Use a different ring and application name for each independent deployment. If no path is configured, the legacy host provider remains in use.
+
+For production, provision an RSA private-key PFX on a restricted read-only secret mount, separate from the writable ring. Configure for example:
+
+```json
+"EnterpriseIdentity": {
+  "DataProtectionKeyPath": "/app/data/data-protection-keys",
+  "DataProtectionApplicationName": "HsSqlAgent",
+  "DataProtectionCertificate": { "Path": "/run/secrets/dp.pfx" },
+  "DataProtectionPreviousCertificates": [],
+  "AllowLegacyMfaProtection": true
+}
+```
+
+Supply `EnterpriseIdentity__DataProtectionCertificate__Password` through protected configuration. Mount the PFX at the configured path in every authorized replica; the standard Compose file does not provision this certificate. To rotate the wrapping certificate, deploy the replacement as the current certificate and keep the old private-key PFX in `DataProtectionPreviousCertificates` (each entry has `Path` and a separately supplied `Password`). Native Data Protection encrypts newly generated keys with the active certificate; it does not re-encrypt existing XML or immediately regenerate every key. Back up and restore the entire ring and retained certificates, keep previous certificates until all dependent keys/payloads have safely retired, and verify restart/decryption before removing them. Existing plaintext XML must be treated as sensitive and reviewed for a controlled key/data migration. A configured certificate is not proof that all historical keys are encrypted.
+
+During a coordinated upgrade preserve the original Host Data Protection ring and discriminator as well as the new isolated ring. Legacy MFA ciphertext is upgraded only after a valid TOTP (or during successful enrollment confirmation); new ciphertext is versioned and cannot fall back to the old ring. Recovery codes alone do not migrate it. Disable `AllowLegacyMfaProtection` only after all legacy secrets are migrated or safely re-enrolled. If the host ring is lost, use the existing controlled account recovery and MFA re-enrollment process; do not bypass MFA. In-flight OIDC login may need to restart. Do not run older binaries against migrated MFA data; prepare verified backup/recovery before rollout. Runtime Doctor is a configuration check, not an at-rest or recovery attestation.
+
 ## Production lifecycle
 
 | Endpoint | Contract |
