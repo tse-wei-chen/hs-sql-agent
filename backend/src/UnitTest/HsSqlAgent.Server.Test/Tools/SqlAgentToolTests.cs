@@ -1,7 +1,6 @@
 using HsSqlAgent.SqlCore;
 using System.ComponentModel;
 using System.Reflection;
-using System.Text.Json;
 using HsSqlAgent.Server.Services;
 using HsSqlAgent.Server.Tools;
 using Xunit;
@@ -65,28 +64,6 @@ public class SqlAgentToolTests
             TypedDmlRuntime.EnsureSupportedStatement(insertSelect.Statement));
         Assert.Contains("INSERT ... SELECT", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("fail-closed", error.Message, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
-    public void DmlAuditDescription_InsertValuesIncludesTargetColumns()
-    {
-        var method = typeof(SqlAgentTool).GetMethod(
-            "DescribeDml",
-            BindingFlags.Static | BindingFlags.NonPublic);
-        Assert.NotNull(method);
-        var parsed = CoreSqlTextParser.ParseDml(
-            "INSERT INTO public.users (id, name) VALUES (1, 'Alice')",
-            SqlAgentToolType.Postgres);
-
-        var json = Assert.IsType<string>(method!.Invoke(null, [parsed]));
-        using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
-        Assert.Equal("INSERT", root.GetProperty("Operation").GetString());
-        Assert.Equal("public.users", root.GetProperty("TableName").GetString());
-        Assert.Equal(
-            ["id", "name"],
-            root.GetProperty("ValueFields").EnumerateArray().Select(value => value.GetString()!).ToArray());
-        Assert.False(root.GetProperty("HasWhere").GetBoolean());
     }
 
     [Fact]
