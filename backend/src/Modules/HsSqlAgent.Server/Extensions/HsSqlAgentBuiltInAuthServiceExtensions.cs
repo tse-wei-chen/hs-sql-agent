@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.Extensions.Options;
 using System.Text;
 using Auth.Service.Interfaces;
 using Auth.Service.Data;
@@ -71,22 +74,47 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
 
         services.AddAuthDatabase(adminStore.Provider, adminStore.ConnectionString);
         services.AddDataProtection();
+        var identityProtection = options.EnterpriseIdentity;
         Lazy<IDataProtectionProvider>? isolatedDataProtectionProvider = null;
-        if (!string.IsNullOrWhiteSpace(options.EnterpriseIdentity.DataProtectionKeyPath))
+        var hasKeyPath = !string.IsNullOrWhiteSpace(identityProtection.DataProtectionKeyPath);
+        var hasCertificate = !string.IsNullOrWhiteSpace(identityProtection.DataProtectionCertificate.Path);
+        if ((!hasKeyPath && (hasCertificate || identityProtection.DataProtectionPreviousCertificates.Count != 0)) ||
+            (!hasCertificate && identityProtection.DataProtectionPreviousCertificates.Count != 0) ||
+            (hasKeyPath && string.IsNullOrWhiteSpace(identityProtection.DataProtectionApplicationName)))
+            throw new InvalidOperationException("Data Protection certificates require a persistent key path, active certificate and application name.");
+        if (hasKeyPath)
         {
-            var keyPath = Path.GetFullPath(options.EnterpriseIdentity.DataProtectionKeyPath, AppContext.BaseDirectory);
-            // Configuration-only registration must not create files or keys.
-            // Actual authentication options initialize the same isolated provider.
+            var keyPath = Path.GetFullPath(identityProtection.DataProtectionKeyPath, AppContext.BaseDirectory);
+            // Keep registration side-effect free; authenticate using a single isolated provider.
             isolatedDataProtectionProvider = new Lazy<IDataProtectionProvider>(() =>
-                DataProtectionProvider.Create(Directory.CreateDirectory(keyPath),
-                    dataProtection => dataProtection.SetApplicationName("HsSqlAgent")));
+            {
+                var certificate = hasCertificate ? LoadProtectionCertificate(identityProtection.DataProtectionCertificate) : null;
+                var previous = identityProtection.DataProtectionPreviousCertificates.Select(LoadProtectionCertificate).ToArray();
+                return DataProtectionProvider.Create(Directory.CreateDirectory(keyPath), dataProtection =>
+                {
+                    dataProtection.SetApplicationName(identityProtection.DataProtectionApplicationName);
+                    if (certificate is not null)
+                    {
+                        dataProtection.ProtectKeysWithCertificate(certificate);
+                        dataProtection.UnprotectKeysWithAnyCertificate([certificate, .. previous]);
+                    }
+                });
+            });
         }
 
         services.AddScoped<IMemberService, MemberService>();
         services.AddScoped<IRoleService, RoleService>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IEnterpriseIdentityService, EnterpriseIdentityService>();
-        services.AddScoped<IMfaService, MfaService>();
+        if (isolatedDataProtectionProvider is null)
+            services.AddScoped<IMfaService, MfaService>();
+        else
+            services.AddScoped<IMfaService>(sp => new MfaService(
+                sp.GetRequiredService<IAuthContext>(),
+                isolatedDataProtectionProvider.Value,
+                sp.GetRequiredService<IOptions<EnterpriseIdentitySettings>>(),
+                sp.GetService<IAuthRuntimeStateCache>(),
+                identityProtection.AllowLegacyMfaProtection ? sp.GetRequiredService<IDataProtectionProvider>() : null));
         services.AddScoped<IPasswordResetService, PasswordResetService>();
         services.AddScoped<ITokenRevocationService, TokenRevocationService>();
         services.AddSingleton<IAuthRuntimeStateCache, AuthRuntimeStateCache>();
@@ -315,6 +343,7 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                 foreach (var scope in source.Scopes) oidc.Scope.Add(scope);
                 if (isolatedDataProtectionProvider is not null)
                 {
+                    oidc.DataProtectionProvider = isolatedDataProtectionProvider.Value;
                     oidc.StateDataFormat = new PropertiesDataFormat(
                         isolatedDataProtectionProvider.Value.CreateProtector("HsSqlAgent.Server", "OidcState", "v1"));
                 }
@@ -331,4 +360,30 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
 
         return builder;
     }
+
+    private static X509Certificate2 LoadProtectionCertificate(DataProtectionCertificateOptions options)
+    {
+        try
+        {
+            var path = Path.GetFullPath(options.Path, AppContext.BaseDirectory);
+#if NET9_0_OR_GREATER
+            var certificate = X509CertificateLoader.LoadPkcs12FromFile(path, options.Password, X509KeyStorageFlags.EphemeralKeySet);
+#else
+            var certificate = new X509Certificate2(path, options.Password, X509KeyStorageFlags.EphemeralKeySet);
+#endif
+            using var rsa = certificate.GetRSAPrivateKey();
+            if (rsa is null)
+            {
+                certificate.Dispose();
+                throw new CryptographicException("An RSA private key is required.");
+            }
+            return certificate;
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Do not include certificate paths, passwords or native exception text.
+            throw new InvalidOperationException("The configured Data Protection certificate could not be loaded.");
+        }
+    }
+
 }
