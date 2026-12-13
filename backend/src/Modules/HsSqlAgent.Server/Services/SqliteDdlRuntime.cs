@@ -138,15 +138,13 @@ public sealed class SqliteDdlRuntime(
             try { decision = await approvalProvider!.RequestAsync(request, cancellationToken); }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             { return Deny("ddl.approval_cancelled", "DDL approval cancelled.", preview); }
-            if (decision is null || decision.RequestId != nonce
-                || decision.ApprovalFingerprint != approvalFingerprint)
+            var approval = DdlApprovalDecisionPolicy.Evaluate(decision, nonce, approvalFingerprint, actor.PrincipalIdentity);
+            if (approval == DdlApprovalVerdict.Mismatch)
                 return Deny("ddl.approval_mismatch", "DDL approval does not match exact physical evidence.", preview);
-            if (decision.State == DdlApprovalState.Pending)
+            if (approval == DdlApprovalVerdict.Pending)
                 return new(DdlRuntimeStatus.Pending, preview,
                     "Pending approval is not executable; submit a new request and re-preview.");
-            if (decision.State != DdlApprovalState.Approved
-                || string.IsNullOrWhiteSpace(decision.ApproverIdentity)
-                || decision.ApproverIdentity == actor.PrincipalIdentity)
+            if (approval != DdlApprovalVerdict.Approved)
                 return Deny("ddl.approval_denied", "Independent DDL approval not granted.", preview);
             if (_time.GetUtcNow() >= expires)
                 return Deny("ddl.approval_expired", "DDL approval expired; re-preview required.", preview);

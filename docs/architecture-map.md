@@ -183,6 +183,11 @@ Provider owners in Server/Services: [Postgres](../backend/src/Modules/HsSqlAgent
 [SQLite](../backend/src/Modules/HsSqlAgent.Server/Services/SqliteDdlRuntime.cs),
 [Oracle](../backend/src/Modules/HsSqlAgent.Server/Services/OracleDdlRuntime.cs),
 [Firebird](../backend/src/Modules/HsSqlAgent.Server/Services/FirebirdDdlRuntime.cs).
+All six runtimes and the PostgreSQL batch path share
+[DdlApprovalDecisionPolicy](../backend/src/Modules/HsSqlAgent.Server/Services/DdlApprovalDecisionPolicy.cs)
+for exact challenge binding, pending handling and independent approver validation.
+This verdict alone is not execution authorization: expiry, current policy,
+physical identity and provider-specific execution checks remain mandatory.
 Do not assume equal batch, transactional or recovery semantics.
 Inspect the provider implementation and its physical tests before changing it.
 

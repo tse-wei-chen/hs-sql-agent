@@ -255,6 +255,41 @@ public sealed class SqliteDdlLiveTests : IAsyncLifetime
         Assert.False(await HasTableAsync("widgets"));
     }
 
+    [Theory]
+    [InlineData("null", DdlRuntimeStatus.Rejected, "ddl.approval_mismatch")]
+    [InlineData("wrong-request", DdlRuntimeStatus.Rejected, "ddl.approval_mismatch")]
+    [InlineData("pending", DdlRuntimeStatus.Pending, null)]
+    [InlineData("self", DdlRuntimeStatus.Rejected, "ddl.approval_denied")]
+    [InlineData("blank", DdlRuntimeStatus.Rejected, "ddl.approval_denied")]
+    public async Task UnusableApprovalDecision_NeverCreatesTable(
+        string scenario, DdlRuntimeStatus expectedStatus, string? expectedCode)
+    {
+        var runtime = new SqliteDdlRuntime(Enabled());
+        var approval = new Approval((request, _) =>
+        {
+            var valid = new DdlApprovalDecision(DdlApprovalState.Approved,
+                request.RequestId, request.ApprovalFingerprint, "reviewer:human");
+            return ValueTask.FromResult<DdlApprovalDecision>(scenario switch
+            {
+                "null" => null!,
+                "wrong-request" => valid with { RequestId = "another-request" },
+                "pending" => valid with { State = DdlApprovalState.Pending },
+                "self" => valid with { ApproverIdentity = request.PrincipalIdentity },
+                "blank" => valid with { ApproverIdentity = " " },
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            });
+        });
+
+        var result = await runtime.RunAsync(_provider.Object, _connectionString,
+            "CREATE TABLE main.widgets (id INTEGER)", Actor(), false, approval,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(expectedStatus, result.Status);
+        Assert.Equal(expectedCode, result.ErrorCode);
+        Assert.False(result.CommitConfirmed);
+        Assert.False(await HasTableAsync("widgets"));
+    }
+
     [Fact]
     public async Task PhysicalObjectCollision_DiffersOnlyByAsciiCase_IsRejected()
     {
