@@ -71,6 +71,11 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
         var services = builder.Services;
         if (string.IsNullOrWhiteSpace(options.Jwt.SecretKey) || Encoding.UTF8.GetByteCount(options.Jwt.SecretKey) < 32)
             throw new InvalidOperationException("BuiltInAuth Jwt SecretKey must be at least 32 bytes.");
+        var secretConflict = SigningSecretPolicy.FindConflict(
+            builder.GetRequiredOptions<HsSqlAgentRuntimeOptions>().SecretProtection,
+            options.Jwt.SecretKey,
+            builder.IsRegistered("mcp") ? builder.GetRequiredOptions<McpOptions>().HmacSecretKey : null);
+        if (secretConflict is not null) throw new InvalidOperationException(secretConflict);
 
         services.AddAuthDatabase(adminStore.Provider, adminStore.ConnectionString);
         services.AddDataProtection();

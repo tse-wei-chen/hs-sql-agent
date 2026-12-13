@@ -158,6 +158,48 @@ public class ComposableRegistrationTests
         Assert.Contains(services, descriptor => descriptor.ServiceType == typeof(Admin.Service.Data.AdminContext));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SigningSecrets_RejectReuseRegardlessOfRegistrationOrder(bool authFirst)
+    {
+        var options = CreateOptions();
+        options.JwtSecretKey = options.HmacSecretKey;
+        var services = new ServiceCollection();
+        var builder = services.AddHsSqlAgentCore(options);
+        if (authFirst) builder.AddHsSqlAgentBuiltInAuth();
+        else builder.AddHsSqlAgentMcp();
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+        {
+            if (authFirst) builder.AddHsSqlAgentMcp();
+            else builder.AddHsSqlAgentBuiltInAuth();
+        });
+        Assert.DoesNotContain(options.HmacSecretKey, error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SigningSecrets_RejectReuseOfRetainedProtectionMaterial(bool auth)
+    {
+        var options = CreateOptions();
+        var raw = new string('r', 32);
+        var encoded = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(raw));
+        options.SecretProtection.DatabasePasswords.Keys.Add("retired", encoded);
+        if (auth) options.JwtSecretKey = raw;
+        else options.HmacSecretKey = encoded;
+
+        var builder = new ServiceCollection().AddHsSqlAgentCore(options);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+        {
+            if (auth) builder.AddHsSqlAgentBuiltInAuth();
+            else builder.AddHsSqlAgentMcp();
+        });
+        Assert.DoesNotContain(raw, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(encoded, error.Message, StringComparison.Ordinal);
+    }
+
     private static HsSqlAgentServiceOptions CreateOptions() => new()
     {
         AdminConnectionString = "Data Source=:memory:",
