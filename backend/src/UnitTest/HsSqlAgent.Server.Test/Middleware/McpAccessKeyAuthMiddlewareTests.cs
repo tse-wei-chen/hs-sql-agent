@@ -246,22 +246,31 @@ public class McpAccessKeyAuthMiddlewareTests
         _keyServiceMock.Verify(k => k.ValidateAsync("key", It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
-    [Fact]
-    public async Task InvokeAsync_PreviousPositiveAdmissionCannotAuthorizeRevokedKey()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvokeAsync_PreviousPositiveAdmissionCannotAuthorizeRevokedKey(bool publishedConstructor)
     {
         var context = new DefaultHttpContext();
         context.Request.Headers.Authorization = "Bearer revoked-key";
         context.Response.Body = new MemoryStream();
+        var middleware = publishedConstructor
+            ? new McpAccessKeyAuthMiddleware(_keyServiceMock.Object, _auditServiceMock.Object,
+                _lastUsedQueueMock.Object, new Mock<ICacheService>(MockBehavior.Strict).Object,
+                _dbSetterServiceMock.Object, _cryptoServiceMock.Object,
+                Options.Create(new McpKeySettings { HmacSecretKey = new string('s', 32) }),
+                _loggerMock.Object)
+            : _middleware;
         _keyServiceMock.SetupSequence(k => k.ValidateAsync("revoked-key", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new McpAccessKeyValidationResult { IsValid = true, KeyId = 42 })
             .ReturnsAsync(new McpAccessKeyValidationResult { IsValid = false, Reason = "Key revoked." });
         var prior = new DefaultHttpContext();
         prior.Request.Headers.Authorization = "Bearer revoked-key";
         prior.Response.Body = new MemoryStream();
-        await _middleware.InvokeAsync(prior, _ => Task.CompletedTask);
+        await middleware.InvokeAsync(prior, _ => Task.CompletedTask);
         Assert.Equal(StatusCodes.Status200OK, prior.Response.StatusCode);
         var admitted = false;
-        await _middleware.InvokeAsync(context, _ => { admitted = true; return Task.CompletedTask; });
+        await middleware.InvokeAsync(context, _ => { admitted = true; return Task.CompletedTask; });
         Assert.False(admitted);
         Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
     }

@@ -5,6 +5,7 @@ using Admin.Service.Models;
 using Common.Interfaces;
 using Common.Models;
 using HsSqlAgent.Server.Background;
+using Microsoft.Extensions.Options;
 using SqlAgent.Service.Interfaces;
 
 namespace HsSqlAgent.Server.Middleware;
@@ -17,6 +18,21 @@ public class McpAccessKeyAuthMiddleware(
     ICryptoService cryptoService,
     ILogger<McpAccessKeyAuthMiddleware> logger) : IMiddleware
 {
+    // Preserve the published constructor for existing binary/source consumers.
+    // Cache and signing options are intentionally not used for authorization.
+    public McpAccessKeyAuthMiddleware(
+        IMcpAccessKeyService keyService,
+        IAuditService auditService,
+        IMcpAccessKeyLastUsedQueue lastUsedQueue,
+        ICacheService cache,
+        IDbSetterService dbSetterService,
+        ICryptoService cryptoService,
+        IOptions<McpKeySettings> mcpKeySettings,
+        ILogger<McpAccessKeyAuthMiddleware> logger)
+        : this(keyService, auditService, lastUsedQueue, dbSetterService, cryptoService, logger)
+    {
+    }
+
     private static readonly byte[] UnauthorizedResponseBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = "Invalid MCP access key." }));
     private static readonly byte[] MissingKeyResponseBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = "Missing MCP access key." }));
     private static readonly byte[] ForbiddenResponseBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = "Origin not allowed." }));
