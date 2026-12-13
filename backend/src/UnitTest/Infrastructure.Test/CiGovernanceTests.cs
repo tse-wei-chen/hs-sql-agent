@@ -137,7 +137,9 @@ public sealed class CiGovernanceTests
     [InlineData("impostor-job", true)]
     [InlineData("failed-job", true)]
     [InlineData("skipped-job", true)]
+    [InlineData("selective-push", true)]
     [InlineData("manual-full", false)]
+    [InlineData("manual-after-selective-push", false)]
     [InlineData("manual-after-failed-push", true)]
     public void MainHeadGate_RejectsStaleWrongOrIncompleteCi(string scenario, bool rejected)
     {
@@ -165,6 +167,7 @@ public sealed class CiGovernanceTests
     [InlineData("impostor-job")]
     [InlineData("failed-job")]
     [InlineData("skipped-job")]
+    [InlineData("selective-push")]
     [InlineData("api-failure")]
     [InlineData("missing-artifact")]
     [InlineData("expired-artifact")]
@@ -173,6 +176,16 @@ public sealed class CiGovernanceTests
         using var fixture = new Fixture();
         Assert.Throws<GovernanceException>(() => ReleaseEvidence.DevelopCandidate(Root, Path.Combine(fixture.Root, "report.json"),
             "refs/heads/develop", Identity, new FakeGitHub { Branch = "develop", Scenario = scenario }));
+    }
+
+    [Fact]
+    public void DevelopCandidate_AcceptsFullManualRunAfterSuccessfulSelectivePush()
+    {
+        using var fixture = new Fixture();
+        var report = ReleaseEvidence.DevelopCandidate(Root, Path.Combine(fixture.Root, "report.json"),
+            "refs/heads/develop", Identity, new FakeGitHub { Branch = "develop", Scenario = "manual-after-selective-push" });
+        Assert.Equal(102L, report["testsRunId"]!.GetValue<long>());
+        Assert.Equal(ReleaseEvidence.RequiredJobs.Length, report["testsJobsPassed"]!.GetValue<int>());
     }
 
     [Fact]
@@ -310,7 +323,7 @@ public sealed class CiGovernanceTests
                     ["status"] = status, ["conclusion"] = conclusion };
                 var runs = new JsonArray();
                 if (Scenario != "missing-run") runs.Add(Run(100, conclusion: Scenario == "manual-after-failed-push" ? "failure" : "success"));
-                if (Scenario is "manual-full" or "manual-after-failed-push") runs.Add(Run(102, eventName: "workflow_dispatch"));
+                if (Scenario is "manual-full" or "manual-after-failed-push" or "manual-after-selective-push") runs.Add(Run(102, eventName: "workflow_dispatch"));
                 if (Scenario == "newer-failed") runs.Add(Run(101, conclusion: "failure"));
                 if (Scenario == "newer-pending") runs.Add(Run(101, status: "in_progress"));
                 return new JsonObject { ["workflow_runs"] = runs };
@@ -318,7 +331,11 @@ public sealed class CiGovernanceTests
             if (path.Contains("/jobs?", StringComparison.Ordinal))
             {
                 var jobs = new JsonArray();
-                foreach (var name in ReleaseEvidence.RequiredJobs.Skip(Scenario == "missing-job" ? 1 : 0))
+                // A successful daily run can contain only its routing and gate jobs.
+                var selective = path.Contains("/runs/100/jobs", StringComparison.Ordinal)
+                    && Scenario is ("selective-push" or "manual-after-selective-push");
+                var names = selective ? new[] { "changes", "ci-gate" } : ReleaseEvidence.RequiredJobs;
+                foreach (var name in names.Skip(Scenario == "missing-job" ? 1 : 0))
                     jobs.Add(new JsonObject { ["name"] = Scenario == "impostor-job" && jobs.Count == 0 ? "impostor" : name, ["status"] = "completed", ["conclusion"] = Scenario == "failed-job" ? "failure" : Scenario == "skipped-job" ? "skipped" : "success" });
                 return new JsonObject { ["total_count"] = jobs.Count, ["jobs"] = jobs };
             }
