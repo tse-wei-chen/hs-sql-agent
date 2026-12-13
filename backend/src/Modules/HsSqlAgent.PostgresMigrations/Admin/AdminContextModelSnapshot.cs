@@ -695,14 +695,17 @@ namespace HsSqlAgent.PostgresMigrations.Admin
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
 
                     b.Property<string>("AllowedTools")
+                        .IsConcurrencyToken()
                         .HasMaxLength(2048)
                         .HasColumnType("character varying(2048)");
 
                     b.Property<string>("BootstrapId")
+                        .IsConcurrencyToken()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
                     b.Property<string>("CorsAllowedOrigins")
+                        .IsConcurrencyToken()
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)");
 
@@ -714,15 +717,19 @@ namespace HsSqlAgent.PostgresMigrations.Admin
                         .HasColumnType("character varying(64)");
 
                     b.Property<int?>("DbManagementId")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.Property<DateTime?>("ExpiresAt")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<bool>("IsActive")
+                        .IsConcurrencyToken()
                         .HasColumnType("boolean");
 
                     b.Property<string>("KeyHash")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
@@ -736,14 +743,17 @@ namespace HsSqlAgent.PostgresMigrations.Admin
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Name")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
                     b.Property<int?>("PermitLimitOverride")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.Property<string>("RateLimitMode")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .ValueGeneratedOnAdd()
                         .HasMaxLength(16)
@@ -751,20 +761,28 @@ namespace HsSqlAgent.PostgresMigrations.Admin
                         .HasDefaultValue("Inherit");
 
                     b.Property<DateTime?>("RevokedAt")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("RevokedBy")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<DateTime?>("RotatedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("SqlProvider")
+                        .IsConcurrencyToken()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
                     b.Property<string>("TableWhitelist")
+                        .IsConcurrencyToken()
                         .HasColumnType("text");
 
                     b.Property<int?>("WindowSecondsOverride")
+                        .IsConcurrencyToken()
                         .HasColumnType("integer");
 
                     b.HasKey("Id");

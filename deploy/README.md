@@ -111,6 +111,12 @@ Use independent randomly generated values for built-in JWT, MCP HMAC, database-p
 
 These are coordinated operational procedures, not online secret rewrap or automatic disaster recovery.
 
+### MCP key lifecycle upgrade
+
+Upgrade every MCP authentication replica together before resuming traffic. New admissions read the authoritative Admin Store, including the bound database configuration, rather than trusting a positive validation cache. Old replicas can still accept stale snapshots and are not supported in a mixed-version rollout. Keep the Admin Store available and monitor admission latency and database load. This does not cancel SQL already admitted before a change.
+
+A rotated predecessor retains only its original, shortened grace expiry; it cannot be rotated again or edited. Revoke it explicitly or let it expire. Existing historical grace predecessors have no reliable rotation marker in the old schema: inventory and revoke/reissue them before resuming traffic. The new nullable marker does not invent historical rotation evidence.
+
 ## Existing deployments
 
 The previous Compose mappings are preserved in `docker-compose.legacy.yml` and `docker-compose.distributed.legacy.yml`; legacy examples are in `deploy/legacy/`. These are temporary migration references, not recommended for fresh installs. Keep the original checkout and image tag available for rollback; pin the existing compatible image explicitly for distributed legacy deployment. Standalone legacy Compose retains its original source-build behavior. Do not combine legacy and new services in one Compose project.

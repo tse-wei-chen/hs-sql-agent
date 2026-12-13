@@ -22,6 +22,7 @@ public class McpAccessKey
     public DateTime CreatedAt { get; set; }
     public string? CreatedBy { get; set; }
     public string? BootstrapId { get; set; }
+    public DateTime? RotatedAt { get; set; }
     public DateTime? RevokedAt { get; set; }
     public string? RevokedBy { get; set; }
 }
