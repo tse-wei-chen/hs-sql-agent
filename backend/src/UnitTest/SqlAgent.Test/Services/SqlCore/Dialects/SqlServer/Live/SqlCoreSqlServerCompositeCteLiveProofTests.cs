@@ -12,11 +12,19 @@ using Xunit;
 
 namespace SqlAgent.Test.Services;
 
+// These tests repeatedly mutate and attest the shared SQL Server catalog.
+// Unique table names do not isolate sys.* locks from concurrent test classes.
+[CollectionDefinition("SQL Server composite CTE catalog", DisableParallelization = true)]
+public sealed class SqlServerCompositeCteCatalogCollection
+{
+}
+
 /// <summary>
 /// G7/M02: physical two-column INT UNIQUE proof must bind the exact ordered
 /// index, both unchanged CTE projections and both mandatory target equalities.
 /// Static Catalog cardinality is intentionally never an execution authority.
 /// </summary>
+[Collection("SQL Server composite CTE catalog")]
 public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
 {
     [Theory]

@@ -3,7 +3,9 @@ using Admin.Service.Interfaces;
 using Admin.Service.Models;
 using Common.Interfaces;
 using HsSqlAgent.Server.Authorization;
+using HsSqlAgent.Server.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SqlAgent.Service.Factories;
 
@@ -15,6 +17,7 @@ public class DbManagementController(
     IDbManagementService dbManagementService,
     IAuditService auditService) : ControllerBase
 {
+    [ManagementApiOperation]
     [HttpPost]
     [ProducesResponseType(typeof(DbManagementVM), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -33,6 +36,7 @@ public class DbManagementController(
         return Ok(result);
     }
 
+    [ManagementApiOperation(DatabaseRouteParameter = "id")]
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(DbManagementVM), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -43,12 +47,20 @@ public class DbManagementController(
         return result == null ? NotFound() : Ok(result);
     }
 
+    [ManagementApiOperation(DatabaseCollection = true)]
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<DbManagementVM>), StatusCodes.Status200OK)]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetAllDbs(CancellationToken cancellationToken)
-        => Ok(await dbManagementService.GetAllDbsAsync(cancellationToken));
+    {
+        var databases = await dbManagementService.GetAllDbsAsync(cancellationToken);
+        if (HttpContext?.Items.TryGetValue(typeof(ValidManagementApiKey), out var authority) == true &&
+            authority is ValidManagementApiKey scoped)
+            return Ok(databases.Where(db => scoped.DatabaseIds.Contains(db.Id)).ToArray());
+        return Ok(databases);
+    }
 
+    [ManagementApiOperation]
     [HttpPut("{id}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -57,11 +69,19 @@ public class DbManagementController(
     {
         if (request is null || string.IsNullOrWhiteSpace(request.Name))
             return BadRequest("Name is required.");
-        await dbManagementService.UpdateDbAsync(id, request, cancellationToken);
+        try
+        {
+            await dbManagementService.UpdateDbAsync(id, request, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict("The database connection changed concurrently. Reload it before editing.");
+        }
         await auditService.WriteLogAsync("db.management.updated", id.ToString(), "success", $"Name: {request.Name}", cancellationToken);
         return NoContent();
     }
 
+    [ManagementApiOperation]
     [HttpDelete("{id}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [HasPermission("/runtime/db-management", "delete")]
@@ -72,6 +92,7 @@ public class DbManagementController(
         return NoContent();
     }
 
+    [ManagementApiOperation(DatabaseRouteParameter = "id")]
     [HttpGet("{id}/schemas")]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetSchemas(
@@ -90,6 +111,7 @@ public class DbManagementController(
         return Ok(await provider.Metadata.GetSchemasAsync(connectionString, cancellationToken));
     }
 
+    [ManagementApiOperation(DatabaseRouteParameter = "id")]
     [HttpGet("{id}/tables")]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetTables(
@@ -111,6 +133,7 @@ public class DbManagementController(
             cancellationToken));
     }
 
+    [ManagementApiOperation(DatabaseRouteParameter = "id")]
     [HttpGet("{id}/columns")]
     [HasPermission("/runtime/db-management", "view")]
     public async Task<IActionResult> GetColumns(

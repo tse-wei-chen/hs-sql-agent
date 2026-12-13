@@ -1,0 +1,6 @@
+# The Kubernetes reference uses the project's existing GHCR release registry.
+# Registry-level trust is not publisher trust: CI separately enforces the
+# exact first-party repository for all containers in the rendered reference.
+ksv0125:
+  trusted_registries:
+    - ghcr.io

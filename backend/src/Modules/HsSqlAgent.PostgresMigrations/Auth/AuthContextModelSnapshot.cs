@@ -344,6 +344,7 @@ namespace HsSqlAgent.PostgresMigrations.Auth
                         .HasColumnType("character varying(64)");
 
                     b.Property<DateTime?>("UsedAt")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");

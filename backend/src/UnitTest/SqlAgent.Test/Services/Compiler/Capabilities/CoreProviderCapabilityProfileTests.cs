@@ -84,6 +84,37 @@ public sealed class CoreProviderCapabilityProfileTests
             StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Facade_ParsedProfileMismatchWinsOverNegativeCompatibility(bool source)
+    {
+        var parsed = CoreSqlTextParser.ParseQuery("SELECT 1", SqlAgentToolType.Postgres);
+        var invalid = new SqlProviderCapabilityProfile(SqlAgentToolType.MySQL, CompatibilityLevel: -1);
+        if (source)
+            parsed.SourceProfile = invalid;
+
+        var error = Assert.Throws<ArgumentException>(() =>
+            HsSqlAgent.SqlCore.SqlCoreFacade.CompileQuery(
+                parsed, SqlAgentToolType.Postgres,
+                new SqlPlanValidationContext("policy-v1"), new SqlExecutionPlanPolicy(),
+                source ? null : invalid));
+        Assert.Equal(source ? "sourceProfile" : "targetProfile", error.ParamName);
+        Assert.Contains("declares provider MySQL", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Facade_ParsedNegativeCompatibilityPreservesArgumentBoundary()
+    {
+        var parsed = CoreSqlTextParser.ParseDml("DELETE FROM users WHERE id = 1", SqlAgentToolType.Postgres);
+        parsed.SourceProfile = new SqlProviderCapabilityProfile(SqlAgentToolType.Postgres, CompatibilityLevel: -1);
+
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            HsSqlAgent.SqlCore.SqlCoreFacade.CompileDml(
+                parsed, SqlAgentToolType.Postgres, new SqlPlanValidationContext("policy-v1")));
+        Assert.Equal("sourceProfile", error.ParamName);
+    }
+
     [Fact]
     public void Profile_SessionMetadataLookup_IsCaseInsensitive()
     {

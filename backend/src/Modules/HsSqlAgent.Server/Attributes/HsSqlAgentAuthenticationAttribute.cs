@@ -20,10 +20,13 @@ public abstract class HsSqlAgentAuthenticationAttribute(
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var authentication = await context.HttpContext.AuthenticateAsync(authenticationScheme);
+        var scheme = authenticationScheme == HsSqlAgentAuthenticationSchemes.Bearer && requiredTokenType == "access"
+            ? BrowserAdminAuthentication.SelectAccessScheme(context.HttpContext)
+            : authenticationScheme;
+        var authentication = await context.HttpContext.AuthenticateAsync(scheme);
         if (!authentication.Succeeded || authentication.Principal is null)
         {
-            context.Result = new ChallengeResult(authenticationScheme);
+            context.Result = new ChallengeResult(scheme);
             return;
         }
 
@@ -35,7 +38,7 @@ public abstract class HsSqlAgentAuthenticationAttribute(
                 requiredTokenType,
                 StringComparison.Ordinal))
         {
-            context.Result = new ForbidResult(authenticationScheme);
+            context.Result = new ForbidResult(scheme);
         }
     }
 }
@@ -48,3 +51,6 @@ public sealed class MfaChallengeAuthorizeAttribute()
 
 public sealed class ExternalLoginAuthorizeAttribute()
     : HsSqlAgentAuthenticationAttribute(HsSqlAgentAuthenticationSchemes.ExternalCookie);
+
+public sealed class BrowserSessionAuthorizeAttribute()
+    : HsSqlAgentAuthenticationAttribute(HsSqlAgentAuthenticationSchemes.BrowserSession);

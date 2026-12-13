@@ -110,7 +110,7 @@ public class CustomToolProxyTests
         Assert.DoesNotContain("execute_dml_sql", result, StringComparison.OrdinalIgnoreCase);
         _auditServiceMock.Verify(x => x.WriteEventAsync(
             "mcp.test_tool.executed", "test_tool", "failed",
-            It.IsAny<AuditEventContext>(), secret, It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<AuditEventContext>(), "Query execution failed. Check server diagnostics.", It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Theory]
@@ -318,14 +318,16 @@ public class CustomToolProxyTests
         Assert.Contains("does not support", result, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
-    public async Task Execute_InsertValuesCustomTool_ReachesInteractiveApprovalPreview()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Execute_InsertValuesDml_DeclinedApprovalPreservesAuditDefinition(bool builtIn)
     {
         var tool = new CustomSqlTool
         {
             Name = "insert_user",
             Type = "DML",
-            SqlTemplate = "INSERT INTO public.users (name) VALUES ('Alice')"
+            SqlTemplate = "INSERT INTO public.users (id, name) VALUES (1, 'Alice')"
         };
         _toolServiceMock.Setup(t => t.GetPublishedToolByNameAsync("insert_user", 42, It.IsAny<CancellationToken>()))
             .ReturnsAsync(tool);
@@ -346,25 +348,66 @@ public class CustomToolProxyTests
 
         var approval = new DecliningApprovalClient();
 
-        var dmlProxy = new CustomToolProxy(
-            "insert_user",
-            _toolServiceMock.Object,
-            _httpContextAccessorMock.Object,
-            _providerFactoryMock.Object,
-            _auditServiceMock.Object,
-            _queryValueParserMock.Object,
-            _securityPolicyRuntimeStateMock.Object,
-            _sqlConcurrencyLimiterMock.Object);
+        if (builtIn)
+        {
+            _httpContextAccessorMock.Object.HttpContext!.Items[Common.Models.McpContextItemKeys.AllowedTools] =
+                "execute_dml_sql";
+            var builtInTool = new SqlAgentTool(
+                _httpContextAccessorMock.Object,
+                _providerFactoryMock.Object,
+                _auditServiceMock.Object,
+                Mock.Of<IDbSemanticService>(),
+                _securityPolicyRuntimeStateMock.Object,
+                _sqlConcurrencyLimiterMock.Object,
+                dmlApprovalProvider: new ElicitationDmlApprovalProvider(approval));
 
-        var result = await dmlProxy.Execute(
-            JsonSerializer.SerializeToElement(new { }),
-            approval,
-            TestContext.Current.CancellationToken);
+            var result = await builtInTool.ExecuteDmlSql(
+                tool.SqlTemplate, null!, TestContext.Current.CancellationToken);
 
-        Assert.Contains("cancelled by user", result, StringComparison.OrdinalIgnoreCase);
+            Assert.False(result.Committed);
+            Assert.Equal("rejected", result.ApprovalDecision);
+            Assert.Contains("cancelled by user", result.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        else
+        {
+            var dmlProxy = new CustomToolProxy(
+                "insert_user",
+                _toolServiceMock.Object,
+                _httpContextAccessorMock.Object,
+                _providerFactoryMock.Object,
+                _auditServiceMock.Object,
+                _queryValueParserMock.Object,
+                _securityPolicyRuntimeStateMock.Object,
+                _sqlConcurrencyLimiterMock.Object);
+
+            var result = await dmlProxy.Execute(
+                JsonSerializer.SerializeToElement(new { }),
+                approval,
+                TestContext.Current.CancellationToken);
+
+            Assert.Contains("cancelled by user", result, StringComparison.OrdinalIgnoreCase);
+        }
         Assert.Equal(1, approval.ElicitCount);
         connections.Verify(x => x.Create("Host=localhost;Database=testdb"), Times.Exactly(2));
         metadata.VerifyNoOtherCalls();
+
+        var expectedEvent = builtIn ? "mcp.dml.executed" : "mcp.insert_user.executed";
+        var expectedTarget = builtIn ? "public.users" : "insert_user";
+        var expectedOperation = builtIn ? "INSERT" : "insert";
+        _auditServiceMock.Verify(x => x.WriteEventAsync(
+            expectedEvent, expectedTarget, "cancelled",
+            It.Is<AuditEventContext>(audit => audit.Operation == "insert"
+                && audit.ApprovalStatus == "declined"
+                && audit.Definition != null
+                && audit.Definition.Contains("\"StatementCount\":1")
+                && (builtIn != audit.Definition.Contains("\"ApprovalRequestId\":"))
+                && audit.Definition.Contains("\"Index\":1")
+                && audit.Definition.Contains("\"Operation\":\"" + expectedOperation + "\"")
+                && audit.Definition.Contains("\"TableName\":\"public.users\"")
+                && audit.Definition.Contains("\"ValueFields\":[\"id\",\"name\"]")
+                && audit.Definition.Contains("\"HasWhere\":false")
+                && !audit.Definition.Contains("Alice")),
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]

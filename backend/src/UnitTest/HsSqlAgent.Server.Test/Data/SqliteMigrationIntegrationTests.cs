@@ -33,6 +33,10 @@ public sealed class SqliteMigrationIntegrationTests
         await auth.Database.MigrateAsync(token);
         await context.GetService<IMigrator>().MigrateAsync("20261022190000_V3ApprovalDrainGate", token);
         await context.Database.ExecuteSqlRawAsync("""
+            INSERT INTO "McpAccessKeys" ("Name", "KeyPrefix", "KeyHash", "IsActive", "CreatedAt", "AllowedTools")
+            VALUES ('legacy-mcp', 'legacy-k', 'legacy-hash', 1, CURRENT_TIMESTAMP, 'get_tables');
+            """, token);
+        await context.Database.ExecuteSqlRawAsync("""
             INSERT INTO "DbManagement" ("Name", "PasswordHash", "CreatedAt", "UpdatedAt")
             VALUES ('old-1', 'legacy-ciphertext', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
                    ('old-2', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
@@ -51,6 +55,10 @@ public sealed class SqliteMigrationIntegrationTests
         Assert.Null(databases[1].PasswordHash);
         Assert.All(databases, db => Assert.Equal(32, db.SecretBindingId.Length));
         Assert.Equal(2, databases.Select(db => db.SecretBindingId).Distinct().Count());
+        var preservedMcp = await context.McpAccessKeys.AsNoTracking().SingleAsync(token);
+        Assert.Null(preservedMcp.RotatedAt);
+        Assert.Equal("legacy-hash", preservedMcp.KeyHash);
+        Assert.Equal("get_tables", preservedMcp.AllowedTools);
         Assert.False(context.Database.HasPendingModelChanges());
     }
 

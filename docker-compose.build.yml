@@ -1,0 +1,7 @@
+# Build the exact checked-out source instead of pulling a release image.
+services:
+  hs-sql-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    pull_policy: build

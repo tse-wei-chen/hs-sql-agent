@@ -239,18 +239,15 @@ public sealed partial class PostgresDdlRuntime
                 return BatchRejected("ddl.approval_failed",
                     "The independent whole-batch approval provider failed closed.", preview);
             }
-            if (decision is null
-                || decision.RequestId != nonce
-                || decision.ApprovalFingerprint != fingerprint)
+            var approval = DdlApprovalDecisionPolicy.Evaluate(decision, nonce, fingerprint, actor.PrincipalIdentity);
+            if (approval == DdlApprovalVerdict.Mismatch)
                 return BatchRejected("ddl.approval_mismatch",
                     "DDL batch approval is not bound to the exact physical, ordered plan.", preview);
-            if (decision.State == DdlApprovalState.Pending)
+            if (approval == DdlApprovalVerdict.Pending)
                 return new DdlRuntimeResult(DdlRuntimeStatus.Pending, null,
                     "Batch approval is pending; the ephemeral challenge cannot resume execution.")
                 { BatchPreview = preview };
-            if (decision.State != DdlApprovalState.Approved
-                || string.IsNullOrWhiteSpace(decision.ApproverIdentity)
-                || decision.ApproverIdentity == actor.PrincipalIdentity)
+            if (approval != DdlApprovalVerdict.Approved)
                 return BatchRejected("ddl.approval_denied",
                     "DDL batch requires a different independent human approver.", preview);
             if (_time.GetUtcNow() >= expiry)
@@ -381,6 +378,7 @@ public sealed partial class PostgresDdlRuntime
                     actualBefore = approved[i];
 
                 // Native SQL originates only from typed F# compiled command.
+                execToken.ThrowIfCancellationRequested();
                 startedNative = true;
                 await ExecuteHostSqlAsync(connection, transaction,
                     plan.Command.Sql, execToken);

@@ -1570,7 +1570,59 @@ module internal RewriteParser =
     and private parseExtract cursor =
         expectKeyword "EXTRACT" cursor
         expectSymbol '(' cursor
-        let fieldText = keywordOrIdentifierText cursor |> fun value -> value.Trim().ToUpperInvariant()
+        let fieldToken = cursor.Current
+        let sourceField = keywordOrIdentifierText cursor |> fun value -> value.Trim().ToUpperInvariant()
+        let fieldText =
+            match cursor.Dialect, sourceField with
+            | SourceDialect.Firebird, "WEEKDAY" -> "DOW"
+            // Preserve distinct day-of-year numbering across source dialects.
+            | SourceDialect.Firebird, "YEARDAY" -> "YEARDAY"
+            | source, "ISODOW" when source <> SourceDialect.PostgreSql ->
+                fail fieldToken "ISODOW is PostgreSQL-only source syntax."
+            | source, "ISOYEAR" when source <> SourceDialect.PostgreSql ->
+                fail fieldToken "ISOYEAR is PostgreSQL-only EXTRACT source syntax."
+            // Firebird source WEEKDAY has already canonicalized to DOW above.
+            // Other source dialects must not borrow PostgreSQL DOW grammar.
+            | source, "DOW" when source <> SourceDialect.PostgreSql ->
+                fail fieldToken "DOW is PostgreSQL-only EXTRACT source syntax; Firebird uses WEEKDAY."
+            | source, "DOY" when source <> SourceDialect.PostgreSql ->
+                fail fieldToken "DOY is PostgreSQL-only EXTRACT source syntax; Firebird uses YEARDAY."
+            | _, "YEARDAY" ->
+                fail fieldToken "YEARDAY is Firebird-only source syntax; use DOY in PostgreSQL."
+            // Do not confuse PostgreSQL-specific source spellings (ISODOW,
+            // ISOYEAR, DOY, EPOCH, ...) with Firebird-native EXTRACT syntax.
+            // Only native fields represented by the existing Core model enter
+            // this branch. MILLISECOND needs separate semantic proof.
+            | SourceDialect.Firebird,
+                ("YEAR" | "MONTH" | "QUARTER" | "WEEK" | "DAY" | "HOUR"
+                | "MINUTE" | "SECOND" | "TIMEZONE_HOUR" | "TIMEZONE_MINUTE") ->
+                sourceField
+            | SourceDialect.Firebird, _ ->
+                fail fieldToken ("EXTRACT date part '" + sourceField
+                                 + "' is not supported by the Firebird Core source grammar.")
+            // Native MySQL WEEK numbering depends on default_week_format.
+            // Without source-session proof it cannot become canonical ISO WEEK.
+            | SourceDialect.MySql, "WEEK" ->
+                fail fieldToken "MySQL EXTRACT(WEEK ...) depends on default_week_format; canonical ISO WEEK is not proven for this source session."
+            | SourceDialect.MySql,
+                ("YEAR" | "MONTH" | "DAY" | "QUARTER" | "HOUR" | "MINUTE" | "SECOND") ->
+                sourceField
+            | SourceDialect.MySql, _ ->
+                fail fieldToken ("EXTRACT date part '" + sourceField
+                                 + "' is not supported by the MySQL Core source grammar.")
+            // Oracle supports a bounded native EXTRACT field family.
+            | SourceDialect.Oracle,
+                ("YEAR" | "MONTH" | "DAY" | "HOUR" | "MINUTE" | "SECOND"
+                | "TIMEZONE_HOUR" | "TIMEZONE_MINUTE") ->
+                sourceField
+            | SourceDialect.Oracle, _ ->
+                fail fieldToken ("EXTRACT date part '" + sourceField
+                                 + "' is not supported by the Oracle Core source grammar.")
+            // SQL Server uses DATEPART; SQLite uses STRFTIME.
+            | SourceDialect.SqlServer, _
+            | SourceDialect.SQLite, _ ->
+                fail fieldToken "EXTRACT(field FROM value) is not native SQL Server or SQLite source syntax."
+            | SourceDialect.PostgreSql, _ -> sourceField
         if not (SqlDatePartCapabilityRules.IsRepresentedPart(fieldText)) then
             fail cursor.Current (
                 "EXTRACT date part '" + fieldText

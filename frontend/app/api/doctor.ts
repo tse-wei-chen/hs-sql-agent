@@ -1,4 +1,4 @@
-import { xiorInstanceToken } from "./xiorInstance";
+import { xiorInstanceSession } from "./xiorInstance";
 
 export type RuntimeDoctorStatus = "Healthy" | "Warning" | "Error";
 
@@ -20,7 +20,7 @@ export interface RuntimeDoctorResponse {
 }
 
 export const getRuntimeDoctor = async (): Promise<RuntimeDoctorResponse> => {
-  const response = await xiorInstanceToken.get<RuntimeDoctorResponse>(
+  const response = await xiorInstanceSession.get<RuntimeDoctorResponse>(
     "/runtime/operability/doctor",
   );
   return response.data;

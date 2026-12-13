@@ -1,4 +1,4 @@
-import { xiorInstanceToken } from "./xiorInstance";
+import { xiorInstanceSession } from "./xiorInstance";
 
 export interface SecurityPolicy {
   queryMaxRows: number;
@@ -148,19 +148,19 @@ export interface SqlExplainResult {
 }
 
 export const getSecurityPolicy = async (): Promise<SecurityPolicy> => {
-  const response = await xiorInstanceToken.get("/runtime/security");
+  const response = await xiorInstanceSession.get("/runtime/security");
   return response.data;
 };
 
 export const updateSecurityPolicy = async (
   policy: SecurityPolicy,
 ): Promise<SecurityPolicy> => {
-  const response = await xiorInstanceToken.put("/runtime/security", policy);
+  const response = await xiorInstanceSession.put("/runtime/security", policy);
   return response.data;
 };
 
 export const getSqlExplainContext = async (): Promise<SqlExplainContext> => {
-  const response = await xiorInstanceToken.get<SqlExplainContext>(
+  const response = await xiorInstanceSession.get<SqlExplainContext>(
     "/runtime/security/sql-explain/context",
   );
   return response.data;
@@ -169,7 +169,7 @@ export const getSqlExplainContext = async (): Promise<SqlExplainContext> => {
 export const explainSql = async (
   request: SqlExplainRequest,
 ): Promise<SqlExplainResult> => {
-  const response = await xiorInstanceToken.post<SqlExplainResult>(
+  const response = await xiorInstanceSession.post<SqlExplainResult>(
     "/runtime/security/sql-explain",
     request,
   );

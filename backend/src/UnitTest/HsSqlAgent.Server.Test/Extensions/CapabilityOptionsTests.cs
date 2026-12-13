@@ -8,14 +8,15 @@ namespace HsSqlAgent.Server.Test.Extensions;
 
 public sealed class CapabilityOptionsTests
 {
-    private const string ValidSecret = "test-secret-key-that-is-at-least-32-bytes";
+    private const string JwtSecret = "test-jwt-secret-key-that-is-at-least-32-bytes";
+    private const string McpSecret = "test-mcp-secret-key-that-is-at-least-32-bytes";
 
     [Fact]
     public void LegacyDefaults_MapExactlyToModularDefaults()
     {
         var legacy = new HsSqlAgentServiceOptions();
-        legacy.JwtSecretKey = ValidSecret;
-        legacy.HmacSecretKey = ValidSecret;
+        legacy.JwtSecretKey = JwtSecret;
+        legacy.HmacSecretKey = McpSecret;
 
         var legacyServices = new ServiceCollection();
         var legacyBuilder = legacyServices.AddHsSqlAgentCore(legacy);
@@ -29,8 +30,8 @@ public sealed class CapabilityOptionsTests
         var modularBuilder = modularServices.AddHsSqlAgentCore();
         modularBuilder.AddHsSqlAgentRuntime(options => options.SecretProtection = Common.Services.TestSecrets.Create())
             .AddHsSqlAgentAdminStore()
-            .AddHsSqlAgentBuiltInAuth(options => options.Jwt.SecretKey = ValidSecret)
-            .AddHsSqlAgentMcp(options => options.HmacSecretKey = ValidSecret)
+            .AddHsSqlAgentBuiltInAuth(options => options.Jwt.SecretKey = JwtSecret)
+            .AddHsSqlAgentMcp(options => options.HmacSecretKey = McpSecret)
             .AddHsSqlAgentTelemetry();
 
         using var legacyProvider = legacyServices.BuildServiceProvider();

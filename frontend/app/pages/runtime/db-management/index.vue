@@ -54,6 +54,11 @@ import { useForm } from "vee-validate";
 import {
   buildDbConnectionTestRequest,
   requiresDbPassword,
+  readDbTransportSettings,
+  supportsVerifiedTls,
+  serializeDbTransportSettings,
+  type DbConnectionFormValues,
+  connectionIdentityChanged,
 } from "@/lib/db-management";
 
 definePageMeta({
@@ -61,42 +66,42 @@ definePageMeta({
   permission: "/runtime/db-management.view",
 });
 
-interface DbFormValues {
+interface DbFormValues extends DbConnectionFormValues {
   name: string
-  sqlProvider: string
-  host: string
-  port: string
-  username: string
-  password: string
-  database: string
-  TrustServerCertificate: boolean
-  Encrypt: boolean
 }
 
 const { meta, values, setValues, setFieldValue, resetForm: resetVeeForm, handleSubmit } = useForm<DbFormValues>({
   initialValues: {
     name: "",
-    sqlProvider: "Mysql",
+    sqlProvider: "MySQL",
     host: "",
     port: "",
     username: "",
     password: "",
     database: "",
-    TrustServerCertificate: false,
-    Encrypt: false,
+    ...readDbTransportSettings(),
   },
 })
 
+const { $can } = useNuxtApp();
+const canViewSemantic = computed(() => $can("/runtime/db-management/semantic.view"));
+const canIssueKey = computed(() => $can("/runtime/mcp-keys.view") && $can("/runtime/mcp-keys.create"));
+const newlyCreated = ref<DbManagement | null>(null);
 const dbs = ref<DbManagement[]>([]);
 const loading = ref(false);
 const saving = ref(false);
 const editingId = ref<number | null>(null);
 const testing = ref(false);
+const savedConnection = ref<DbFormValues | null>(null);
+const savedExtraSettings = ref<string | undefined>();
+const changedIdentity = computed(() =>
+  savedConnection.value !== null && connectionIdentityChanged(values, savedConnection.value),
+);
 const passwordRequired = computed(
-  () => !editingId.value && requiresDbPassword(values.sqlProvider),
+  () => requiresDbPassword(values.sqlProvider) && (!editingId.value || changedIdentity.value),
 );
 const testsSavedConnection = computed(
-  () => editingId.value !== null && !values.password.trim(),
+  () => editingId.value !== null && !changedIdentity.value && !values.password.trim(),
 );
 
 const connectionTestResult = ref<{
@@ -119,14 +124,15 @@ const load = async () => {
 const resetForm = () => {
   resetVeeForm()
   editingId.value = null;
+  savedConnection.value = null;
+  savedExtraSettings.value = undefined;
   connectionTestResult.value = null;
 };
 
 const startEdit = (db: DbManagement) => {
   connectionTestResult.value = null;
   editingId.value = db.id;
-  const extraSettings = db.extraSettings ? JSON.parse(db.extraSettings) : {}
-  setValues({
+  const saved: DbFormValues = {
     name: db.name,
     sqlProvider: db.sqlProvider || "Mysql",
     host: db.host || "",
@@ -134,14 +140,17 @@ const startEdit = (db: DbManagement) => {
     username: db.username || "",
     password: "",
     database: db.database || "",
-    TrustServerCertificate: extraSettings.TrustServerCertificate ?? false,
-    Encrypt: extraSettings.Encrypt ?? false,
-  })
+    ...readDbTransportSettings(db.extraSettings, true),
+  };
+  savedConnection.value = saved;
+  savedExtraSettings.value = db.extraSettings ?? undefined;
+  setValues(saved);
   window.scrollTo({ top: 0, behavior: "smooth" });
 };
 
 const save = async () => {
   saving.value = true;
+  newlyCreated.value = null;
   try {
     const v = values
     const payload = {
@@ -152,19 +161,27 @@ const save = async () => {
       username: v.username,
       password: v.password,
       database: v.database,
-      extraSettings: JSON.stringify({ TrustServerCertificate: v.TrustServerCertificate, Encrypt: v.Encrypt }),
+      extraSettings: savedConnection.value &&
+        v.sqlProvider === savedConnection.value.sqlProvider &&
+        v.TrustServerCertificate === savedConnection.value.TrustServerCertificate &&
+        v.Encrypt === savedConnection.value.Encrypt &&
+        v.SslMode === savedConnection.value.SslMode &&
+        v.OracleTls === savedConnection.value.OracleTls &&
+        v.WireCrypt === savedConnection.value.WireCrypt
+        ? savedExtraSettings.value
+        : serializeDbTransportSettings(v),
     };
 
     if (editingId.value) {
       await updateDbManagement(editingId.value, payload);
     } else {
-      await createDbManagement(payload);
+      newlyCreated.value = await createDbManagement(payload);
     }
 
     resetForm();
     await load();
   } catch (error: any) {
-    toast.error(error?.response?.data || "Failed to save DB connection.");
+    toast.error(error?.response?.data?.error || error?.response?.data || "Failed to save DB connection.");
   } finally {
     saving.value = false;
   }
@@ -177,6 +194,7 @@ const remove = async (id: number) => {
 
   try {
     await deleteDbManagement(id);
+    if (newlyCreated.value?.id === id) newlyCreated.value = null;
     await load();
   } catch (error: any) {
     toast.error(error?.response?.data || "Failed to delete DB connection.");
@@ -184,11 +202,15 @@ const remove = async (id: number) => {
 };
 
 const test = async () => {
+  if (passwordRequired.value && !values.password.trim()) {
+    toast.error("Enter the replacement database password before testing edited connection settings.");
+    return;
+  }
   try {
     testing.value = true;
     connectionTestResult.value = null;
     const result = await testDbConnection(
-      buildDbConnectionTestRequest(values, editingId.value),
+      buildDbConnectionTestRequest(values, changedIdentity.value ? null : editingId.value),
     );
     connectionTestResult.value = {
       success: result.success,
@@ -213,6 +235,17 @@ onMounted(load);
 
 <template>
   <div class="space-y-6">
+    <Card v-if="newlyCreated && canIssueKey" class="border-primary/30">
+      <CardHeader>
+        <CardTitle>{{ newlyCreated.name }} registered</CardTitle>
+        <CardDescription>Next, issue a database-bound MCP key and test the connection before connecting your client.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <Button as-child>
+          <NuxtLink :to="`/runtime/mcp-keys?databaseId=${newlyCreated.id}`">Issue MCP key</NuxtLink>
+        </Button>
+      </CardContent>
+    </Card>
     <!-- DB Connection Editor -->
     <Card>
       <CardHeader class="border-b">
@@ -240,7 +273,7 @@ onMounted(load);
                     :model-value="field.value"
                     @update:model-value="field.onChange"
                   >
-                    <SelectTrigger class="w-full">
+                    <SelectTrigger id="sqlProvider" aria-label="SQL Provider" class="w-full">
                       <SelectValue placeholder="Select provider" />
                     </SelectTrigger>
                     <SelectContent>
@@ -299,7 +332,7 @@ onMounted(load);
                 :rules="passwordRequired ? 'required' : undefined"
                 label="Password"
                 rightAddon
-                :helpText="editingId ? 'Leave blank to keep the saved password. Enter a value only to replace it.' : undefined"
+                :helpText="editingId ? (changedIdentity ? 'Connection settings changed. Enter a replacement password.' : 'Leave blank to keep the saved password.') : undefined"
               >
                 <template #default="{ field }">
                   <PasswordInput v-bind="field" id="password" placeholder="Database password" />
@@ -315,6 +348,57 @@ onMounted(load);
               </template>
             </FormField>
 
+            <Field v-if="supportsVerifiedTls(values.sqlProvider)" class="md:col-span-2">
+              <FieldLabel for="sslMode">TLS transport</FieldLabel>
+              <Select :model-value="values.SslMode" @update:model-value="v => setFieldValue('SslMode', v === 'VerifyFull' ? 'VerifyFull' : 'DriverDefault')">
+                <SelectTrigger id="sslMode" aria-label="TLS transport"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="VerifyFull">VerifyFull — require TLS and verify server identity</SelectItem>
+                  <SelectItem value="DriverDefault">Driver default — legacy compatibility</SelectItem>
+                </SelectContent>
+              </Select>
+              <p v-if="values.SslMode === 'DriverDefault'" class="text-sm text-destructive">
+                TLS and server identity verification are not guaranteed. Use only for reviewed legacy or isolated development connections.
+              </p>
+              <p v-else class="text-xs text-muted-foreground">
+                The database certificate must be trusted by the server running HsSqlAgent and match the database hostname.
+              </p>
+            </Field>
+
+            <Field v-if="values.sqlProvider.toLowerCase() === 'oracle'" class="md:col-span-2">
+              <FieldLabel for="oracleTls">Oracle transport</FieldLabel>
+              <Select :model-value="values.OracleTls" @update:model-value="v => setFieldValue('OracleTls', v === 'Tcps' ? 'Tcps' : 'DriverDefault')">
+                <SelectTrigger id="oracleTls" aria-label="Oracle transport"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Tcps">TCPS — require TLS and Oracle DN matching</SelectItem>
+                  <SelectItem value="DriverDefault">Driver default — legacy compatibility</SelectItem>
+                </SelectContent>
+              </Select>
+              <p v-if="values.OracleTls === 'DriverDefault'" class="text-sm text-destructive">
+                TLS is not guaranteed. Use only for reviewed legacy or isolated development connections.
+              </p>
+              <p v-else class="text-xs text-muted-foreground">
+                Requires an Oracle TCPS listener, trusted certificate configuration and a matching server identity under Oracle DN matching rules. Default port 2484; enter the actual listener port if different.
+              </p>
+            </Field>
+
+            <Field v-if="values.sqlProvider.toLowerCase() === 'firebird'" class="md:col-span-2">
+              <FieldLabel for="wireCrypt">Firebird wire encryption</FieldLabel>
+              <Select :model-value="values.WireCrypt" @update:model-value="v => setFieldValue('WireCrypt', v === 'Required' ? 'Required' : 'DriverDefault')">
+                <SelectTrigger id="wireCrypt" aria-label="Firebird wire encryption"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Required">Required — native wire encryption</SelectItem>
+                  <SelectItem value="DriverDefault">Driver default — legacy compatibility</SelectItem>
+                </SelectContent>
+              </Select>
+              <p v-if="values.WireCrypt === 'DriverDefault'" class="text-sm text-destructive">
+                Wire encryption is not explicitly required. Use only for reviewed legacy or isolated development connections.
+              </p>
+              <p v-else class="text-xs text-muted-foreground">
+                Requires compatible Firebird authentication and wire encryption. This is not TLS or X.509 hostname verification.
+              </p>
+            </Field>
+
             <Field v-if="values.sqlProvider === 'MsSqlServer'" class="md:col-span-2">
               <FieldLabel>Extra Settings</FieldLabel>
               <div class="flex flex-wrap gap-6 border rounded-md p-4">
@@ -328,7 +412,7 @@ onMounted(load);
                     for="trustServerCertificate"
                     class="text-sm font-medium leading-none cursor-pointer"
                   >
-                    Trust Server Certificate
+                    Trust Server Certificate (skip validation)
                   </Label>
                 </div>
                 <div class="flex items-center space-x-2">
@@ -341,10 +425,13 @@ onMounted(load);
                     for="encrypt"
                     class="text-sm font-medium leading-none cursor-pointer"
                   >
-                    Encrypt Connection
+                    Require Encryption
                   </Label>
                 </div>
               </div>
+              <p v-if="!values.Encrypt || values.TrustServerCertificate" class="text-sm text-destructive">
+                This connection permits weaker transport security. Use only in an explicitly isolated development or trusted legacy environment.
+              </p>
             </Field>
           </FieldGroup>
 
@@ -510,6 +597,7 @@ onMounted(load);
                   size="icon"
                   class="h-8 w-8 text-blue-600"
                   title="Semantic Layer"
+                  v-if="canViewSemantic"
                   as-child
                 >
                   <NuxtLink :to="`/runtime/db-management/${db.id}/semantic`"
@@ -539,6 +627,14 @@ onMounted(load);
               </div>
             </div>
 
+            <div class="mb-3 flex flex-wrap gap-2">
+              <Button size="sm" as-child>
+                <NuxtLink :to="`/runtime/db-management/${db.id}`">Open database</NuxtLink>
+              </Button>
+              <Button v-if="canIssueKey" size="sm" variant="outline" as-child>
+                <NuxtLink :to="`/runtime/mcp-keys?databaseId=${db.id}`">Issue MCP key</NuxtLink>
+              </Button>
+            </div>
             <div
               class="mt-auto pt-3 border-t flex items-center justify-between text-[0.65rem] text-muted-foreground"
             >

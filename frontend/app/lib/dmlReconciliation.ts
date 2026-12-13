@@ -2,6 +2,7 @@ import type {
   DmlReconciliationItem,
   DmlReconciliationRequest,
   DmlReconciliationResolution,
+  DmlTargetCommitWitnessInspection,
 } from "@/api/dml-reconciliation";
 
 const unknownOutcomeChoices: DmlReconciliationResolution[] = [
@@ -114,4 +115,19 @@ export function dmlCommitEvidenceDescription(evidence: string): string {
     default:
       return "Unknown evidence classification. Settlement is unavailable.";
   }
+}
+
+export function witnessReviewIssue(
+  item: Pick<DmlReconciliationItem, "requestId" | "status">,
+  inspection: DmlTargetCommitWitnessInspection,
+  previous?: DmlTargetCommitWitnessInspection,
+): string | null {
+  if (inspection.requestId !== item.requestId || inspection.approvalStatus !== item.status ||
+      inspection.witnessStatus === "ApprovalChanged") {
+    return "Approval identity or state changed. Refresh the inventory before recording an attestation.";
+  }
+  if (previous?.matchingCommitWitness === true && !inspection.matchingCommitWitness) {
+    return "A previously matching commit witness is no longer confirmed. Refresh and investigate the conflicting evidence before recording an attestation.";
+  }
+  return null;
 }

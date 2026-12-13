@@ -24,15 +24,17 @@ public class PermissionAuthorizationHandler(IAuthContext context, ICacheService 
     {
         var user = httpContext.User;
 
-        // Built-in permissions are bound to HsSqlAgent's own namespaced bearer scheme. Never trust a
+        // Built-in permissions are bound to HsSqlAgent's explicitly selected scheme. Never trust a
         // host principal merely because it happens to contain similarly named typ/role_id claims.
         // Direct unit tests can still supply an already-authenticated principal without constructing
         // an IAuthenticationService; real ASP.NET Core requests always have one after AddAuthentication().
         if (httpContext.RequestServices?.GetService(typeof(IAuthenticationService)) is IAuthenticationService authenticationService)
         {
-            var authentication = await authenticationService.AuthenticateAsync(
-                httpContext,
-                HsSqlAgentAuthenticationSchemes.Bearer);
+            var scheme = BrowserAdminAuthentication.SelectAccessScheme(httpContext);
+            if (scheme == HsSqlAgentAuthenticationSchemes.BrowserSession &&
+                !BrowserAdminAuthentication.IsAllowed(httpContext.Request))
+                return false;
+            var authentication = await authenticationService.AuthenticateAsync(httpContext, scheme);
             if (!authentication.Succeeded || authentication.Principal is null)
                 return false;
 

@@ -29,3 +29,7 @@ Use `HsSqlAgent.Server` instead when embedding the complete MCP server; it refer
 automatically.
 
 Project: https://github.com/tse-wei-chen/hs-sql-agent
+
+## Structured connection TLS
+
+For managed connections, set `ExtraSettings` to the JSON string `{"SslMode":"VerifyFull"}` to require the driver's native TLS and server identity verification. Provision the database's trusted CA in the HsSqlAgent runtime environment and use the certificate's matching hostname; verify deployment-specific driver certificate requirements before production. New Admin UI connections select this policy by default. Existing connections and Bootstrap/API configurations without an explicit mode retain driver defaults. `{"SslMode":"DriverDefault"}` is an explicit compatibility choice, not a verified TLS guarantee. Changing a saved transport setting requires the replacement database credential. Raw driver connection strings remain caller-managed.

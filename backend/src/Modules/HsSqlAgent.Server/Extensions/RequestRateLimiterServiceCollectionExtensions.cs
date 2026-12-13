@@ -1,10 +1,13 @@
 using HsSqlAgent.Server.Services;
 using StackExchange.Redis;
+using Microsoft.Extensions.Logging;
 
 namespace HsSqlAgent.Server.Extensions;
 
 internal static class RequestRateLimiterServiceCollectionExtensions
 {
+    private static readonly object RateLimiterRedisKey = new();
+
     public static IServiceCollection AddRequestRateLimiter(
         this IServiceCollection services,
         string provider,
@@ -32,10 +35,13 @@ internal static class RequestRateLimiterServiceCollectionExtensions
         if (string.IsNullOrWhiteSpace(keyPrefix))
             throw new InvalidOperationException("RateLimiter key prefix is required.");
 
-        services.AddSingleton<IConnectionMultiplexer>(
-            _ => ConnectionMultiplexer.Connect(connectionString));
+        services.AddKeyedSingleton<IConnectionMultiplexer>(RateLimiterRedisKey,
+            (_, _) => ConnectionMultiplexer.Connect(connectionString));
         services.AddSingleton(new RedisRequestRateLimiterOptions(parsedFailureMode, keyPrefix));
-        services.AddSingleton<IRequestRateLimiter, RedisRequestRateLimiter>();
+        services.AddSingleton<IRequestRateLimiter>(sp => new RedisRequestRateLimiter(
+            sp.GetRequiredKeyedService<IConnectionMultiplexer>(RateLimiterRedisKey),
+            sp.GetRequiredService<RedisRequestRateLimiterOptions>(),
+            sp.GetRequiredService<ILogger<RedisRequestRateLimiter>>()));
         return services;
     }
 }

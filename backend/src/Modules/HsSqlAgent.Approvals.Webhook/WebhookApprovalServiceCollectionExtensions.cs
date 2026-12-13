@@ -25,7 +25,8 @@ public static class WebhookApprovalServiceCollectionExtensions
         return services;
     }
 
-    internal static void ValidateOptions(WebhookApprovalOptions options)
+    /// <summary>Checks approval configuration without sending a request or resolving services.</summary>
+    public static void ValidateOptions(WebhookApprovalOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         ValidateHttpUri(options.Endpoint, nameof(options.Endpoint), options.RequireHttps);

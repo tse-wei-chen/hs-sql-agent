@@ -4,6 +4,7 @@ using Admin.Service.Models;
 using Common.Interfaces;
 using Common.Models;
 using HsSqlAgent.Server.Middleware;
+using HsSqlAgent.Server.Authorization;
 using HsSqlAgent.Server.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.FileProviders;
@@ -18,6 +19,7 @@ public static class HsSqlAgentApplicationExtensions
     private const string AdminApiPipelineConfiguredKey = "HsSqlAgent.Server.AdminApiPipelineConfigured";
     private const string AdminApiMappedKey = "HsSqlAgent.Server.AdminApiMapped";
     private const string AdminUiMappedKey = "HsSqlAgent.Server.AdminUiMapped";
+    private const string MountPathBaseConfiguredKey = "HsSqlAgent.Server.MountPathBaseConfigured";
     private const string LegacySqliteIdentityTransferMigration = "20260627034600_MigrateSuperUsersToAuth";
 
     /// <summary>
@@ -28,6 +30,7 @@ public static class HsSqlAgentApplicationExtensions
     /// </summary>
     public static HsSqlAgentBuilder UseHsSqlAgent(this IApplicationBuilder app)
     {
+        RequireRootMount(app);
         app.InitializeHsSqlAgent();
         UseHsSqlAgentMcpCore(app);
         UseHsSqlAgentAdminApiCore(app, mapControllers: true);
@@ -121,7 +124,7 @@ public static class HsSqlAgentApplicationExtensions
     }
 
     /// <summary>
-    /// Initializes HsSqlAgent and mounts only the MCP surface at /mcp when endpoint routing is available.
+    /// Initializes HsSqlAgent and mounts the MCP surface at /mcp, relative to the configured mount prefix, when endpoint routing is available.
     /// </summary>
     public static IApplicationBuilder UseHsSqlAgentMcp(this IApplicationBuilder app)
     {
@@ -142,8 +145,8 @@ public static class HsSqlAgentApplicationExtensions
     }
 
     /// <summary>
-    /// Serves the packaged administration SPA at the root path. Arbitrary sub-path mounting is intentionally
-    /// rejected until the frontend asset/router/API base contract is relocatable end-to-end.
+    /// Serves the packaged administration SPA at the root or configured mount prefix with built-in identity or explicit host UI opt-in.
+    /// A prefixed mount requires the matching relocatable frontend shell.
     /// </summary>
     public static IApplicationBuilder UseHsSqlAgentAdminUi(this IApplicationBuilder app, string rootPath = "wwwroot")
     {
@@ -155,8 +158,16 @@ public static class HsSqlAgentApplicationExtensions
             AdminUiRequestPath = HsSqlAgentHttpPaths.AdminUi,
             AdminUiRootPath = rootPath
         };
-        TryServeAdminUi(app, options);
-        RegisterAdminUiFallback(app, options);
+        var prefix = MountPrefix(app);
+        if (prefix.Length == 0)
+        {
+            TryServeAdminUi(app, options);
+            RegisterAdminUiFallback(app, options);
+        }
+        else
+        {
+            RegisterMountedAdminUi(app, options, prefix);
+        }
         app.Properties[AdminUiMappedKey] = true;
         return app;
     }
@@ -164,6 +175,7 @@ public static class HsSqlAgentApplicationExtensions
     [Obsolete("MCP is currently mounted at the fixed /mcp contract. Configure a relocatable PathBase only after the frontend/API/MCP mount contract supports it end-to-end.")]
     public static HsSqlAgentBuilder MapMcpEndpoint(this HsSqlAgentBuilder builder, string endpoint)
     {
+        RequireRootMount(builder.App);
         RequireFixedEndpoint(endpoint, HsSqlAgentHttpPaths.Mcp, "MCP");
         return builder;
     }
@@ -171,6 +183,7 @@ public static class HsSqlAgentApplicationExtensions
     [Obsolete("The administration API is currently mounted at the fixed /api contract. Custom prefixes are not supported by controller routes yet.")]
     public static HsSqlAgentBuilder MapAdminEndpoint(this HsSqlAgentBuilder builder, string prefix)
     {
+        RequireRootMount(builder.App);
         RequireFixedEndpoint(prefix, HsSqlAgentHttpPaths.AdminApi, "administration API");
         return builder;
     }
@@ -180,6 +193,7 @@ public static class HsSqlAgentApplicationExtensions
         string requestPath = HsSqlAgentHttpPaths.AdminUi,
         string rootPath = "wwwroot")
     {
+        RequireRootMount(builder.App);
         RequireFixedEndpoint(requestPath, HsSqlAgentHttpPaths.AdminUi, "administration UI");
         builder.Options.ServeAdminUi = true;
         builder.Options.AdminUiRequestPath = HsSqlAgentHttpPaths.AdminUi;
@@ -192,10 +206,22 @@ public static class HsSqlAgentApplicationExtensions
     {
         if (app.Properties.ContainsKey(McpMappedKey)) return app;
 
+        RequireConfiguredPathBase(app);
+        var mcpPath = MountPrefix(app) + HsSqlAgentHttpPaths.Mcp;
         app.UseWhen(
-            context => context.Request.Path.StartsWithSegments(HsSqlAgentHttpPaths.Mcp),
+            context => context.Request.Path.StartsWithSegments(mcpPath),
             branch =>
             {
+                branch.Use(async (context, next) =>
+                {
+                    if (!HsSqlAgentTransport.IsAllowed(context.Request))
+                    {
+                        context.Response.Headers.CacheControl = "no-store";
+                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        return;
+                    }
+                    await next(context);
+                });
                 branch.UseMiddleware<McpRequestMetricsMiddleware>();
                 branch.UseMiddleware<McpIpRateLimitMiddleware>();
                 branch.UseMiddleware<McpAccessKeyAuthMiddleware>();
@@ -205,7 +231,7 @@ public static class HsSqlAgentApplicationExtensions
 
         if (app is IEndpointRouteBuilder endpoints)
         {
-            endpoints.MapMcp(HsSqlAgentHttpPaths.Mcp).AllowAnonymous();
+            endpoints.MapMcp(mcpPath).AllowAnonymous();
             app.Properties[McpMappedKey] = true;
         }
 
@@ -216,15 +242,48 @@ public static class HsSqlAgentApplicationExtensions
     {
         if (!app.Properties.ContainsKey(AdminApiPipelineConfiguredKey))
         {
+            RequireConfiguredPathBase(app);
             var useBuiltInAuth = app.ApplicationServices
                 .GetServices<HsSqlAgentRegisteredFeature>()
                 .Any(x => string.Equals(x.Name, "built-in-auth", StringComparison.Ordinal));
 
+            var hostUi = app.ApplicationServices.GetServices<HsSqlAgentRegisteredFeature>()
+                .Any(feature => feature.Name == HostAdminUi.Feature);
+            if (hostUi)
+            {
+                var apiPath = MountPrefix(app) + HsSqlAgentHttpPaths.AdminApi;
+                app.UseWhen(context => context.Request.Path.StartsWithSegments(apiPath) &&
+                    !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) &&
+                    !HttpMethods.IsOptions(context.Request.Method),
+                    branch => branch.Use(async (context, next) =>
+                    {
+                        if (!HostAdminUi.IsBrowserRequest(context.Request, requireOrigin: true))
+                        {
+                            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                            return;
+                        }
+                        await next(context);
+                    }));
+            }
+
             if (useBuiltInAuth)
             {
                 app.UseWhen(
-                    context => context.Request.Path == HsSqlAgentHttpPaths.OidcSignInCallback,
-                    branch => branch.UseMiddleware<HsSqlAgentOidcCallbackMiddleware>());
+                    context => context.Request.Path == MountPrefix(app) + HsSqlAgentHttpPaths.OidcSignInCallback,
+                    branch =>
+                    {
+                        branch.Use(async (context, next) =>
+                        {
+                            if (!HsSqlAgentTransport.IsAllowed(context.Request))
+                            {
+                                context.Response.Headers.CacheControl = "no-store";
+                                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                                return;
+                            }
+                            await next(context);
+                        });
+                        branch.UseMiddleware<HsSqlAgentOidcCallbackMiddleware>();
+                    });
             }
 
             app.Properties[AdminApiPipelineConfiguredKey] = true;
@@ -241,6 +300,62 @@ public static class HsSqlAgentApplicationExtensions
         return app;
     }
 
+    private static void RegisterMountedAdminUi(IApplicationBuilder app, HsSqlAgentPipelineOptions options, string prefix)
+    {
+        if (app is not IEndpointRouteBuilder endpoints)
+            throw new InvalidOperationException("Mounted Admin UI requires ASP.NET Core endpoint routing.");
+        var features = app.ApplicationServices.GetServices<HsSqlAgentRegisteredFeature>().Select(feature => feature.Name).ToHashSet(StringComparer.Ordinal);
+        var hostUi = features.Contains(HostAdminUi.Feature);
+        if ((!features.Contains("built-in-auth") && !hostUi) || !features.Contains("admin-api"))
+            throw new InvalidOperationException("Mounted Admin UI requires built-in identity or explicit host UI opt-in and Admin API registration.");
+        if (hostUi)
+        {
+            if (!app.Properties.ContainsKey(AdminApiPipelineConfiguredKey))
+                throw new InvalidOperationException("Call UseHsSqlAgentAdminApi before mounting the host Admin UI.");
+            // Host middleware establishes the principal; session projection explicitly
+            // checks it and invokes the canonical policy for each UI permission.
+            endpoints.MapGet(prefix + "/api/host-ui/session", HostAdminUi.SessionAsync).AllowAnonymous();
+        }
+        var fileProvider = ResolveUiFileProvider(options)
+            ?? throw new InvalidOperationException("Packaged Admin UI assets are missing.");
+        var index = fileProvider.GetFileInfo("index.html");
+        if (!index.Exists)
+            throw new InvalidOperationException("Packaged Admin UI index.html is missing.");
+        using var reader = new StreamReader(index.CreateReadStream());
+        RequireConfiguredPathBase(app);
+        var shell = MountedAdminShell.Relocate(reader.ReadToEnd(), ExternalPathBase(app) + prefix, hostUi);
+        var documentPolicy = AdminDocumentSecurity.CreatePolicy(shell);
+
+        // Never serve raw generated HTML for a prefixed mount. All SPA routes
+        // use the relocated shell, while only known asset surfaces serve files.
+        app.UseWhen(context =>
+            PathBaseMatches(context, ExternalPathBase(app)) &&
+            (context.Request.Path.StartsWithSegments(prefix + "/_nuxt") ||
+             context.Request.Path == prefix + "/favicon.svg" ||
+             context.Request.Path == prefix + "/hs-background.webp"),
+            branch => branch.UseStaticFiles(new StaticFileOptions
+            {
+                FileProvider = fileProvider,
+                RequestPath = prefix
+            }));
+
+        endpoints.MapFallback(prefix + "/{*path:nonfile}", async context =>
+        {
+            if ((!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method)) ||
+                !PathBaseMatches(context, ExternalPathBase(app)) ||
+                context.Request.Path.StartsWithSegments(prefix + HsSqlAgentHttpPaths.AdminApi) ||
+                context.Request.Path.StartsWithSegments(prefix + HsSqlAgentHttpPaths.Mcp) ||
+                context.Request.Path.StartsWithSegments(prefix + "/_nuxt"))
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+            AdminDocumentSecurity.Apply(context.Response, documentPolicy);
+            context.Response.ContentType = "text/html; charset=utf-8";
+            await context.Response.WriteAsync(shell, context.RequestAborted);
+        }).AllowAnonymous();
+    }
+
     private static void RegisterAdminUiFallback(IApplicationBuilder app, HsSqlAgentPipelineOptions options)
     {
         if (app is not IEndpointRouteBuilder endpoints) return;
@@ -251,7 +366,8 @@ public static class HsSqlAgentApplicationExtensions
         endpoints.MapFallbackToFile("index.html", new StaticFileOptions
         {
             FileProvider = fileProvider,
-            RequestPath = string.Empty
+            RequestPath = string.Empty,
+            OnPrepareResponse = AdminDocumentSecurity.PrepareStaticDocument
         }).AllowAnonymous();
     }
 
@@ -269,7 +385,8 @@ public static class HsSqlAgentApplicationExtensions
         app.UseStaticFiles(new StaticFileOptions
         {
             FileProvider = fileProvider,
-            RequestPath = string.Empty
+            RequestPath = string.Empty,
+            OnPrepareResponse = AdminDocumentSecurity.PrepareStaticDocument
         });
     }
 
@@ -344,6 +461,41 @@ public static class HsSqlAgentApplicationExtensions
         }
     }
 
+    private static string MountPrefix(IApplicationBuilder app) =>
+        app.ApplicationServices.GetService<HsSqlAgentRegistrationState>()?.MountPrefix ?? string.Empty;
+
+    private static string ExternalPathBase(IApplicationBuilder app) =>
+        app.ApplicationServices.GetService<HsSqlAgentRegistrationState>()?.ExternalPathBase ?? string.Empty;
+
+    private static bool PathBaseMatches(HttpContext context, string expected) =>
+        string.Equals(context.Request.PathBase.Value ?? string.Empty, expected, StringComparison.Ordinal);
+
+    private static void RequireConfiguredPathBase(IApplicationBuilder app)
+    {
+        var prefix = MountPrefix(app);
+        if (prefix.Length == 0 || app.Properties.ContainsKey(MountPathBaseConfiguredKey)) return;
+        var expected = ExternalPathBase(app);
+        // The host owns PathBase restoration. Reserve only the configured mount;
+        // unrelated host endpoints are never rewritten or rejected here.
+        app.UseWhen(context => context.Request.Path.StartsWithSegments(prefix),
+            branch => branch.Use(async (context, next) =>
+            {
+                if (!PathBaseMatches(context, expected))
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+                await next(context);
+            }));
+        app.Properties[MountPathBaseConfiguredKey] = true;
+    }
+
+    private static void RequireRootMount(IApplicationBuilder app)
+    {
+        if (MountPrefix(app).Length != 0)
+            throw new InvalidOperationException("A prefixed HsSqlAgent host must use the modular Admin API and MCP methods. Use UseHsSqlAgentAdminUi() for the prefixed packaged UI; legacy root mapping is not relocatable.");
+    }
+
     private static void RequireFixedEndpoint(string value, string expected, string surface)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(value);
@@ -379,7 +531,7 @@ public static class HsSqlAgentApplicationExtensions
         // Validate secret delivery before changing any bootstrap-managed connection.
         foreach (var database in bootstrapOptions.Databases)
         {
-            Common.Services.ConnectionExtraSettings.Validate(database.ExtraSettings);
+            Common.Services.ConnectionExtraSettings.Validate(database.ExtraSettings, database.Provider);
             foreach (var key in database.McpKeys)
                 if (string.IsNullOrWhiteSpace(key.Key) && !adminDb.McpAccessKeys.Any(x => x.BootstrapId == (key.BootstrapId ?? string.Empty).Trim()))
                     throw new InvalidOperationException("New Bootstrap MCP keys require an explicit Key supplied through secure configuration.");
@@ -402,16 +554,26 @@ public static class HsSqlAgentApplicationExtensions
                 dbEntity = new DbManagement { BootstrapId = bootstrapId, CreatedAt = now, CreatedBy = "Bootstrap" };
                 adminDb.DbManagement.Add(dbEntity);
             }
+            var identityChanged = Admin.Service.Models.DbManagementPasswordPolicy.ConnectionIdentityChanged(dbEntity,
+                dbConfig.Provider.Trim(), Normalize(dbConfig.Host), Normalize(dbConfig.Port),
+                Normalize(dbConfig.Username), Normalize(dbConfig.Database), Normalize(dbConfig.ExtraSettings));
+            if (identityChanged && !string.IsNullOrEmpty(dbEntity.PasswordHash) &&
+                string.IsNullOrWhiteSpace(dbConfig.Password) &&
+                Admin.Service.Models.DbManagementPasswordPolicy.RequiresPassword(dbConfig.Provider.Trim()))
+                throw new InvalidOperationException("Bootstrap connection identity changed. Supply its replacement password through secure configuration.");
+
             dbEntity.Name = dbName;
             dbEntity.SqlProvider = dbConfig.Provider.Trim();
             dbEntity.Host = Normalize(dbConfig.Host);
             dbEntity.Port = Normalize(dbConfig.Port);
             dbEntity.Database = Normalize(dbConfig.Database);
             dbEntity.Username = Normalize(dbConfig.Username);
-            Common.Services.ConnectionExtraSettings.Validate(dbConfig.ExtraSettings);
+            Common.Services.ConnectionExtraSettings.Validate(dbConfig.ExtraSettings, dbConfig.Provider);
             dbEntity.ExtraSettings = Normalize(dbConfig.ExtraSettings);
             if (!string.IsNullOrWhiteSpace(dbConfig.Password))
                 dbEntity.PasswordHash = cryptoService.EncryptText(dbConfig.Password, "db-password:" + dbEntity.SecretBindingId);
+            else if (identityChanged)
+                dbEntity.PasswordHash = null;
             dbEntity.UpdatedAt = now;
             dbEntity.UpdatedBy = "Bootstrap";
             adminDb.SaveChanges();

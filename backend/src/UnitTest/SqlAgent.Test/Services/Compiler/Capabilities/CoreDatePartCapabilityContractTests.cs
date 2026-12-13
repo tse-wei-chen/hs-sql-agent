@@ -10,7 +10,7 @@ public sealed class CoreDatePartCapabilityContractTests
     [InlineData(SqlAgentToolType.Sqlite, true)]
     [InlineData(SqlAgentToolType.MsSqlServer, true)]
     [InlineData(SqlAgentToolType.Oracle, false)]
-    [InlineData(SqlAgentToolType.Firebird, false)]
+    [InlineData(SqlAgentToolType.Firebird, true)]
     public void QuarterFacade_StaysAlignedWithCapabilityMatrix(
         SqlAgentToolType provider,
         bool supported)
@@ -26,6 +26,53 @@ public sealed class CoreDatePartCapabilityContractTests
         Assert.Equal(
             supported,
             SqlQuarterDatePartCapabilityRules.TargetValidationError(provider) is null);
+    }
+
+    [Theory]
+    [InlineData(SqlAgentToolType.Firebird, SqlCapabilityStatus.Supported)]
+    [InlineData(SqlAgentToolType.Postgres, SqlCapabilityStatus.Supported)]
+    [InlineData(SqlAgentToolType.Oracle, SqlCapabilityStatus.Rejected)]
+    public void ClockFacade_ExposesActualProviderCapability(
+        SqlAgentToolType provider,
+        SqlCapabilityStatus expected)
+    {
+        var capability = Assert.Single(
+            SqlCapabilityMatrix.ForProvider(provider).Capabilities,
+            item => item.Id == "temporal.date_part.clock");
+
+        Assert.Equal(expected, capability.Status);
+    }
+
+    [Theory]
+    [InlineData(SqlAgentToolType.Postgres, SqlCapabilityStatus.Supported)]
+    [InlineData(SqlAgentToolType.Firebird, SqlCapabilityStatus.Supported)]
+    [InlineData(SqlAgentToolType.MySQL, SqlCapabilityStatus.Supported)]
+    [InlineData(SqlAgentToolType.Sqlite, SqlCapabilityStatus.Supported)]
+    [InlineData(SqlAgentToolType.Oracle, SqlCapabilityStatus.Rejected)]
+    public void DayOfYearFacade_ReportsProvenProviderCapability(
+        SqlAgentToolType provider,
+        SqlCapabilityStatus expected)
+    {
+        var capability = Assert.Single(
+            SqlCapabilityMatrix.ForProvider(provider).Capabilities,
+            item => item.Id == "temporal.date_part.day_of_year");
+
+        Assert.Equal(expected, capability.Status);
+    }
+
+    [Theory]
+    [InlineData(SqlAgentToolType.Postgres, SqlCapabilityStatus.Supported)]
+    [InlineData(SqlAgentToolType.Firebird, SqlCapabilityStatus.Supported)]
+    [InlineData(SqlAgentToolType.MySQL, SqlCapabilityStatus.Supported)]
+    [InlineData(SqlAgentToolType.Sqlite, SqlCapabilityStatus.Supported)]
+    [InlineData(SqlAgentToolType.Oracle, SqlCapabilityStatus.Rejected)]
+    public void IsoWeekdayFacade_OnlyAdvertisesProvenTargets(
+        SqlAgentToolType provider, SqlCapabilityStatus expected)
+    {
+        var capability = Assert.Single(
+            SqlCapabilityMatrix.ForProvider(provider).Capabilities,
+            item => item.Id == "temporal.date_part.iso_weekday");
+        Assert.Equal(expected, capability.Status);
     }
 
     [Theory]

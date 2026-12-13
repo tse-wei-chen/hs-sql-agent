@@ -1,4 +1,4 @@
-import { xiorInstanceToken } from "./xiorInstance";
+import { xiorInstanceSession } from "./xiorInstance";
 
 export interface IssueMcpKeyRequest {
   name: string;
@@ -52,21 +52,21 @@ export interface AvailableMcpTool {
 }
 
 export const getMcpClientConfig = async (): Promise<McpClientConfig> => {
-  const response = await xiorInstanceToken.get<McpClientConfig>(
+  const response = await xiorInstanceSession.get<McpClientConfig>(
     "/runtime/client-config",
   );
   return response.data;
 };
 
 export const listMcpKeys = async () => {
-  const response = await xiorInstanceToken.get("/runtime/mcp-keys");
+  const response = await xiorInstanceSession.get("/runtime/mcp-keys");
   return response.data;
 };
 
 export const listAvailableMcpTools = async (
   dbManagementId?: number | null,
 ): Promise<AvailableMcpTool[]> => {
-  const response = await xiorInstanceToken.get<AvailableMcpTool[]>(
+  const response = await xiorInstanceSession.get<AvailableMcpTool[]>(
     "/runtime/mcp-keys/available-tools",
     {
       params: dbManagementId ? { dbManagementId } : undefined,
@@ -76,12 +76,12 @@ export const listAvailableMcpTools = async (
 };
 
 export const issueMcpKey = async (payload: IssueMcpKeyRequest) => {
-  const response = await xiorInstanceToken.post("/runtime/mcp-keys", payload);
+  const response = await xiorInstanceSession.post("/runtime/mcp-keys", payload);
   return response.data;
 };
 
 export const revokeMcpKey = async (id: number) => {
-  const response = await xiorInstanceToken.post(
+  const response = await xiorInstanceSession.post(
     `/runtime/mcp-keys/${id}/revoke`,
   );
   return response.data;
@@ -91,7 +91,7 @@ export const updateMcpKey = async (
   id: number,
   payload: IssueMcpKeyRequest,
 ) => {
-  const response = await xiorInstanceToken.put(
+  const response = await xiorInstanceSession.put(
     `/runtime/mcp-keys/${id}`,
     payload,
   );
@@ -102,7 +102,7 @@ export const rotateMcpKey = async (
   id: number,
   payload: { gracePeriodMinutes: number; expiresAt?: string | null },
 ) => {
-  const response = await xiorInstanceToken.post(
+  const response = await xiorInstanceSession.post(
     `/runtime/mcp-keys/${id}/rotate`,
     payload,
   );
@@ -113,7 +113,7 @@ export const cloneMcpKey = async (
   id: number,
   payload: { name: string; expiresAt?: string | null },
 ) => {
-  const response = await xiorInstanceToken.post(
+  const response = await xiorInstanceSession.post(
     `/runtime/mcp-keys/${id}/clone`,
     payload,
   );
@@ -135,7 +135,7 @@ export const getRuntimeAudit = async (
     toolName?: string;
   } = {},
 ) => {
-  const response = await xiorInstanceToken.get("/runtime/audit", {
+  const response = await xiorInstanceSession.get("/runtime/audit", {
     params: {
       page,
       pageSize,
@@ -146,7 +146,7 @@ export const getRuntimeAudit = async (
 };
 
 export const getRuntimeAuditDailySummary = async (days = 7) => {
-  const response = await xiorInstanceToken.get("/runtime/audit/daily-summary", {
+  const response = await xiorInstanceSession.get("/runtime/audit/daily-summary", {
     params: {
       days,
     },
@@ -158,7 +158,7 @@ export const exportRuntimeAudit = async (
   format: "csv" | "json",
   filters: Record<string, string | number | undefined>,
 ) => {
-  const response = await xiorInstanceToken.get("/runtime/audit/export", {
+  const response = await xiorInstanceSession.get("/runtime/audit/export", {
     params: { format, ...filters },
     responseType: "blob",
   });
@@ -166,31 +166,31 @@ export const exportRuntimeAudit = async (
 };
 
 export const getOperabilityMetrics = async (filters: Record<string, string | number | undefined> = {}) =>
-  (await xiorInstanceToken.get("/runtime/operability/metrics", { params: filters })).data;
+  (await xiorInstanceSession.get("/runtime/operability/metrics", { params: filters })).data;
 
 export const getDbHealth = async () =>
-  (await xiorInstanceToken.get("/runtime/operability/db-health")).data;
+  (await xiorInstanceSession.get("/runtime/operability/db-health")).data;
 
 export const getKeyUsage = async (filters: Record<string, string | number | undefined> = {}) =>
-  (await xiorInstanceToken.get("/runtime/operability/key-usage", { params: filters })).data;
+  (await xiorInstanceSession.get("/runtime/operability/key-usage", { params: filters })).data;
 
 export const getDeliveryStatuses = async () =>
-  (await xiorInstanceToken.get("/runtime/operability/deliveries")).data;
+  (await xiorInstanceSession.get("/runtime/operability/deliveries")).data;
 
 export const retryDelivery = async (id: number) =>
-  xiorInstanceToken.post(`/runtime/operability/deliveries/${id}/retry`);
+  xiorInstanceSession.post(`/runtime/operability/deliveries/${id}/retry`);
 
 export const getAuditRetentionPolicy = async () =>
-  (await xiorInstanceToken.get("/runtime/audit/retention")).data;
+  (await xiorInstanceSession.get("/runtime/audit/retention")).data;
 
 export const dryRunAuditRetention = async () =>
-  (await xiorInstanceToken.post("/runtime/audit/retention/dry-run")).data;
+  (await xiorInstanceSession.post("/runtime/audit/retention/dry-run")).data;
 
 export const executeAuditRetention = async () =>
-  (await xiorInstanceToken.post("/runtime/audit/retention/execute")).data;
+  (await xiorInstanceSession.post("/runtime/audit/retention/execute")).data;
 
 export const testDbConnection = async (payload: TestDbConnectionRequest) => {
-  const response = await xiorInstanceToken.post(
+  const response = await xiorInstanceSession.post(
     "/runtime/mcp-keys/test-db-connection",
     payload,
   );

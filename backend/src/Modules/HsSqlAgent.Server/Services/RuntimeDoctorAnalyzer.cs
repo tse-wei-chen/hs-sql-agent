@@ -68,6 +68,7 @@ internal static class RuntimeDoctorAnalyzer
         AddDataProtectionCheck(
             checks,
             configuration["EnterpriseIdentity:DataProtectionKeyPath"],
+            configuration["EnterpriseIdentity:DataProtectionCertificate:Path"],
             isProduction);
         AddCoordinationChecks(checks, configuration, coordinationProviders, deploymentMode);
         AddApprovalCheck(checks, configuration, isProduction);
@@ -126,13 +127,11 @@ internal static class RuntimeDoctorAnalyzer
             .ToArray();
         try
         {
-            var signingSecrets = new[] { configuration["McpKeySettings:HmacSecretKey"], configuration["JwtSettings:SecretKey"] };
-            if (keys.Any(key => signingSecrets.Any(secret => secret is not null &&
-                    (key.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(secret)) ||
-                     string.Equals(Convert.ToBase64String(key), secret.Trim(), StringComparison.Ordinal)))))
+            var secretConflict = SigningSecretPolicy.FindConflict(settings,
+                configuration["JwtSettings:SecretKey"], configuration["McpKeySettings:HmacSecretKey"]);
+            if (secretConflict is not null)
             {
-                checks.Add(Error(id, "Security", title,
-                    "A protection key is reused as an MCP HMAC or JWT signing secret.", action));
+                checks.Add(Error(id, "Security", title, secretConflict, action));
                 return;
             }
             if (keys.Any(key => Encoding.UTF8.GetString(key).StartsWith("sample-", StringComparison.Ordinal)))
@@ -250,6 +249,7 @@ internal static class RuntimeDoctorAnalyzer
     private static void AddDataProtectionCheck(
         ICollection<RuntimeDoctorCheck> checks,
         string? path,
+        string? certificatePath,
         bool isProduction)
     {
         const string id = "security.data-protection";
@@ -263,7 +263,17 @@ internal static class RuntimeDoctorAnalyzer
             return;
         }
 
-        checks.Add(Healthy(id, "Security", "Data Protection keys", "A persistent Data Protection key path is configured."));
+        if (string.IsNullOrWhiteSpace(certificatePath))
+        {
+            const string detail = "Persistent Data Protection keys have no configured encryption certificate.";
+            const string action = "Configure EnterpriseIdentity:DataProtectionCertificate and review existing key files.";
+            checks.Add(isProduction
+                ? Error(id, "Security", "Data Protection keys", detail, action)
+                : Warning(id, "Security", "Data Protection keys", detail, action));
+            return;
+        }
+        checks.Add(Healthy(id, "Security", "Data Protection keys",
+            "Persistent path and encryption certificate are configured; verify actual keys, certificate access and backups."));
     }
 
     private static void AddCoordinationChecks(

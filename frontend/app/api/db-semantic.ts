@@ -1,4 +1,4 @@
-import { xiorInstanceToken } from "./xiorInstance";
+import { xiorInstanceSession } from "./xiorInstance";
 
 export interface DbSemantic {
   id: number;
@@ -60,39 +60,39 @@ export interface DbSemanticModel {
 }
 
 export const getSemanticsByDbId = async (dbId: number) => {
-  const response = await xiorInstanceToken.get<DbSemantic[]>(`/DbSemantic/${dbId}`);
+  const response = await xiorInstanceSession.get<DbSemantic[]>(`/DbSemantic/${dbId}`);
   return response.data;
 };
 
 export const upsertSemantic = async (data: DbSemanticRequest) => {
-  const response = await xiorInstanceToken.post<DbSemantic>("/DbSemantic", data);
+  const response = await xiorInstanceSession.post<DbSemantic>("/DbSemantic", data);
   return response.data;
 };
 
 export const deleteSemantic = async (id: number) => {
-  const response = await xiorInstanceToken.delete(`/DbSemantic/${id}`);
+  const response = await xiorInstanceSession.delete(`/DbSemantic/${id}`);
   return response.data;
 };
 
 export const getSemanticModel = async (dbId: number) => {
-  const response = await xiorInstanceToken.get<DbSemanticModel>(`/DbSemantic/${dbId}/model`);
+  const response = await xiorInstanceSession.get<DbSemanticModel>(`/DbSemantic/${dbId}/model`);
   return response.data;
 };
 
 export const upsertSemanticRelationship = async (data: DbSemanticRelationship) => {
-  const response = await xiorInstanceToken.post<DbSemanticRelationship>("/DbSemantic/relationship", data);
+  const response = await xiorInstanceSession.post<DbSemanticRelationship>("/DbSemantic/relationship", data);
   return response.data;
 };
 
 export const deleteSemanticRelationship = async (id: number) => {
-  await xiorInstanceToken.delete(`/DbSemantic/relationship/${id}`);
+  await xiorInstanceSession.delete(`/DbSemantic/relationship/${id}`);
 };
 
 export const upsertSemanticMetric = async (data: DbSemanticMetric) => {
-  const response = await xiorInstanceToken.post<DbSemanticMetric>("/DbSemantic/metric", data);
+  const response = await xiorInstanceSession.post<DbSemanticMetric>("/DbSemantic/metric", data);
   return response.data;
 };
 
 export const deleteSemanticMetric = async (id: number) => {
-  await xiorInstanceToken.delete(`/DbSemantic/metric/${id}`);
+  await xiorInstanceSession.delete(`/DbSemantic/metric/${id}`);
 };

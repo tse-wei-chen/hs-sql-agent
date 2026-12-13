@@ -14,6 +14,8 @@ public class HsSqlAgentServiceOptions
     public TelemetryOptions Telemetry { get; } = new();
     public string AdminDatabaseProvider { get; set; } = "Sqlite";
     public string AdminConnectionString { get; set; } = "Data Source=hsagent.db";
+    public bool RequireAdminStoreTls { get; set; }
+    public bool RequireRedisTls { get; set; }
     public string HmacSecretKey { get; set; } = string.Empty;
     public string JwtSecretKey { get; set; } = string.Empty;
     public string JwtIssuer { get; set; } = "HS-Agent";
@@ -24,6 +26,7 @@ public class HsSqlAgentServiceOptions
     public int SignInLockoutMinutes { get; set; } = 15;
     public string PasswordResetBaseUrl { get; set; } = "http://localhost:3000/reset-password";
     public int PasswordResetExpirationMinutes { get; set; } = 30;
+    public bool PasswordResetRequireSecureTransport { get; set; } = true;
     public string SmtpHost { get; set; } = string.Empty;
     public int SmtpPort { get; set; } = 587;
     public bool SmtpEnableSsl { get; set; } = true;
@@ -62,16 +65,19 @@ public sealed class HsSqlAgentAdminStoreOptions
 {
     public string Provider { get; set; } = "Sqlite";
     public string ConnectionString { get; set; } = "Data Source=hsagent.db";
+    public bool RequireTls { get; set; }
 
     internal static HsSqlAgentAdminStoreOptions FromLegacy(HsSqlAgentServiceOptions legacy) => new()
     {
         Provider = legacy.AdminDatabaseProvider,
-        ConnectionString = legacy.AdminConnectionString
+        ConnectionString = legacy.AdminConnectionString,
+        RequireTls = legacy.RequireAdminStoreTls
     };
 }
 
 public sealed class HsSqlAgentRuntimeOptions
 {
+    public bool RequireRedisTls { get; set; }
     public Common.Services.SecretProtectionSettings SecretProtection { get; set; } = new();
     public BootstrapOptions Bootstrap { get; } = new();
     public OperabilityOptions Operability { get; } = new();
@@ -84,7 +90,7 @@ public sealed class HsSqlAgentRuntimeOptions
 
     internal static HsSqlAgentRuntimeOptions FromLegacy(HsSqlAgentServiceOptions legacy)
     {
-        var options = new HsSqlAgentRuntimeOptions();
+        var options = new HsSqlAgentRuntimeOptions { RequireRedisTls = legacy.RequireRedisTls };
         options.SecretProtection.DatabasePasswords = legacy.SecretProtection.DatabasePasswords;
         options.SecretProtection.DmlPayloads = legacy.SecretProtection.DmlPayloads;
         options.SecretProtection.DmlFingerprintKey = legacy.SecretProtection.DmlFingerprintKey;
@@ -141,6 +147,13 @@ public sealed class HsSqlAgentRuntimeOptions
 
 public sealed class HsSqlAgentBuiltInAuthOptions
 {
+    /// <summary>Explicit local-only HTTP compatibility. Never enable for network-exposed deployments.</summary>
+    public bool AllowLoopbackHttp { get; set; }
+
+    public int BrowserSessionIdleMinutes { get; set; } = 30;
+    public int BrowserSessionAbsoluteHours { get; set; } = 12;
+    public int BrowserRememberMeDays { get; set; } = 30;
+
     public HsSqlAgentJwtOptions Jwt { get; } = new();
     public HsSqlAgentPasswordResetOptions PasswordReset { get; } = new();
     public EnterpriseIdentityOptions EnterpriseIdentity { get; } = new();
@@ -157,6 +170,7 @@ public sealed class HsSqlAgentBuiltInAuthOptions
         options.Jwt.SignInLockoutMinutes = legacy.SignInLockoutMinutes;
         options.PasswordReset.BaseUrl = legacy.PasswordResetBaseUrl;
         options.PasswordReset.ExpirationMinutes = legacy.PasswordResetExpirationMinutes;
+        options.PasswordReset.RequireSecureTransport = legacy.PasswordResetRequireSecureTransport;
         options.PasswordReset.SmtpHost = legacy.SmtpHost;
         options.PasswordReset.SmtpPort = legacy.SmtpPort;
         options.PasswordReset.SmtpEnableSsl = legacy.SmtpEnableSsl;
@@ -188,6 +202,10 @@ public sealed class HsSqlAgentBuiltInAuthOptions
         target.RequireMfaForRoles = [.. source.RequireMfaForRoles];
         target.TotpIssuer = source.TotpIssuer;
         target.DataProtectionKeyPath = source.DataProtectionKeyPath;
+        target.DataProtectionApplicationName = source.DataProtectionApplicationName;
+        target.DataProtectionCertificate = source.DataProtectionCertificate;
+        target.DataProtectionPreviousCertificates = [.. source.DataProtectionPreviousCertificates];
+        target.AllowLegacyMfaProtection = source.AllowLegacyMfaProtection;
     }
 }
 
@@ -198,12 +216,15 @@ public sealed class HsSqlAgentJwtOptions
     public string Audience { get; set; } = "HS-Agent-Users";
     public int AccessTokenExpirationMinutes { get; set; } = 1;
     public int RefreshTokenExpirationDays { get; set; } = 30;
+    /// <summary>Optional Bearer session creation cutoff. Keep configured until older sessions expire or are revoked.</summary>
+    public DateTimeOffset? BearerSessionNotBeforeUtc { get; set; }
     public int SignInLockoutThreshold { get; set; } = 5;
     public int SignInLockoutMinutes { get; set; } = 15;
 }
 
 public sealed class HsSqlAgentPasswordResetOptions
 {
+    public bool RequireSecureTransport { get; set; } = true;
     public string BaseUrl { get; set; } = "http://localhost:3000/reset-password";
     public int ExpirationMinutes { get; set; } = 30;
     public string SmtpHost { get; set; } = string.Empty;
@@ -361,6 +382,16 @@ public class EnterpriseIdentityOptions
     public List<string> RequireMfaForRoles { get; set; } = [];
     public string TotpIssuer { get; set; } = "HS SQL Agent";
     public string DataProtectionKeyPath { get; set; } = string.Empty;
+    public string DataProtectionApplicationName { get; set; } = "HsSqlAgent";
+    public DataProtectionCertificateOptions DataProtectionCertificate { get; set; } = new();
+    public List<DataProtectionCertificateOptions> DataProtectionPreviousCertificates { get; set; } = [];
+    public bool AllowLegacyMfaProtection { get; set; } = true;
+}
+
+public sealed class DataProtectionCertificateOptions
+{
+    public string Path { get; set; } = string.Empty;
+    public string Password { get; set; } = string.Empty;
 }
 
 /// <summary>

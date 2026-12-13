@@ -2,6 +2,8 @@ using Admin.Service.Interfaces;
 using Admin.Service.Models;
 using Common.Models;
 using HsSqlAgent.Server.Models;
+using HsSqlAgent.Provider.Abstractions;
+using HsSqlAgent.SqlCore.Enums;
 using HsSqlAgent.Server.Services;
 using HsSqlAgent.Server.Tools;
 using Microsoft.AspNetCore.Http;
@@ -16,7 +18,7 @@ public sealed class SqlAgentToolDdlSecurityTests
         Mock<ISqlProviderFactory> Factory,
         Mock<ISqlExecutionConcurrencyLimiter> Limiter,
         Mock<IAuditService> Audit)
-        Build(string? allowedTools, bool auditAvailable = true)
+        Build(string? allowedTools, bool auditAvailable = true, bool? runtimeEnabled = true)
     {
         var ctx = new DefaultHttpContext();
         ctx.Items[McpContextItemKeys.AccessKeyId] = 10;
@@ -39,12 +41,12 @@ public sealed class SqlAgentToolDdlSecurityTests
                 ? Task.CompletedTask
                 : Task.FromException(new InvalidOperationException("AuditLog unavailable.")));
         var limiter = new Mock<ISqlExecutionConcurrencyLimiter>(MockBehavior.Strict);
-        var runtime = new PostgresDdlRuntime(new PostgresDdlExecutionOptions
+        var runtime = runtimeEnabled.HasValue ? new PostgresDdlRuntime(new PostgresDdlExecutionOptions
         {
-            Enabled = true,
+            Enabled = runtimeEnabled.Value,
             AllowedSchemas = new HashSet<string>(StringComparer.Ordinal) { "app" },
             AllowCreateTable = true
-        });
+        }) : null;
         var tool = new SqlAgentTool(
             accessor.Object,
             factory.Object,
@@ -63,10 +65,29 @@ public sealed class SqlAgentToolDdlSecurityTests
     [InlineData("execute_ddl_sql_extra")]
     public async Task MissingExplicitDdlGrant_DeniedBeforeProviderOrDatabase(string? allowedTools)
     {
-        var (tool, factory, limiter, _) = Build(allowedTools);
+        var (tool, factory, limiter, audit) = Build(allowedTools);
         var result = await tool.ExecuteDdlSql(
             "CREATE TABLE app.widgets (id INTEGER)",
             previewOnly: false, TestContext.Current.CancellationToken);
+        Assert.Equal("rejected", result.Status);
+        Assert.False(result.CommitConfirmed);
+        Assert.Equal("ddl.permission_denied", result.Error?.Code);
+        audit.Verify(x => x.WriteEventAsync("mcp.ddl.attempted", It.IsAny<string>(),
+            "rejected", It.Is<AuditEventContext>(eventContext => eventContext.ErrorCategory == "ddl.permission_denied"),
+            result.Message, CancellationToken.None), Times.Once);
+        factory.VerifyNoOtherCalls();
+        limiter.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    public async Task ExplicitGrantWithoutEnabledRuntime_DeniedBeforeProviderOrAdmission(bool? runtimeEnabled)
+    {
+        var (tool, factory, limiter, _) = Build("execute_ddl_sql", runtimeEnabled: runtimeEnabled);
+        var result = await tool.ExecuteDdlSql("CREATE TABLE app.widgets (id INTEGER)",
+            previewOnly: false, TestContext.Current.CancellationToken);
+
         Assert.Equal("rejected", result.Status);
         Assert.False(result.CommitConfirmed);
         Assert.Equal("ddl.permission_denied", result.Error?.Code);
@@ -77,15 +98,80 @@ public sealed class SqlAgentToolDdlSecurityTests
     [Fact]
     public async Task HostAuditUnavailable_FailsBeforeRequestingAnyDdlConnection()
     {
-        var (tool, factory, limiter, _) = Build("execute_ddl_sql", auditAvailable: false);
+        var (tool, factory, limiter, audit) = Build("execute_ddl_sql", auditAvailable: false);
         var result = await tool.ExecuteDdlSql(
             "CREATE TABLE app.widgets (id INTEGER)",
             previewOnly: false, TestContext.Current.CancellationToken);
         Assert.Equal("failed", result.Status);
         Assert.False(result.CommitConfirmed);
         Assert.Equal("ddl.host_failed", result.Error?.Code);
+        audit.Verify(x => x.WriteEventAsync("mcp.ddl.attempted", It.IsAny<string>(),
+            "failed", It.Is<AuditEventContext>(eventContext => eventContext.ErrorCategory == "ddl.host_failed"),
+            result.Message, CancellationToken.None), Times.Once);
         factory.VerifyNoOtherCalls();
         limiter.VerifyNoOtherCalls();
+    }
+
+    private sealed class RevocableDdlLease(CancellationToken token) : IRevocableSqlExecutionLease
+    {
+        public CancellationToken RevocationToken => token;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RevokedAdmissionBeforeRuntime_DeniesBothPreviewAndExecution(
+        bool previewOnly)
+    {
+        var (tool, factory, limiter, audit) = Build("execute_ddl_sql");
+        using var revoked = new CancellationTokenSource();
+        // The Redis lease was revoked after admission, independently of the
+        // client. The Host must never try the physical preview or native DDL.
+        factory.Setup(x => x.GetProvider(SqlAgentToolType.Postgres))
+            .Returns(Mock.Of<ISqlProvider>());
+        limiter.Setup(x => x.TryAcquireAsync(It.IsAny<CancellationToken>()))
+            .Returns(ValueTask.FromResult<IAsyncDisposable?>(
+                new RevocableDdlLease(revoked.Token)));
+        revoked.Cancel();
+
+        var result = await tool.ExecuteDdlSql(
+            "CREATE TABLE app.widgets (id INTEGER)", previewOnly,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("rejected", result.Status);
+        Assert.False(result.CommitConfirmed);
+        Assert.Equal("ddl.lease_revoked_before_execute", result.Error?.Code);
+        audit.Verify(x => x.WriteEventAsync("mcp.ddl.attempted", It.IsAny<string>(),
+            "rejected", It.Is<AuditEventContext>(eventContext => eventContext.ErrorCategory == "ddl.lease_revoked_before_execute"),
+            result.Message, CancellationToken.None), Times.Once);
+    }
+
+    [Fact]
+    public async Task CallerCancellationAfterAdmission_IsNotMisreportedAsLeaseRevocation()
+    {
+        var (tool, factory, limiter, audit) = Build("execute_ddl_sql");
+        using var caller = new CancellationTokenSource();
+        factory.Setup(x => x.GetProvider(SqlAgentToolType.Postgres))
+            .Returns(Mock.Of<ISqlProvider>());
+        limiter.Setup(x => x.TryAcquireAsync(It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                caller.Cancel();
+                return ValueTask.FromResult<IAsyncDisposable?>(new RevocableDdlLease(
+                    CancellationToken.None));
+            });
+
+        var result = await tool.ExecuteDdlSql(
+            "CREATE TABLE app.widgets (id INTEGER)", previewOnly: false,
+            caller.Token);
+
+        Assert.Equal("rejected", result.Status);
+        Assert.False(result.CommitConfirmed);
+        Assert.Equal("ddl.cancelled", result.Error?.Code);
+        audit.Verify(x => x.WriteEventAsync("mcp.ddl.attempted", It.IsAny<string>(),
+            "rejected", It.Is<AuditEventContext>(eventContext => eventContext.ErrorCategory == "ddl.cancelled"),
+            result.Message, CancellationToken.None), Times.Once);
     }
 
     [Fact]

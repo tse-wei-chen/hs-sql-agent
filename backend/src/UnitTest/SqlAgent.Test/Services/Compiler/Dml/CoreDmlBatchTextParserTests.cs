@@ -1,6 +1,7 @@
 using HsSqlAgent.SqlCore.Core.Ast;
 using HsSqlAgent.SqlCore.Core.Compilation;
 using HsSqlAgent.SqlCore.Enums;
+using HsSqlAgent.SqlCore.Models;
 using HsSqlAgent.SqlCore.SqlParsing;
 using Xunit;
 
@@ -40,6 +41,39 @@ public sealed class CoreDmlBatchTextParserTests
             SqlAgentToolType.Postgres);
 
         Assert.Equal(2, batch.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ParseDmlBatch_MySqlAnsiQuotes_RequiresDeclaredMode(bool declared)
+    {
+        const string sql = "UPDATE \"users\" SET \"display_name\" = 'a;b' WHERE \"id\" = 7; DELETE FROM \"users\" WHERE \"id\" = 8";
+        if (!declared)
+        {
+            var error = Assert.Throws<SqlParseException>(() =>
+                CoreDmlBatchTextParser.ParseDmlBatch(sql, SqlAgentToolType.MySQL));
+            Assert.Contains("ANSI_QUOTES", error.Message, StringComparison.OrdinalIgnoreCase);
+            return;
+        }
+
+        var profile = new SqlProviderCapabilityProfile(
+            SqlAgentToolType.MySQL, ServerVersion: new Version(8, 4),
+            SessionModes: new HashSet<string> { "ANSI_QUOTES" });
+        var batch = CoreDmlBatchTextParser.ParseDmlBatch(sql, SqlAgentToolType.MySQL, profile);
+        Assert.Equal(2, batch.Count);
+        Assert.IsType<UpdateStatement>(batch.Statements[0].Statement);
+        Assert.IsType<DeleteStatement>(batch.Statements[1].Statement);
+    }
+
+    [Fact]
+    public void ParseDmlBatch_ProfileMismatchPrecedesLexicalValidation()
+    {
+        var profile = new SqlProviderCapabilityProfile(SqlAgentToolType.Oracle);
+        var error = Assert.Throws<ArgumentException>(() =>
+            CoreDmlBatchTextParser.ParseDmlBatch("DELETE FROM \"users\" WHERE id = 7", SqlAgentToolType.MySQL, profile));
+        Assert.Equal("sourceProfile", error.ParamName);
+        Assert.Contains("parser source dialect is MySQL", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

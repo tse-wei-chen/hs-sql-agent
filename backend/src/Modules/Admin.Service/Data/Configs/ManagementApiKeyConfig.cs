@@ -15,6 +15,8 @@ public sealed class ManagementApiKeyConfig : IEntityTypeConfiguration<Management
         builder.Property(x => x.PermissionsJson).IsRequired().HasMaxLength(4000);
         builder.Property(x => x.CreatedBy).HasMaxLength(128);
         builder.Property(x => x.RevokedBy).HasMaxLength(128);
+        // The original active state must still exist when a rotation/revocation commits.
+        builder.Property(x => x.RevokedAt).IsConcurrencyToken();
         builder.HasIndex(x => x.KeyPrefix);
         builder.HasIndex(x => x.KeyHash).IsUnique();
     }

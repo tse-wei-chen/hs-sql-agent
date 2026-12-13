@@ -1,4 +1,4 @@
-import { xiorInstanceToken } from "./xiorInstance";
+import { xiorInstanceSession } from "./xiorInstance";
 
 export interface DbManagement {
   id: number;
@@ -33,19 +33,19 @@ export interface DbManagementRequest {
 }
 
 export const listDbManagements = async (): Promise<DbManagement[]> => {
-  const response = await xiorInstanceToken.get("/DbManagement");
+  const response = await xiorInstanceSession.get("/DbManagement");
   return response.data;
 };
 
 export const getDbManagement = async (id: number): Promise<DbManagement> => {
-  const response = await xiorInstanceToken.get(`/DbManagement/${id}`);
+  const response = await xiorInstanceSession.get(`/DbManagement/${id}`);
   return response.data;
 };
 
 export const createDbManagement = async (
   payload: DbManagementRequest,
 ): Promise<DbManagement> => {
-  const response = await xiorInstanceToken.post("/DbManagement", payload);
+  const response = await xiorInstanceSession.post("/DbManagement", payload);
   return response.data;
 };
 
@@ -53,15 +53,15 @@ export const updateDbManagement = async (
   id: number,
   payload: DbManagementRequest,
 ): Promise<void> => {
-  await xiorInstanceToken.put(`/DbManagement/${id}`, payload);
+  await xiorInstanceSession.put(`/DbManagement/${id}`, payload);
 };
 
 export const deleteDbManagement = async (id: number): Promise<void> => {
-  await xiorInstanceToken.delete(`/DbManagement/${id}`);
+  await xiorInstanceSession.delete(`/DbManagement/${id}`);
 };
 
 export const getSchemas = async (id: number): Promise<string[]> => {
-  const response = await xiorInstanceToken.get(`/DbManagement/${id}/schemas`);
+  const response = await xiorInstanceSession.get(`/DbManagement/${id}/schemas`);
   return response.data;
 };
 
@@ -69,7 +69,7 @@ export const getTables = async (
   id: number,
   schema: string = "",
 ): Promise<string[]> => {
-  const response = await xiorInstanceToken.get(`/DbManagement/${id}/tables`, {
+  const response = await xiorInstanceSession.get(`/DbManagement/${id}/tables`, {
     params: { schema },
   });
   return response.data;
@@ -80,7 +80,7 @@ export const getColumns = async (
   table: string,
   schema: string = "",
 ): Promise<{ column: string; type: string }[]> => {
-  const response = await xiorInstanceToken.get(`/DbManagement/${id}/columns`, {
+  const response = await xiorInstanceSession.get(`/DbManagement/${id}/columns`, {
     params: { schema, table },
   });
   return response.data;

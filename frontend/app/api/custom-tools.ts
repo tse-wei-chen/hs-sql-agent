@@ -1,4 +1,4 @@
-import { xiorInstanceToken } from "./xiorInstance";
+import { xiorInstanceSession } from "./xiorInstance";
 
 export interface CustomSqlTool {
   id: number;
@@ -15,19 +15,19 @@ export interface CustomSqlTool {
 }
 
 export const listCustomSqlTools = async (): Promise<CustomSqlTool[]> => {
-  const response = await xiorInstanceToken.get("/CustomSqlTool");
+  const response = await xiorInstanceSession.get("/CustomSqlTool");
   return response.data;
 };
 
 export const getCustomSqlTool = async (id: number): Promise<CustomSqlTool> => {
-  const response = await xiorInstanceToken.get(`/CustomSqlTool/${id}`);
+  const response = await xiorInstanceSession.get(`/CustomSqlTool/${id}`);
   return response.data;
 };
 
 export const createCustomSqlTool = async (
   payload: Partial<CustomSqlTool>,
 ): Promise<CustomSqlTool> => {
-  const response = await xiorInstanceToken.post("/CustomSqlTool", payload);
+  const response = await xiorInstanceSession.post("/CustomSqlTool", payload);
   return response.data;
 };
 
@@ -35,12 +35,12 @@ export const updateCustomSqlTool = async (
   id: number,
   payload: Partial<CustomSqlTool>,
 ): Promise<CustomSqlTool> => {
-  const response = await xiorInstanceToken.put(`/CustomSqlTool/${id}`, payload);
+  const response = await xiorInstanceSession.put(`/CustomSqlTool/${id}`, payload);
   return response.data;
 };
 
 export const deleteCustomSqlTool = async (id: number): Promise<void> => {
-  await xiorInstanceToken.delete(`/CustomSqlTool/${id}`);
+  await xiorInstanceSession.delete(`/CustomSqlTool/${id}`);
 };
 
 export interface CustomSqlToolRevision {
@@ -59,7 +59,7 @@ export interface CustomSqlToolRevision {
 }
 
 export const listCustomSqlToolRevisions = async (id: number): Promise<CustomSqlToolRevision[]> => {
-  const response = await xiorInstanceToken.get(`/CustomSqlTool/${id}/revisions`);
+  const response = await xiorInstanceSession.get(`/CustomSqlTool/${id}/revisions`);
   return response.data;
 };
 
@@ -76,22 +76,22 @@ export interface CustomSqlToolImpact {
 }
 
 export const getCustomSqlToolImpact = async (id: number): Promise<CustomSqlToolImpact> => {
-  const response = await xiorInstanceToken.get(`/CustomSqlTool/${id}/impact`);
+  const response = await xiorInstanceSession.get(`/CustomSqlTool/${id}/impact`);
   return response.data;
 };
 
 export const publishCustomSqlTool = async (id: number): Promise<CustomSqlTool> => {
-  const response = await xiorInstanceToken.post(`/CustomSqlTool/${id}/publish`);
+  const response = await xiorInstanceSession.post(`/CustomSqlTool/${id}/publish`);
   return response.data;
 };
 
 export const disableCustomSqlTool = async (id: number): Promise<CustomSqlTool> => {
-  const response = await xiorInstanceToken.post(`/CustomSqlTool/${id}/disable`);
+  const response = await xiorInstanceSession.post(`/CustomSqlTool/${id}/disable`);
   return response.data;
 };
 
 export const rollbackCustomSqlTool = async (id: number, revisionId: number): Promise<CustomSqlTool> => {
-  const response = await xiorInstanceToken.post(`/CustomSqlTool/${id}/rollback/${revisionId}`);
+  const response = await xiorInstanceSession.post(`/CustomSqlTool/${id}/rollback/${revisionId}`);
   return response.data;
 };
 
@@ -109,9 +109,47 @@ export interface TestExecuteResult {
 export const testExecuteCustomSqlTool = async (
   payload: TestExecuteRequest,
 ): Promise<TestExecuteResult> => {
-  const response = await xiorInstanceToken.post(
+  const response = await xiorInstanceSession.post(
     "/CustomSqlTool/test-execute",
     payload,
   );
+  return response.data;
+};
+
+export interface PortableCustomToolDefinition {
+  format: "hs-sql-agent.custom-tool";
+  schemaVersion: 1;
+  name: string;
+  description: string;
+  type: "Query" | "DML";
+  sqlTemplate: string;
+  parameters: Array<{ name: string; type: "string" | "number" | "boolean"; description?: string | null }>;
+}
+
+export const exportCustomSqlTool = async (
+  id: number,
+  revisionId?: number,
+): Promise<PortableCustomToolDefinition> => {
+  const suffix = revisionId === undefined ? "" : `?revisionId=${revisionId}`;
+  const response = await xiorInstanceSession.get(`/CustomSqlTool/${id}/export${suffix}`);
+  return response.data;
+};
+
+export const importCustomSqlTool = async (
+  dbManagementId: number,
+  definition: Record<string, unknown>,
+): Promise<CustomSqlTool> => {
+  const response = await xiorInstanceSession.post("/CustomSqlTool/import", { dbManagementId, definition });
+  return response.data;
+};
+
+export interface CustomToolTemplateDefinition {
+  title: string;
+  requiredSchema: string;
+  definition: PortableCustomToolDefinition;
+}
+
+export const listCustomToolTemplates = async (): Promise<CustomToolTemplateDefinition[]> => {
+  const response = await xiorInstanceSession.get("/CustomSqlTool/templates");
   return response.data;
 };

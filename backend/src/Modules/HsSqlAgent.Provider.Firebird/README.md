@@ -29,3 +29,7 @@ Use `HsSqlAgent.Server` instead when embedding the complete MCP server; it refer
 automatically.
 
 Project: https://github.com/tse-wei-chen/hs-sql-agent
+
+## Managed transport
+
+Set `ExtraSettings` to `{"WireCrypt":"Required"}` to require the driver's native Firebird wire encryption. Configure compatible server wire encryption and authentication plugins, and verify the negotiated protection in the deployment. WireCrypt is not TLS or X.509 hostname verification. Existing omissions and explicit `{"WireCrypt":"DriverDefault"}` preserve driver defaults; new Admin forms select Required. Saved transport changes require replacement credentials. Direct caller-owned connection strings remain caller-managed.

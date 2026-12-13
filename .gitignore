@@ -504,3 +504,16 @@ data/*
 .nitro
 .cache
 dist
+
+# Isolated local demo state and credentials
+/.demo/
+
+# Local distributed configuration and secret mounts
+/appsettings.distributed.json
+/secrets/
+
+# Private staged migration output
+**/.migration/
+
+# Private reviewed GitOps plans (may contain operator-authored SQL)
+**/*.gitops-plan.json

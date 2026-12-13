@@ -46,8 +46,7 @@ const mfaSetupQrCode = ref("");
 const mfaCode = ref("");
 const recoveryCodes = ref<string[]>([]);
 
-const tokenRequiresMfaEnrollment = () =>
-  auth.claims?.mfa_enrollment_required === "true";
+const sessionRequiresMfaEnrollment = () => auth.requiresMfaEnrollment;
 
 const formatDate = (value: string) => new Date(value).toLocaleString();
 
@@ -61,7 +60,7 @@ const load = async () => {
     const mfa = await getMfaStatus();
     mfaEnabled.value = mfa.enabled;
     recoveryCodesRemaining.value = mfa.recoveryCodesRemaining;
-    mfaEnrollmentRequired.value = tokenRequiresMfaEnrollment();
+    mfaEnrollmentRequired.value = sessionRequiresMfaEnrollment();
     sessions.value = passwordChangeRequired.value || mfaEnrollmentRequired.value ? [] : await listSessions();
   } catch (error: any) {
     toast.error(error?.response?.data || "Failed to load sessions.");

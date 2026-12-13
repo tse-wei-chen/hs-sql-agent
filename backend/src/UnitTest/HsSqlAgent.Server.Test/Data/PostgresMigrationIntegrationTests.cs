@@ -1,6 +1,20 @@
+using System.Data.Common;
+using System.Text;
 using Admin.Service.Data;
+using Common.Interfaces;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Options;
 using Admin.Service.Data.Entites;
 using Auth.Service.Data;
+using Admin.Service.Interfaces;
+using Admin.Service.Models;
+using Admin.Service.Services;
+using HsSqlAgent.Server.Controllers;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Configuration;
+using Moq;
+using Npgsql;
 using HsSqlAgent.Server.Extensions;
 using HsSqlAgent.Server.Models;
 using Microsoft.EntityFrameworkCore;
@@ -233,4 +247,193 @@ public sealed class PostgresMigrationIntegrationTests(PostgresMigrationFixture f
         await authContext.Database.MigrateAsync(cancellationToken);
         await adminContext.Database.MigrateAsync(cancellationToken);
     }
+
+    [Fact]
+    public async Task GitOpsApply_UsesPostgresCompareAndSwapAcrossIndependentContexts()
+    {
+        // Share the existing container, but isolate this case from the historical
+        // migration test, whose initial schema and seeded legacy rows must not change.
+        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            Database = "hsqlagent_gitops"
+        }.ConnectionString;
+        var services = new ServiceCollection();
+        services.AddHsSqlAgent(new HsSqlAgentServiceOptions
+        {
+            AdminDatabaseProvider = "Postgres",
+            AdminConnectionString = connectionString,
+            SecretProtection = Common.Services.TestSecrets.Create(),
+            HmacSecretKey = "test-hmac-key-that-is-at-least-32-bytes",
+            JwtSecretKey = "test-jwt-key-that-is-at-least-32-bytes"
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var context = scope.ServiceProvider.GetRequiredService<AdminContext>();
+        var ct = TestContext.Current.CancellationToken;
+        await scope.ServiceProvider.GetRequiredService<AuthContext>().Database.MigrateAsync(ct);
+        await context.Database.MigrateAsync(ct);
+        var database = new DbManagement
+        {
+            Name = "gitops sales", SqlProvider = "Postgres",
+            CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
+        };
+        context.DbManagement.Add(database);
+        await context.SaveChangesAsync(ct);
+
+        const string originalSql = "SELECT id FROM customers WHERE id = {{id}}";
+        const string changedSql = "SELECT name FROM customers WHERE id = {{id}}";
+        var toolService = new CustomSqlToolService(context, new ConfigurationBuilder().Build());
+        var tool = await toolService.CreateToolAsync(new CustomSqlTool
+        {
+            Name = "gitops_customer", Description = "Find customer", Type = "Query",
+            SqlTemplate = originalSql, ParametersJson = """[{"name":"id","type":"number"}]""",
+            DbManagementId = database.Id
+        });
+        var published = await toolService.PublishAsync(tool.Id, "author", ct);
+        context.ChangeTracker.Clear();
+
+        var audit = new Mock<IAuditService>();
+        var databases = new Mock<IDbManagementService>();
+        var metadata = new DbManagementVM { Id = database.Id, SqlProvider = "Postgres" };
+        databases.Setup(x => x.GetDbByIdAsync(database.Id, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(metadata);
+        var controller = new CustomSqlToolController(toolService, audit.Object)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        var policy = new SecurityPolicyRuntimeState();
+        async Task<CustomToolGitOpsPlan> Plan(string sql) =>
+            Assert.IsType<CustomToolGitOpsPlan>(Assert.IsType<OkObjectResult>(await controller.PlanGitOps(
+                tool.Id, new CustomToolGitOpsRequest
+                {
+                    DbManagementId = database.Id,
+                    Definition = new PortableCustomToolDefinition
+                    {
+                        Format = "hs-sql-agent.custom-tool", SchemaVersion = 1,
+                        Name = tool.Name, Description = "Find customer", Type = "Query",
+                        SqlTemplate = sql, Parameters = [new PortableCustomToolParameter { Name = "id", Type = "number" }]
+                    }
+                }, context, policy, databases.Object, ct)).Value);
+        Task<IActionResult> Apply(CustomToolGitOpsPlan plan) => controller.ApplyGitOps(
+            tool.Id, new CustomToolGitOpsRequest
+            {
+                DbManagementId = database.Id, Definition = plan.Desired, PlanToken = plan.PlanToken
+            }, context, policy, databases.Object, ct);
+
+        var first = await Plan(changedSql);
+        Assert.Equal("UpdateDraft", first.Action);
+        Assert.IsType<OkObjectResult>(await Apply(first));
+        var next = await Plan(originalSql);
+        Assert.Equal(changedSql, next.Current.SqlTemplate);
+        Assert.Equal("UpdateDraft", next.Action);
+
+        // This second context uses its own database connection. Commit a competing
+        // edit after the controller reads the row, before its conditional UPDATE.
+        await using var competingScope = provider.CreateAsyncScope();
+        var competing = competingScope.ServiceProvider.GetRequiredService<AdminContext>();
+        databases.Setup(x => x.GetDbByIdAsync(database.Id, false, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                Assert.Equal(1, await competing.CustomSqlTools.Where(x => x.Id == tool.Id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.Description, "Concurrent edit"), ct));
+                return metadata;
+            });
+        Assert.IsType<ConflictObjectResult>(await Apply(next));
+
+        var saved = await competing.CustomSqlTools.AsNoTracking().SingleAsync(x => x.Id == tool.Id, ct);
+        Assert.Equal("Concurrent edit", saved.Description);
+        Assert.Equal(changedSql, saved.SqlTemplate);
+        Assert.Equal(CustomSqlToolStatuses.Published, saved.Status);
+        Assert.NotNull(published.PublishedRevisionId);
+        Assert.Equal(published.PublishedRevisionId, saved.PublishedRevisionId);
+        var revision = Assert.Single(await competing.CustomSqlToolRevisions.AsNoTracking()
+            .Where(x => x.Id == saved.PublishedRevisionId).ToListAsync(ct));
+        Assert.Equal(originalSql, revision.SqlTemplate);
+    }
+
+    [Fact]
+    public async Task McpLifecycle_UpgradesExistingKeyAndRejectsStaleRotationOnPostgres()
+    {
+        // Reuse the physical migration fixture; only isolate the database.
+        var connectionString = new NpgsqlConnectionStringBuilder(fixture.ConnectionString)
+        {
+            Database = "hsqlagent_mcp_lifecycle"
+        }.ConnectionString;
+        const string signingSecret = "test-hmac-key-that-is-at-least-32-bytes";
+        const string rawKey = "legacy-key-preserved";
+        var services = new ServiceCollection();
+        services.AddHsSqlAgent(new HsSqlAgentServiceOptions
+        {
+            AdminDatabaseProvider = "Postgres",
+            AdminConnectionString = connectionString,
+            SecretProtection = Common.Services.TestSecrets.Create(),
+            HmacSecretKey = signingSecret,
+            JwtSecretKey = "test-jwt-key-that-is-at-least-32-bytes"
+        });
+        var ct = TestContext.Current.CancellationToken;
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var writer = scope.ServiceProvider.GetRequiredService<AdminContext>();
+        await scope.ServiceProvider.GetRequiredService<AuthContext>().Database.MigrateAsync(ct);
+
+        // Seed the actual pre-marker schema, not a model manufactured with EnsureCreated.
+        var migrations = writer.Database.GetMigrations().ToArray();
+        var markerIndex = Array.IndexOf(migrations, "20261213120000_McpKeyRotationMarkerPostgres");
+        Assert.True(markerIndex > 0);
+        await writer.GetService<IMigrator>().MigrateAsync(migrations[markerIndex - 1], ct);
+        var hash = McpAccessKeyCacheKeys.ComputeKeyHash(rawKey, Encoding.UTF8.GetBytes(signingSecret));
+        var expiry = DateTime.UtcNow.AddMinutes(5);
+        await writer.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "McpAccessKeys" ("Name", "KeyPrefix", "KeyHash", "IsActive", "CreatedAt", "ExpiresAt", "AllowedTools")
+            VALUES ({"legacy-mcp"}, {rawKey[..8]}, {hash}, {true}, {DateTime.UtcNow}, {expiry}, {"get_tables"})
+            """, ct);
+        await writer.Database.MigrateAsync(ct);
+        var original = await writer.McpAccessKeys.SingleAsync(ct);
+        Assert.Null(original.RotatedAt);
+        Assert.Equal(hash, original.KeyHash);
+        Assert.Equal("get_tables", original.AllowedTools);
+
+        var commands = new AdmissionReadCounter();
+        var readerOptions = new DbContextOptionsBuilder<AdminContext>().UseNpgsql(connectionString)
+            .AddInterceptors(commands).Options;
+        await using var reader = new AdminContext(readerOptions);
+        var validator = new McpAccessKeyService(reader,
+            Options.Create(new McpKeySettings { HmacSecretKey = signingSecret }),
+            scope.ServiceProvider.GetRequiredService<ICryptoService>(),
+            scope.ServiceProvider.GetRequiredService<ICacheService>(),
+            scope.ServiceProvider.GetRequiredService<ISecurityPolicyRuntimeState>());
+        var admitted = await validator.ValidateAsync(rawKey, ct);
+        Assert.True(admitted.IsValid);
+        Assert.Equal(1, commands.ReaderCount);
+
+        // Both DbContexts have loaded the same persisted key. Its old expiry is
+        // already shorter than the requested grace window; the marker must still change.
+        await reader.McpAccessKeys.SingleAsync(x => x.Id == original.Id, ct);
+        var issuer = scope.ServiceProvider.GetRequiredService<IMcpAccessKeyService>();
+        var replacement = Assert.IsType<McpAccessKeyIssueResult>(await issuer.RotateKeyAsync(
+            original.Id, new RotateMcpAccessKeyRequest { GracePeriodMinutes = 15 }, "winner", ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => validator.RotateKeyAsync(
+            original.Id, new RotateMcpAccessKeyRequest { GracePeriodMinutes = 15 }, "loser", ct));
+
+        Assert.Equal(2, await writer.McpAccessKeys.AsNoTracking().CountAsync(ct));
+        Assert.NotNull((await writer.McpAccessKeys.AsNoTracking().SingleAsync(x => x.Id == original.Id, ct)).RotatedAt);
+        Assert.True((await issuer.ValidateAsync(replacement.PlaintextKey, ct)).IsValid);
+        Assert.True(await issuer.RevokeKeyAsync(original.Id, "admin", ct));
+        Assert.False((await validator.ValidateAsync(rawKey, ct)).IsValid);
+    }
+
+    private sealed class AdmissionReadCounter : DbCommandInterceptor
+    {
+        public int ReaderCount { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            ReaderCount++;
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
 }

@@ -28,16 +28,34 @@ public class McpAccessKeyService(
     private readonly ICacheService _cache = cache;
     private readonly ISecurityPolicyRuntimeState _securityPolicyRuntimeState = securityPolicyRuntimeState;
 
-    public async Task<McpAccessKeyIssueResult> IssueKeyAsync(
+    public Task<McpAccessKeyIssueResult> IssueKeyAsync(
         IssueMcpAccessKeyModel request,
         string? actorId,
         CancellationToken cancellationToken = default)
+        => IssueKeyCoreAsync(request, actorId, null, cancellationToken);
+
+    public Task<McpAccessKeyIssueResult> IssueDelegatedKeyAsync(
+        IssueMcpAccessKeyModel request,
+        string? actorId,
+        McpKeyDelegationAuthority authority,
+        CancellationToken cancellationToken = default)
+        => IssueKeyCoreAsync(request, actorId, authority ?? throw new ArgumentNullException(nameof(authority)), cancellationToken);
+
+    private async Task<McpAccessKeyIssueResult> IssueKeyCoreAsync(
+        IssueMcpAccessKeyModel request,
+        string? actorId,
+        McpKeyDelegationAuthority? authority,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Name))
         {
             throw new ArgumentException("Key name is required.", nameof(request.Name));
         }
         NormalizeAndValidateRateLimit(request);
+        if (authority is not null)
+            await RequireDelegatedTargetAsync(authority, request.DbManagementId, request.AllowedTools,
+                request.TableWhitelist, request.ExpiresAt, request.RateLimitMode,
+                request.PermitLimitOverride, request.WindowSecondsOverride, cancellationToken);
         await ValidateAllowedToolsAsync(request.AllowedTools, request.DbManagementId, cancellationToken);
 
         var plaintext = GenerateRawKey();
@@ -113,20 +131,47 @@ public class McpAccessKeyService(
         return items;
     }
 
-    public async Task<McpAccessKeyListItem?> UpdateKeyAsync(
+    public Task<McpAccessKeyListItem?> UpdateKeyAsync(
         int id,
         UpdateMcpAccessKeyRequest request,
         string? actorId,
         CancellationToken cancellationToken = default)
+        => UpdateKeyCoreAsync(id, request, actorId, null, cancellationToken);
+
+    public Task<McpAccessKeyListItem?> UpdateDelegatedKeyAsync(
+        int id,
+        UpdateMcpAccessKeyRequest request,
+        string? actorId,
+        McpKeyDelegationAuthority authority,
+        CancellationToken cancellationToken = default)
+        => UpdateKeyCoreAsync(id, request, actorId, authority ?? throw new ArgumentNullException(nameof(authority)), cancellationToken);
+
+    private async Task<McpAccessKeyListItem?> UpdateKeyCoreAsync(
+        int id,
+        UpdateMcpAccessKeyRequest request,
+        string? actorId,
+        McpKeyDelegationAuthority? authority,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Name))
             throw new ArgumentException("Key name is required.", nameof(request.Name));
         NormalizeAndValidateRateLimit(request);
 
         var entity = await _context.McpAccessKeys.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        if (authority is not null)
+        {
+            RequireDelegatedSource(authority, entity);
+            if (entity!.DbManagementId != request.DbManagementId)
+                throw new UnauthorizedAccessException("Delegated database rebinding is not permitted.");
+            await RequireDelegatedTargetAsync(authority, request.DbManagementId, request.AllowedTools,
+                request.TableWhitelist, request.ExpiresAt, request.RateLimitMode,
+                request.PermitLimitOverride, request.WindowSecondsOverride, cancellationToken);
+        }
         if (entity is null)
             return null;
         EnsureNotBootstrapManaged(entity);
+        if (entity.RotatedAt.HasValue)
+            throw new InvalidOperationException("A rotated predecessor cannot be updated. Revoke it or use its replacement.");
         await ValidateAllowedToolsAsync(request.AllowedTools, request.DbManagementId, cancellationToken);
 
         entity.Name = request.Name.Trim();
@@ -169,20 +214,45 @@ public class McpAccessKeyService(
         return result;
     }
 
-    public async Task<McpAccessKeyIssueResult?> RotateKeyAsync(
+    public Task<McpAccessKeyIssueResult?> RotateKeyAsync(
         int id,
         RotateMcpAccessKeyRequest request,
         string? actorId,
         CancellationToken cancellationToken = default)
+        => RotateKeyCoreAsync(id, request, actorId, null, cancellationToken);
+
+    public Task<McpAccessKeyIssueResult?> RotateDelegatedKeyAsync(
+        int id,
+        RotateMcpAccessKeyRequest request,
+        string? actorId,
+        McpKeyDelegationAuthority authority,
+        CancellationToken cancellationToken = default)
+        => RotateKeyCoreAsync(id, request, actorId, authority ?? throw new ArgumentNullException(nameof(authority)), cancellationToken);
+
+    private async Task<McpAccessKeyIssueResult?> RotateKeyCoreAsync(
+        int id,
+        RotateMcpAccessKeyRequest request,
+        string? actorId,
+        McpKeyDelegationAuthority? authority,
+        CancellationToken cancellationToken)
     {
         if (request.GracePeriodMinutes is < 0 or > 1440)
             throw new ArgumentException("GracePeriodMinutes must be between 0 and 1440.");
 
         var oldKey = await _context.McpAccessKeys.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        if (authority is not null)
+        {
+            RequireDelegatedSource(authority, oldKey);
+            if (request.GracePeriodMinutes != 0)
+                throw new UnauthorizedAccessException("Delegated rotation requires immediate revocation.");
+            await RequireDelegatedTargetAsync(authority, oldKey!.DbManagementId, oldKey.AllowedTools,
+                oldKey.TableWhitelist, request.ExpiresAt, oldKey.RateLimitMode,
+                oldKey.PermitLimitOverride, oldKey.WindowSecondsOverride, cancellationToken);
+        }
         if (oldKey is null)
             return null;
         EnsureNotBootstrapManaged(oldKey);
-        if (!oldKey.IsActive || oldKey.RevokedAt.HasValue ||
+        if (!oldKey.IsActive || oldKey.RevokedAt.HasValue || oldKey.RotatedAt.HasValue ||
             (oldKey.ExpiresAt.HasValue && oldKey.ExpiresAt <= DateTime.UtcNow))
             throw new InvalidOperationException("Only an active key can be rotated.");
 
@@ -200,6 +270,7 @@ public class McpAccessKeyService(
             WindowSecondsOverride = oldKey.WindowSecondsOverride
         }, plaintext, actorId, preserveLegacyUnrestrictedGrant: true);
         _context.McpAccessKeys.Add(replacement);
+        oldKey.RotatedAt = DateTime.UtcNow;
 
         if (request.GracePeriodMinutes == 0)
         {
@@ -279,55 +350,40 @@ public class McpAccessKeyService(
         }
 
         var key = rawKey.Trim();
-        var prefixLength = Math.Min(KeyPrefixLength, key.Length);
-        var prefix = key[..prefixLength];
+        var hash = HashKey(key, _hmacSecret);
+        // One authoritative statement reads the credential and its current bound destination.
+        var row = await (
+            from candidate in _context.McpAccessKeys.AsNoTracking()
+            join db in _context.DbManagement.AsNoTracking()
+                on candidate.DbManagementId equals (int?)db.Id into databases
+            from database in databases.DefaultIfEmpty()
+            where candidate.KeyHash == hash && candidate.IsActive && candidate.RevokedAt == null
+            select new { Key = candidate, Database = database })
+            .FirstOrDefaultAsync(cancellationToken);
 
-        var candidates = await _context.McpAccessKeys
-            .AsNoTracking()
-            .Where(x => x.KeyPrefix == prefix && x.IsActive && !x.RevokedAt.HasValue)
-            .ToListAsync(cancellationToken);
-
-        if (candidates.Count == 0)
-        {
+        if (row is null || !VerifyKey(key, row.Key.KeyHash, _hmacSecret))
             return new McpAccessKeyValidationResult { IsValid = false, Reason = "Key not found." };
-        }
 
-        var entity = candidates.FirstOrDefault(x => VerifyKey(key, x.KeyHash, _hmacSecret));
-
-        if (entity is null)
-        {
-            return new McpAccessKeyValidationResult { IsValid = false, Reason = "Key not found." };
-        }
-
-        if (!entity.IsActive || entity.RevokedAt.HasValue)
-        {
-            return new McpAccessKeyValidationResult { IsValid = false, Reason = "Key revoked." };
-        }
-
+        var entity = row.Key;
         if (entity.ExpiresAt.HasValue && entity.ExpiresAt.Value <= DateTime.UtcNow)
-        {
             return new McpAccessKeyValidationResult { IsValid = false, Reason = "Key expired." };
-        }
 
-        McpRuntimeDatabaseConfiguration? databaseConfiguration = null;
-        if (entity.DbManagementId.HasValue)
-        {
-            databaseConfiguration = await _context.DbManagement
-                .AsNoTracking()
-                .Where(db => db.Id == entity.DbManagementId.Value)
-                .Select(db => new McpRuntimeDatabaseConfiguration
-                {
-                    SqlProvider = db.SqlProvider ?? string.Empty,
-                    Host = db.Host ?? string.Empty,
-                    Port = db.Port ?? string.Empty,
-                    Username = db.Username ?? string.Empty,
-                    SecretBindingId = db.SecretBindingId,
-                    PasswordHash = db.PasswordHash ?? string.Empty,
-                    Database = db.Database ?? string.Empty,
-                    ExtraSettings = db.ExtraSettings
-                })
-                .FirstOrDefaultAsync(cancellationToken);
-        }
+        if (entity.DbManagementId.HasValue && row.Database is null)
+            return new McpAccessKeyValidationResult { IsValid = false, Reason = "Bound database is unavailable." };
+
+        var databaseConfiguration = row.Database is { } dbConfig
+            ? new McpRuntimeDatabaseConfiguration
+            {
+                SqlProvider = dbConfig.SqlProvider ?? string.Empty,
+                Host = dbConfig.Host ?? string.Empty,
+                Port = dbConfig.Port ?? string.Empty,
+                Username = dbConfig.Username ?? string.Empty,
+                SecretBindingId = dbConfig.SecretBindingId,
+                PasswordHash = dbConfig.PasswordHash ?? string.Empty,
+                Database = dbConfig.Database ?? string.Empty,
+                ExtraSettings = dbConfig.ExtraSettings
+            }
+            : null;
 
         return new McpAccessKeyValidationResult
         {
@@ -484,21 +540,10 @@ public class McpAccessKeyService(
         {
             await _context.SaveChangesAsync(cancellationToken);
         }
-        catch
+        catch (DbUpdateConcurrencyException)
         {
-            try
-            {
-                await _cache.RemoveAsync(cacheKey, CancellationToken.None);
-                await _cache.RemoveAsync(
-                    McpAccessKeyCacheKeys.ForChangedKeyId(entity.Id),
-                    CancellationToken.None);
-            }
-            catch
-            {
-                // Preserve the persistence exception; the barrier remains fail-closed if cleanup also fails.
-            }
-
-            throw;
+            // A stale writer must not remove another writer's denial marker.
+            throw new InvalidOperationException("MCP key changed concurrently. Reload its current state.");
         }
 
         // Keep the legacy changed marker until its TTL expires. A v3 runtime will keep
@@ -526,21 +571,10 @@ public class McpAccessKeyService(
         {
             await _context.SaveChangesAsync(cancellationToken);
         }
-        catch
+        catch (DbUpdateConcurrencyException)
         {
-            try
-            {
-                await _cache.RemoveAsync(cacheKey, CancellationToken.None);
-                await _cache.RemoveAsync(
-                    McpAccessKeyCacheKeys.ForRevokedKeyId(entity.Id),
-                    CancellationToken.None);
-            }
-            catch
-            {
-                // Preserve the persistence exception.
-            }
-
-            throw;
+            // A stale writer must not remove another writer's denial marker.
+            throw new InvalidOperationException("MCP key changed concurrently. Reload its current state.");
         }
     }
 
@@ -557,6 +591,27 @@ public class McpAccessKeyService(
             true,
             RevocationTombstoneExpiry,
             CancellationToken.None);
+
+    private static void RequireDelegatedSource(McpKeyDelegationAuthority authority, McpAccessKey? source)
+    {
+        // Missing, retired, bootstrap-managed and legacy unbounded rows are indistinguishable
+        // to a delegated caller. The tracked row is also the optimistic concurrency predicate.
+        if (source is null || !source.IsActive || source.RevokedAt.HasValue ||
+            source.RotatedAt.HasValue || source.BootstrapId is not null ||
+            !authority.Allows(source.DbManagementId, source.AllowedTools, source.TableWhitelist,
+                source.ExpiresAt is { } expiry ? DateTime.SpecifyKind(expiry, DateTimeKind.Utc) : null,
+                source.RateLimitMode, source.PermitLimitOverride, source.WindowSecondsOverride))
+            throw new UnauthorizedAccessException("MCP delegation denied.");
+    }
+
+    private async Task RequireDelegatedTargetAsync(McpKeyDelegationAuthority authority, int? databaseId,
+        string? tools, string? tables, DateTime? expiry, McpKeyRateLimitMode mode, int? permits,
+        int? window, CancellationToken cancellationToken)
+    {
+        if (!authority.Allows(databaseId, tools, tables, expiry, mode, permits, window) ||
+            !await _context.DbManagement.AsNoTracking().AnyAsync(db => db.Id == databaseId, cancellationToken))
+            throw new UnauthorizedAccessException("MCP delegation denied.");
+    }
 
     private static void EnsureNotBootstrapManaged(McpAccessKey entity)
     {

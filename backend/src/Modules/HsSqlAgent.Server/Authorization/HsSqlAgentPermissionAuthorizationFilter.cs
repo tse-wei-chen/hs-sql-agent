@@ -1,6 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using HsSqlAgent.Server.Services;
+using HsSqlAgent.Server.Extensions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -43,6 +44,32 @@ internal sealed class HsSqlAgentPermissionAuthorizationFilter(
                 context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
                 return;
             }
+            var operation = httpContext.GetEndpoint()?.Metadata.GetMetadata<ManagementApiOperationAttribute>();
+            var delegationOperation = permissions.Any(ManagementApiKeyService.IsMcpDelegationPermission);
+            if (delegationOperation && (operation?.ScopedMcpDelegation != true || valid.GlobalAccess ||
+                valid.DatabaseIds.Length == 0 || valid.McpDelegation?.IsValid() != true || valid.ExpiresAt <= DateTime.UtcNow))
+            {
+                context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
+                return;
+            }
+            if (!valid.GlobalAccess)
+            {
+                if (valid.DatabaseIds.Length == 0 || operation is null ||
+                    !(delegationOperation ? (HttpMethods.IsPost(httpContext.Request.Method) || HttpMethods.IsPut(httpContext.Request.Method)) : operation.ScopedGitOps
+                        ? HttpMethods.IsPost(httpContext.Request.Method)
+                        : HttpMethods.IsGet(httpContext.Request.Method) &&
+                          (operation.DatabaseCollection ||
+                           (operation.DatabaseRouteParameter is { } parameter &&
+                            httpContext.Request.RouteValues.TryGetValue(parameter, out var routeValue) &&
+                            int.TryParse(Convert.ToString(routeValue, System.Globalization.CultureInfo.InvariantCulture), out var databaseId) &&
+                            valid.DatabaseIds.Contains(databaseId)))))
+                {
+                    context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
+                    return;
+                }
+                // Request-local validated authority; never trust a client claim/header for scope.
+                httpContext.Items[typeof(ValidManagementApiKey)] = valid;
+            }
             var identity = new ClaimsIdentity(
             [
                 new Claim(JwtRegisteredClaimNames.Sub, $"management-api-key:{valid.Id}"),
@@ -58,6 +85,14 @@ internal sealed class HsSqlAgentPermissionAuthorizationFilter(
 
         var scheme = authorizer.AuthenticationScheme;
         var authenticated = httpContext.User.Identity?.IsAuthenticated == true;
+        // Cookie challenge redirects are unsuitable for JSON UI requests.
+        // Only change the denial representation, never the authorization decision.
+        if (scheme is null && httpContext.Request.Headers[HostAdminUi.Header] == "1" &&
+            httpContext.RequestServices.GetServices<HsSqlAgentRegisteredFeature>().Any(feature => feature.Name == HostAdminUi.Feature))
+        {
+            context.Result = new StatusCodeResult(authenticated ? StatusCodes.Status403Forbidden : StatusCodes.Status401Unauthorized);
+            return;
+        }
         context.Result = authenticated
             ? scheme is null ? new ForbidResult() : new ForbidResult(scheme)
             : scheme is null ? new ChallengeResult() : new ChallengeResult(scheme);

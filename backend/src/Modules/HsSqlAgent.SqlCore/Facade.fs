@@ -224,7 +224,9 @@ module private FacadeCompile =
     let validateProfile provider argumentName (profile: SqlProviderCapabilityProfile | null) =
         ArgumentNullException.ThrowIfNull(profile)
         let profile = nonNull profile
-        if profile.Provider <> provider then
+        match SqlProviderCapabilityProfileRules.ValidationIssue(profile, provider) with
+        | SqlProviderCapabilityProfileValidationIssue.None -> ()
+        | SqlProviderCapabilityProfileValidationIssue.ProviderMismatch ->
             invalidArg
                 argumentName
                 ("Capability profile declares provider "
@@ -232,12 +234,13 @@ module private FacadeCompile =
                  + ", but compilation declares "
                  + string provider
                  + ".")
-        if profile.CompatibilityLevel.HasValue && profile.CompatibilityLevel.Value < 0 then
+        | SqlProviderCapabilityProfileValidationIssue.NegativeCompatibilityLevel ->
             raise (
                 ArgumentOutOfRangeException(
                     argumentName,
                     profile.CompatibilityLevel.Value,
                     "Provider compatibility level must be non-negative."))
+        | value -> invalidOp ("Unsupported capability profile validation issue '" + string value + "'.")
 
     let queryText sql sourceDialect targetProvider (sourceProfile: SqlProviderCapabilityProfile | null) (targetProfile: SqlProviderCapabilityProfile | null) validationContext executionPolicy =
         RewriteFacadeAdapter.compileQueryValidated
@@ -463,13 +466,7 @@ type SqlCoreFacade private () =
         targetProvider: SqlAgentToolType,
         validationContext: SqlPlanValidationContext,
         executionPolicy: SqlExecutionPlanPolicy) : CompiledSqlCommand =
-        ArgumentNullException.ThrowIfNull(parsed)
-        ArgumentNullException.ThrowIfNull(validationContext)
-        ArgumentNullException.ThrowIfNull(executionPolicy)
-        match parsed.SourceProfile with
-        | null -> ()
-        | sourceProfile -> FacadeCompile.validateProfile parsed.SourceDialect "sourceProfile" sourceProfile
-        FacadeCompile.queryParsed parsed targetProvider null validationContext executionPolicy
+        SqlCoreFacade.CompileQuery(parsed, targetProvider, validationContext, executionPolicy, null)
 
     static member CompileQuery(
         parsed: ParsedStatement,
@@ -492,12 +489,7 @@ type SqlCoreFacade private () =
         parsed: ParsedStatement,
         targetProvider: SqlAgentToolType,
         validationContext: SqlPlanValidationContext) : CompiledSqlCommand =
-        ArgumentNullException.ThrowIfNull(parsed)
-        ArgumentNullException.ThrowIfNull(validationContext)
-        match parsed.SourceProfile with
-        | null -> ()
-        | sourceProfile -> FacadeCompile.validateProfile parsed.SourceDialect "sourceProfile" sourceProfile
-        FacadeCompile.dmlParsed parsed targetProvider null validationContext null null
+        SqlCoreFacade.CompileDml(parsed, targetProvider, validationContext, null, null, null)
 
     static member CompileDml(
         parsed: ParsedStatement,

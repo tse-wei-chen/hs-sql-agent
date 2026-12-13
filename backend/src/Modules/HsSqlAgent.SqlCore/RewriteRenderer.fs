@@ -1240,12 +1240,83 @@ module internal RewriteRenderer =
                     match ctx.Provider with
                     | SqlServer ->
                         wrap ("DATEPART(" + part + ", ") ")" value
+                    | MySql when part = "ISODOW" ->
+                        // WEEKDAY is Monday=0..Sunday=6; ISO is 1..7.
+                        wrap "(WEEKDAY(" ") + 1)" value
+                    | MySql when part = "DOW" ->
+                        // DAYOFWEEK is Sunday=1..Saturday=7, DOW is 0..6.
+                        wrap "(DAYOFWEEK(CAST(" " AS DATE)) - 1)" value
+                    | MySql when part = "WEEK" ->
+                        // MySQL session default_week_format is not ISO.
+                        // Mode 3 is Monday-first, week 1 with >=4 days.
+                        wrap "WEEK(CAST(" " AS DATE), 3)" value
+                    | MySql when part = "ISOYEAR" ->
+                        // Mode 3 is ISO Monday-first, week 1 has >=4 days.
+                        // YEARWEEK contains the week-year as its leading digits.
+                        wrap "(YEARWEEK(CAST(" " AS DATE), 3) DIV 100)" value
+                    | MySql when part = "DOY" ->
+                        // MySQL's DAYOFYEAR is one-based, like PostgreSQL DOY.
+                        wrap "DAYOFYEAR(CAST(" " AS DATE))" value
+                    | MySql when part = "YEARDAY" ->
+                        // Firebird YEARDAY is zero-based, unlike DAYOFYEAR.
+                        wrap "(DAYOFYEAR(CAST(" " AS DATE)) - 1)" value
                     | MySql ->
                         wrap (part + "(") ")" value
+                    | PostgreSql when part = "YEARDAY" ->
+                        // Preserve Firebird's zero-based indexing and SMALLINT
+                        // result when targeting PostgreSQL's one-based DOY.
+                        wrap "CAST((EXTRACT(DOY FROM " ") - 1) AS SMALLINT)" value
                     | PostgreSql | Oracle ->
                         wrap ("EXTRACT(" + part + " FROM ") ")" value
+                    | Firebird when part = "ISODOW" ->
+                        // Firebird WEEKDAY is Sunday=0..Saturday=6, while
+                        // PostgreSQL ISODOW is Monday=1..Sunday=7. Both the
+                        // range and the result metadata are bounded.
+                        wrap "CAST((MOD(EXTRACT(WEEKDAY FROM CAST(" " AS DATE)) + 6, 7) + 1) AS SMALLINT)" value
+                    | Firebird when part = "DOY" ->
+                        // Firebird YEARDAY is zero-based; PostgreSQL DOY is not.
+                        // Explicit cast avoids Firebird INT128 result inference.
+                        wrap "CAST((EXTRACT(YEARDAY FROM CAST(" " AS DATE)) + 1) AS SMALLINT)" value
+                    | Firebird when part = "QUARTER" ->
+                        // Firebird 5 added native QUARTER. The MONTH form also
+                        // works on older Firebird versions: month is 1..12,
+                        // so positive integer division yields quarter 1..4.
+                        // Native QUARTER returns SMALLINT. Explicitly preserve
+                        // that result type: Firebird integer arithmetic can
+                        // otherwise infer INT128 and change the CLR contract.
+                        wrap "CAST(((EXTRACT(MONTH FROM CAST(" " AS DATE)) + 2) / 3) AS SMALLINT)" value
                     | Firebird ->
-                        wrap ("EXTRACT(" + part + " FROM CAST(") " AS DATE))" value
+                        let nativePart = if part = "DOW" then "WEEKDAY" else part
+                        // Calendar fields need a DATE; clock fields must keep
+                        // the time-of-day (including fractional seconds).
+                        let castType =
+                            match part with
+                            | "HOUR" | "MINUTE" | "SECOND" -> "TIME"
+                            | _ -> "DATE"
+                        wrap ("EXTRACT(" + nativePart + " FROM CAST(") (" AS " + castType + "))") value
+                    | SQLite when part = "ISODOW" ->
+                        // STRFTIME('%w') is Sunday=0..Saturday=6 and text.
+                        // Preserve Monday=1..Sunday=7 with integer metadata.
+                        wrap "CAST(((CAST(STRFTIME('%w', " ") AS INTEGER) + 6) % 7) + 1 AS INTEGER)" value
+                    | SQLite when part = "DOW" ->
+                        // Sunday-zero numbering is already native; cast text to integer.
+                        wrap "CAST(STRFTIME('%w', " ") AS INTEGER)" value
+                    | SQLite when part = "WEEK" ->
+                        // The ISO week belongs to the week's Thursday.
+                        // Its 1-based ordinal maps to week 1..53 by integer division.
+                        // Compatible with SQLite before 3.46 (%V support).
+                        wrap "CAST((((CAST(STRFTIME('%j', DATE(" ", '-3 days', 'weekday 4')) AS INTEGER) - 1) / 7) + 1) AS INTEGER)" value
+                    | SQLite when part = "ISOYEAR" ->
+                        // ISO week-year = Gregorian year of its Thursday.
+                        // Portable to SQLite versions older than %G support.
+                        // DATE(value, '-3 days', 'weekday 4') reaches that Thursday.
+                        wrap "CAST(STRFTIME('%Y', DATE(" ", '-3 days', 'weekday 4')) AS INTEGER)" value
+                    | SQLite when part = "DOY" ->
+                        // STRFTIME('%j') returns text "001".."366", not an integer.
+                        wrap "CAST(STRFTIME('%j', " ") AS INTEGER)" value
+                    | SQLite when part = "YEARDAY" ->
+                        // Retain Firebird's zero-based 0..365 range.
+                        wrap "(CAST(STRFTIME('%j', " ") AS INTEGER) - 1)" value
                     | SQLite ->
                         let fmt =
                             match part with

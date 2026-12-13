@@ -6,6 +6,8 @@ using Admin.Service.Interfaces;
 using Admin.Service.Models;
 using Admin.Service.Services;
 using Common.Interfaces;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Moq;
 using Moq.EntityFrameworkCore;
@@ -595,6 +597,109 @@ public class McpAccessKeyServiceTests
 
     #endregion
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 15)]
+    [InlineData(true, 15)]
+    public async Task RotateKeyAsync_StaleRedemptionCannotPersistAnotherReplacement(bool revokeWinner, int graceMinutes)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var winner = new AdminContext(options);
+        await winner.Database.EnsureCreatedAsync(ct);
+        McpAccessKeyService Service(AdminContext db) => new(db, _settingsMock.Object,
+            _cryptoServiceMock.Object, _cacheMock.Object, _securityPolicyRuntimeStateMock.Object);
+        var first = Service(winner);
+        // Earlier expiry than grace: rotation must mutate the predecessor even when expiry is unchanged.
+        var issued = await first.IssueKeyAsync(new IssueMcpAccessKeyModel
+        {
+            Name = "race", ExpiresAt = DateTime.UtcNow.AddMinutes(5)
+        }, "setup", ct);
+        await using var loser = new AdminContext(options);
+        await loser.McpAccessKeys.SingleAsync(x => x.Id == issued.Id, ct);
+        var second = Service(loser);
+        if (revokeWinner)
+            Assert.True(await first.RevokeKeyAsync(issued.Id, "winner", ct));
+        else
+            Assert.NotNull(await first.RotateKeyAsync(issued.Id,
+                new RotateMcpAccessKeyRequest { GracePeriodMinutes = graceMinutes }, "winner", ct));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => second.RotateKeyAsync(issued.Id,
+            new RotateMcpAccessKeyRequest { GracePeriodMinutes = graceMinutes }, "loser", ct));
+        await using var verified = new AdminContext(options);
+        Assert.Equal(revokeWinner ? 1 : 2, await verified.McpAccessKeys.CountAsync(ct));
+    }
+
+    [Fact]
+    public async Task RotateKeyAsync_GracePredecessorCannotRotateAgainOrExtendItsGrant()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var context = new AdminContext(options);
+        await context.Database.EnsureCreatedAsync(ct);
+        var service = new McpAccessKeyService(context, _settingsMock.Object, _cryptoServiceMock.Object,
+            _cacheMock.Object, _securityPolicyRuntimeStateMock.Object);
+        var original = await service.IssueKeyAsync(new IssueMcpAccessKeyModel { Name = "grace" }, "setup", ct);
+        var replacement = Assert.IsType<McpAccessKeyIssueResult>(await service.RotateKeyAsync(original.Id,
+            new RotateMcpAccessKeyRequest { GracePeriodMinutes = 15 }, "admin", ct));
+        Assert.True((await service.ValidateAsync(original.PlaintextKey, ct)).IsValid);
+        Assert.True((await service.ValidateAsync(replacement.PlaintextKey, ct)).IsValid);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RotateKeyAsync(original.Id,
+            new RotateMcpAccessKeyRequest { GracePeriodMinutes = 30 }, "admin", ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateKeyAsync(original.Id,
+            new UpdateMcpAccessKeyRequest { Name = "extended", ExpiresAt = DateTime.UtcNow.AddDays(1) }, "admin", ct));
+        Assert.True(await service.RevokeKeyAsync(original.Id, "admin", ct));
+        Assert.False((await service.ValidateAsync(original.PlaintextKey, ct)).IsValid);
+        Assert.True((await service.ValidateAsync(replacement.PlaintextKey, ct)).IsValid);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_UsesCommittedGrantAndBoundDestinationAndRejectsMissingDatabase()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var writer = new AdminContext(options);
+        await writer.Database.EnsureCreatedAsync(ct);
+        var database = new DbManagement { Name = "target", SqlProvider = "Postgres", Host = "old.example.test" };
+        writer.DbManagement.Add(database);
+        await writer.SaveChangesAsync(ct);
+        McpAccessKeyService Service(AdminContext db) => new(db, _settingsMock.Object,
+            _cryptoServiceMock.Object, _cacheMock.Object, _securityPolicyRuntimeStateMock.Object);
+        var service = Service(writer);
+        var key = await service.IssueKeyAsync(new IssueMcpAccessKeyModel
+        {
+            Name = "bound", DbManagementId = database.Id, AllowedTools = "get_tables,execute_dml_sql"
+        }, "setup", ct);
+        await using var reader = new AdminContext(options);
+        var validator = Service(reader);
+        var initial = await validator.ValidateAsync(key.PlaintextKey, ct);
+        Assert.True(initial.IsValid);
+        Assert.Contains("execute_dml_sql", initial.AllowedTools);
+        Assert.Equal("old.example.test", initial.DatabaseConfiguration?.Host);
+
+        await service.UpdateKeyAsync(key.Id, new UpdateMcpAccessKeyRequest
+        {
+            Name = "bound", DbManagementId = database.Id, AllowedTools = "get_tables"
+        }, "admin", ct);
+        database.Host = "new.example.test";
+        await writer.SaveChangesAsync(ct);
+        var current = await validator.ValidateAsync(key.PlaintextKey, ct);
+        Assert.True(current.IsValid);
+        Assert.Equal("get_tables", current.AllowedTools);
+        Assert.Equal("new.example.test", current.DatabaseConfiguration?.Host);
+
+        // Model a missing destination from a concurrent delete or imported store.
+        writer.DbManagement.Remove(database);
+        await writer.SaveChangesAsync(ct);
+        Assert.False((await validator.ValidateAsync(key.PlaintextKey, ct)).IsValid);
+    }
+
     #region ValidateAsync Tests
 
     private string GenerateTestHash(string plaintext)
@@ -844,4 +949,156 @@ public class McpAccessKeyServiceTests
     }
 
     #endregion
+
+    [Theory]
+    [InlineData("database")]
+    [InlineData("tools")]
+    [InlineData("tables")]
+    [InlineData("expiry")]
+    [InlineData("rate")]
+    public async Task IssueDelegatedKey_RejectsGrantOutsideCeiling(string dimension)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        await using var db = new AdminContext(new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync(ct);
+        var target = new DbManagement { Name = "allowed" };
+        db.DbManagement.Add(target);
+        await db.SaveChangesAsync(ct);
+        var authority = new McpKeyDelegationAuthority([target.Id], DateTime.UtcNow.AddHours(2),
+            new(["get_tables"], ["public.orders"], 10, 60));
+        var request = new IssueMcpAccessKeyModel
+        {
+            Name = "child", DbManagementId = target.Id, AllowedTools = "get_tables",
+            TableWhitelist = "public.orders", ExpiresAt = DateTime.UtcNow.AddHours(1),
+            RateLimitMode = McpKeyRateLimitMode.Custom, PermitLimitOverride = 10, WindowSecondsOverride = 60
+        };
+        switch (dimension)
+        {
+            case "database": request.DbManagementId = target.Id + 1; break;
+            case "tools": request.AllowedTools = null; break;
+            case "tables": request.TableWhitelist = "*"; break;
+            case "expiry": request.ExpiresAt = null; break;
+            case "rate": request.RateLimitMode = McpKeyRateLimitMode.Unlimited; break;
+        }
+        var service = new McpAccessKeyService(db, _settingsMock.Object, _cryptoServiceMock.Object,
+            _cacheMock.Object, _securityPolicyRuntimeStateMock.Object);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.IssueDelegatedKeyAsync(request, "machine", authority, ct));
+        Assert.Empty(await db.McpAccessKeys.AsNoTracking().ToListAsync(ct));
+    }
+
+    [Fact]
+    public async Task DelegatedLifecycle_ChecksPersistedSourceAndProposedGrant()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var db = new AdminContext(options);
+        await db.Database.EnsureCreatedAsync(ct);
+        var allowed = new DbManagement { Name = "allowed" };
+        var other = new DbManagement { Name = "other" };
+        db.DbManagement.AddRange(allowed, other);
+        await db.SaveChangesAsync(ct);
+        var authority = new McpKeyDelegationAuthority([allowed.Id, other.Id], DateTime.UtcNow.AddHours(2),
+            new(["get_tables"], ["public.orders"], 10, 60));
+        McpAccessKeyService Service(AdminContext context) => new(context, _settingsMock.Object,
+            _cryptoServiceMock.Object, _cacheMock.Object, _securityPolicyRuntimeStateMock.Object);
+        var issuer = Service(db);
+        var expiry = DateTime.UtcNow.AddHours(1);
+        var issued = await issuer.IssueDelegatedKeyAsync(new IssueMcpAccessKeyModel
+        {
+            Name = "child", DbManagementId = allowed.Id, AllowedTools = "get_tables",
+            TableWhitelist = "public.orders", ExpiresAt = expiry,
+            RateLimitMode = McpKeyRateLimitMode.Custom, PermitLimitOverride = 10, WindowSecondsOverride = 60
+        }, "machine", authority, ct);
+        var legacy = await issuer.IssueKeyAsync(new IssueMcpAccessKeyModel
+        {
+            Name = "legacy", DbManagementId = allowed.Id, AllowedTools = "get_tables", ExpiresAt = expiry
+        }, "human", ct);
+
+        await using var fresh = new AdminContext(options);
+        var service = Service(fresh);
+        var update = new UpdateMcpAccessKeyRequest
+        {
+            Name = "narrowed", DbManagementId = other.Id, AllowedTools = "get_tables",
+            TableWhitelist = "public.orders", ExpiresAt = expiry,
+            RateLimitMode = McpKeyRateLimitMode.Custom, PermitLimitOverride = 5, WindowSecondsOverride = 60
+        };
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.UpdateDelegatedKeyAsync(issued.Id, update, "machine", authority, ct));
+        update.DbManagementId = allowed.Id;
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.UpdateDelegatedKeyAsync(legacy.Id, update, "machine", authority, ct));
+        Assert.NotNull(await service.UpdateDelegatedKeyAsync(issued.Id, update, "machine", authority, ct));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.RotateDelegatedKeyAsync(
+            issued.Id, new RotateMcpAccessKeyRequest { ExpiresAt = authority.ExpiresAt.AddMinutes(1) }, "machine", authority, ct));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.RotateDelegatedKeyAsync(
+            issued.Id, new RotateMcpAccessKeyRequest { ExpiresAt = expiry, GracePeriodMinutes = 10 }, "machine", authority, ct));
+        var rotated = Assert.IsType<McpAccessKeyIssueResult>(await service.RotateDelegatedKeyAsync(
+            issued.Id, new RotateMcpAccessKeyRequest { ExpiresAt = expiry }, "machine", authority, ct));
+        Assert.Equal(5, rotated.PermitLimitOverride);
+        Assert.False((await service.ValidateAsync(issued.PlaintextKey, ct)).IsValid);
+        Assert.True((await service.ValidateAsync(rotated.PlaintextKey, ct)).IsValid);
+        Assert.Equal(3, await fresh.McpAccessKeys.CountAsync(ct));
+    }
+
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DelegatedMutation_RejectsStaleSourceAfterConcurrentGrantExpansion(bool rotate)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var winner = new AdminContext(options);
+        await winner.Database.EnsureCreatedAsync(ct);
+        var target = new DbManagement { Name = "target" };
+        winner.DbManagement.Add(target);
+        await winner.SaveChangesAsync(ct);
+        var authority = new McpKeyDelegationAuthority([target.Id], DateTime.UtcNow.AddHours(2),
+            new(["get_tables"], ["public.orders"], 10, 60));
+        McpAccessKeyService Service(AdminContext db) => new(db, _settingsMock.Object,
+            _cryptoServiceMock.Object, _cacheMock.Object, _securityPolicyRuntimeStateMock.Object);
+        var expiry = DateTime.UtcNow.AddHours(1);
+        var issued = await Service(winner).IssueDelegatedKeyAsync(new IssueMcpAccessKeyModel
+        {
+            Name = "original", DbManagementId = target.Id, AllowedTools = "get_tables",
+            TableWhitelist = "public.orders", ExpiresAt = expiry,
+            RateLimitMode = McpKeyRateLimitMode.Custom, PermitLimitOverride = 10, WindowSecondsOverride = 60
+        }, "machine", authority, ct);
+
+        await using var loser = new AdminContext(options);
+        await loser.McpAccessKeys.SingleAsync(x => x.Id == issued.Id, ct);
+        // A human administrator commits a grant that the machine is not
+        // authorized to edit. The losing tracked source still looks bounded.
+        var expanded = await winner.McpAccessKeys.SingleAsync(x => x.Id == issued.Id, ct);
+        expanded.TableWhitelist = "public.orders,public.payroll";
+        await winner.SaveChangesAsync(ct);
+
+        if (rotate)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Service(loser).RotateDelegatedKeyAsync(
+                issued.Id, new RotateMcpAccessKeyRequest { ExpiresAt = expiry }, "machine", authority, ct));
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Service(loser).UpdateDelegatedKeyAsync(
+                issued.Id, new UpdateMcpAccessKeyRequest
+                {
+                    Name = "stale-edit", DbManagementId = target.Id, AllowedTools = "get_tables",
+                    TableWhitelist = "public.orders", ExpiresAt = expiry,
+                    RateLimitMode = McpKeyRateLimitMode.Custom, PermitLimitOverride = 5, WindowSecondsOverride = 60
+                }, "machine", authority, ct));
+
+        await using var verified = new AdminContext(options);
+        var persisted = await verified.McpAccessKeys.AsNoTracking().SingleAsync(ct);
+        Assert.Equal("original", persisted.Name);
+        Assert.Equal("public.orders,public.payroll", persisted.TableWhitelist);
+        Assert.Equal(10, persisted.PermitLimitOverride);
+        Assert.Null(persisted.RevokedAt);
+        Assert.Null(persisted.RotatedAt);
+    }
+
 }

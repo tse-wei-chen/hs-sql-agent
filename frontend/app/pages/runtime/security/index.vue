@@ -6,7 +6,7 @@ import {
   updateSecurityPolicy,
   type SecurityPolicy,
 } from "@/api/security";
-import SqlExplainSimulator from "@/components/runtime/SqlExplainSimulator.vue";
+
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -194,7 +194,13 @@ onMounted(load);
         </CardContent>
       </Card>
 
-      <SqlExplainSimulator />
+      <Card>
+        <CardHeader>
+          <CardTitle>SQL Inspector</CardTitle>
+          <CardDescription>Inspect compile decisions, scope, diagnostics and provider capability evidence without executing the submitted SQL.</CardDescription>
+        </CardHeader>
+        <CardContent><NuxtLink to="/runtime/sql-inspector" class="text-sm font-medium underline">Open SQL Inspector</NuxtLink></CardContent>
+      </Card>
 
       <Card>
         <CardHeader>

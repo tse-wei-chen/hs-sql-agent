@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RuntimeDoctorResponse } from "@/api/doctor";
-import { buildSystemReadinessSteps } from "./systemReadiness";
+import { buildSystemReadinessSteps, resolveFirstRunKeyState } from "./systemReadiness";
 
 const doctor = (
   status: "Healthy" | "Warning" | "Error",
@@ -35,6 +35,9 @@ describe("system readiness", () => {
     ]);
     expect(steps.every((step) => step.complete)).toBe(true);
     expect(steps.find((step) => step.id === "key")?.description).toContain("DML or DDL");
+    expect(steps.find((step) => step.id === "endpoint")?.title).toBe("Configure the MCP public endpoint");
+    expect(steps.find((step) => step.id === "request")?.title).toBe("Connect your first MCP client");
+    expect(steps.find((step) => step.id === "request")?.description).toContain("does not prove SQL execution");
   });
 
   it("treats warnings as reviewable but errors as launch blockers", () => {
@@ -78,5 +81,57 @@ describe("system readiness", () => {
     ]);
     expect(steps.find((step) => step.id === "endpoint")?.complete).toBe(false);
     expect(steps.find((step) => step.id === "request")?.complete).toBe(false);
+  });
+
+  it("guides a new operator to the missing prerequisite without claiming connectivity", () => {
+    const steps = buildSystemReadinessSteps({
+      includeConfiguration: false,
+      databaseCount: 0,
+      activeKeyCount: 0,
+      mcpEndpoint: "",
+      hasObservedAgentRequest: false,
+      canCreateDatabase: false,
+      canCreateKey: false,
+    });
+
+    expect(steps[0]).toMatchObject({ id: "database", action: "View databases", complete: false });
+    expect(steps.find(step => step.id === "endpoint")).toMatchObject({ to: "/runtime/mcp-keys", complete: false });
+    expect(steps.find(step => step.id === "key")?.action).toBe("View keys");
+    expect(steps.find(step => step.id === "key")?.description).toContain("administrator");
+  });
+
+  it("links a single registered database to the existing key issuance form", () => {
+    const steps = buildSystemReadinessSteps({
+      includeConfiguration: true,
+      doctor: doctor("Healthy"),
+      databaseCount: 1,
+      singleDatabaseId: 42,
+      activeKeyCount: 0,
+      mcpEndpoint: "https://sql.example.com/mcp",
+      hasObservedAgentRequest: false,
+      canCreateKey: true,
+    });
+
+    expect(steps.find(step => step.id === "database")?.description).toContain("registered");
+    expect(steps.find(step => !step.complete)).toMatchObject({
+      id: "key", to: "/runtime/mcp-keys?databaseId=42", action: "Issue key",
+    });
+  });
+});
+
+describe("first-run key evidence", () => {
+  it("ignores expired, revoked, and orphaned keys even if they were previously used", () => {
+    expect(resolveFirstRunKeyState([
+      { isActive: true, isExpired: true, dbManagementId: 42, lastUsedAt: "used" },
+      { isActive: false, isExpired: false, dbManagementId: 42, lastUsedAt: "used" },
+      { isActive: true, isExpired: false, dbManagementId: 99, lastUsedAt: "used" },
+      { isActive: true, isExpired: false, dbManagementId: 42 },
+    ], [42])).toEqual({ activeKeyCount: 1, hasObservedAgentRequest: false });
+  });
+
+  it("recognizes a current registered key with an observed request", () => {
+    expect(resolveFirstRunKeyState([
+      { isActive: true, isExpired: false, dbManagementId: 42, lastUsedAt: "used" },
+    ], [42])).toEqual({ activeKeyCount: 1, hasObservedAgentRequest: true });
   });
 });

@@ -1,46 +1,22 @@
 import { ref } from "vue"
+import { mountStorageKey } from "./mountPath"
 
+// Only an invalidation signal, never a credential store.
 export const authSessionRevision = ref(0)
+export function invalidateAuthSession() { authSessionRevision.value += 1 }
 
-export interface AuthSessionPayload {
-  accessToken?: string | null
-  refreshToken?: string | null
-  permissions?: unknown
-  email?: string | null
-  userName?: string | null
-}
+// Local request ordering only; never transmitted or persisted.
+let authRequestEpoch = 0
+export function getAuthRequestEpoch() { return authRequestEpoch }
+export function advanceAuthRequestEpoch() { authRequestEpoch += 1 }
 
-// Single storage adapter for the Pinia projection, HTTP refresh interceptor and
-// account-revocation paths. Never read auth storage directly in UI components.
-export function readAuthSession(storage: Storage = localStorage) {
-  return {
-    accessToken: storage.getItem("accessToken"),
-    refreshToken: storage.getItem("refreshToken"),
-    permissions: storage.getItem("permissions"),
-    email: storage.getItem("userEmail"),
-    userName: storage.getItem("userName"),
+export function clearLegacyAuthStorage() {
+  if (typeof window === "undefined") return
+  for (const storageName of ["localStorage", "sessionStorage"] as const) {
+    try {
+      const storage = window[storageName]
+      for (const key of ["accessToken", "refreshToken", "permissions", "userEmail", "userName", "mfaToken"])
+        storage.removeItem(mountStorageKey(key))
+    } catch { /* Browser may disable access to storage. */ }
   }
-}
-
-export function persistAuthSession(
-  payload: AuthSessionPayload,
-  storage: Storage = localStorage,
-) {
-  if (payload.accessToken) storage.setItem("accessToken", payload.accessToken)
-  if (payload.refreshToken) storage.setItem("refreshToken", payload.refreshToken)
-  if (Array.isArray(payload.permissions)) {
-    storage.setItem("permissions", JSON.stringify(payload.permissions))
-  }
-  if (payload.email) storage.setItem("userEmail", payload.email)
-  if (payload.userName) storage.setItem("userName", payload.userName)
-  authSessionRevision.value += 1
-}
-
-export function clearAuthSession(storage: Storage = localStorage) {
-  storage.removeItem("accessToken")
-  storage.removeItem("refreshToken")
-  storage.removeItem("permissions")
-  storage.removeItem("userEmail")
-  storage.removeItem("userName")
-  authSessionRevision.value += 1
 }

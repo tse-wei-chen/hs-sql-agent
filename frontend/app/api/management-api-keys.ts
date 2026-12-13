@@ -1,10 +1,21 @@
-import { xiorInstanceToken } from "./xiorInstance";
+import { xiorInstanceSession } from "./xiorInstance";
+
+export interface McpKeyDelegation {
+  tools: string[];
+  tables: string[];
+  permitLimit: number;
+  windowSeconds: number;
+}
 
 export interface ManagementApiKey {
   id: number;
   name: string;
   keyPrefix: string;
   permissions: string[];
+  globalAccess: boolean;
+  databaseIds: number[];
+  requiresReissue: boolean;
+  mcpDelegation?: McpKeyDelegation | null;
   createdAt: string;
   expiresAt: string;
   lastUsedAt: string | null;
@@ -18,17 +29,18 @@ export interface IssuedManagementApiKey {
 }
 
 export const listManagementApiKeys = async () =>
-  (await xiorInstanceToken.get<ManagementApiKey[]>("/runtime/management-api-keys")).data;
+  (await xiorInstanceSession.get<ManagementApiKey[]>("/runtime/management-api-keys")).data;
 
 export const listManagementKeyPermissions = async () =>
-  (await xiorInstanceToken.get<string[]>("/runtime/management-api-keys/permissions")).data;
+  (await xiorInstanceSession.get<string[]>("/runtime/management-api-keys/permissions")).data;
 
 export const issueManagementApiKey = async (payload: {
   name: string; expiresAt: string; permissions: string[];
-}) => (await xiorInstanceToken.post<IssuedManagementApiKey>("/runtime/management-api-keys", payload)).data;
+  globalAccess: boolean; databaseIds?: number[]; mcpDelegation?: McpKeyDelegation;
+}) => (await xiorInstanceSession.post<IssuedManagementApiKey>("/runtime/management-api-keys", payload)).data;
 
 export const rotateManagementApiKey = async (id: number) =>
-  (await xiorInstanceToken.post<IssuedManagementApiKey>(`/runtime/management-api-keys/${id}/rotate`)).data;
+  (await xiorInstanceSession.post<IssuedManagementApiKey>(`/runtime/management-api-keys/${id}/rotate`)).data;
 
 export const revokeManagementApiKey = async (id: number) =>
-  xiorInstanceToken.post(`/runtime/management-api-keys/${id}/revoke`);
+  xiorInstanceSession.post(`/runtime/management-api-keys/${id}/revoke`);

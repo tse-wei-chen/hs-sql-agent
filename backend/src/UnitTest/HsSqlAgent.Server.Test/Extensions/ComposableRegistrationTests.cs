@@ -158,6 +158,103 @@ public class ComposableRegistrationTests
         Assert.Contains(services, descriptor => descriptor.ServiceType == typeof(Admin.Service.Data.AdminContext));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SigningSecrets_RejectReuseRegardlessOfRegistrationOrder(bool authFirst)
+    {
+        var options = CreateOptions();
+        options.JwtSecretKey = options.HmacSecretKey;
+        var services = new ServiceCollection();
+        var builder = services.AddHsSqlAgentCore(options);
+        if (authFirst) builder.AddHsSqlAgentBuiltInAuth();
+        else builder.AddHsSqlAgentMcp();
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+        {
+            if (authFirst) builder.AddHsSqlAgentMcp();
+            else builder.AddHsSqlAgentBuiltInAuth();
+        });
+        Assert.DoesNotContain(options.HmacSecretKey, error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SigningSecrets_RejectReuseOfRetainedProtectionMaterial(bool auth)
+    {
+        var options = CreateOptions();
+        var raw = new string('r', 32);
+        var encoded = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(raw));
+        options.SecretProtection.DatabasePasswords.Keys.Add("retired", encoded);
+        if (auth) options.JwtSecretKey = raw;
+        else options.HmacSecretKey = encoded;
+
+        var builder = new ServiceCollection().AddHsSqlAgentCore(options);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+        {
+            if (auth) builder.AddHsSqlAgentBuiltInAuth();
+            else builder.AddHsSqlAgentMcp();
+        });
+        Assert.DoesNotContain(raw, error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(encoded, error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("runtime")]
+    [InlineData("admin-store")]
+    [InlineData("mcp")]
+    [InlineData("built-in-auth")]
+    [InlineData("telemetry")]
+    public void FailedCapabilityPreflightCannotMasqueradeAsSuccessfulRegistration(string feature)
+    {
+        var services = new ServiceCollection();
+        var builder = services.AddHsSqlAgentCore(CreateOptions());
+        Action invalid;
+        Action retry;
+        Action corrected;
+        switch (feature)
+        {
+            case "runtime":
+                invalid = () => builder.AddHsSqlAgentRuntime(o => o.Operability.AuditFallbackPath = "");
+                retry = () => services.AddHsSqlAgentCore().AddHsSqlAgentRuntime();
+                corrected = () => services.AddHsSqlAgentCore().AddHsSqlAgentRuntime(o => o.Operability.AuditFallbackPath = "audit-fallback.jsonl");
+                break;
+            case "admin-store":
+                invalid = () => builder.AddHsSqlAgentAdminStore(o => o.ConnectionString = "");
+                retry = () => services.AddHsSqlAgentCore().AddHsSqlAgentAdminStore();
+                corrected = () => services.AddHsSqlAgentCore().AddHsSqlAgentAdminStore(o => o.ConnectionString = "Data Source=:memory:");
+                break;
+            case "mcp":
+                invalid = () => builder.AddHsSqlAgentMcp(o => o.HmacSecretKey = "");
+                retry = () => services.AddHsSqlAgentCore().AddHsSqlAgentMcp();
+                corrected = () => services.AddHsSqlAgentCore().AddHsSqlAgentMcp(o => o.HmacSecretKey = "test-hmac-key-that-is-at-least-32-bytes");
+                break;
+            case "built-in-auth":
+                invalid = () => builder.AddHsSqlAgentBuiltInAuth(o => o.Jwt.SecretKey = "");
+                retry = () => services.AddHsSqlAgentCore().AddHsSqlAgentBuiltInAuth();
+                corrected = () => services.AddHsSqlAgentCore().AddHsSqlAgentBuiltInAuth(o => o.Jwt.SecretKey = "test-jwt-key-that-is-at-least-32-bytes");
+                break;
+            case "telemetry":
+                invalid = () => builder.AddHsSqlAgentTelemetry(o => o.ServiceName = "");
+                retry = () => services.AddHsSqlAgentCore().AddHsSqlAgentTelemetry();
+                corrected = () => services.AddHsSqlAgentCore().AddHsSqlAgentTelemetry(o => o.ServiceName = "test-agent");
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(feature));
+        }
+
+        var first = Assert.Throws<InvalidOperationException>(invalid);
+        Assert.Equal(first.Message, Assert.Throws<InvalidOperationException>(retry).Message);
+
+        corrected();
+        var count = services.Count;
+        retry();
+        Assert.Equal(count, services.Count);
+        Assert.Contains("already registered", Assert.Throws<InvalidOperationException>(corrected).Message,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
     private static HsSqlAgentServiceOptions CreateOptions() => new()
     {
         AdminConnectionString = "Data Source=:memory:",

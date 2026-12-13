@@ -3,7 +3,7 @@ WORKDIR /app/frontend
 ENV NODE_ENV=production
 RUN corepack enable && corepack prepare pnpm@10.22.0 --activate
 
-COPY frontend/package.json frontend/pnpm-lock.yaml ./
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile --prod=false
 
 COPY frontend/ .
@@ -46,7 +46,7 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends libgssapi-krb5-2 \
+	&& apt-get install -y --no-install-recommends libgssapi-krb5-2 curl \
 	&& rm -rf /var/lib/apt/lists/*
 
 ENV ASPNETCORE_URLS=http://+:8080
@@ -54,5 +54,10 @@ ENV ASPNETCORE_ENVIRONMENT=Production
 EXPOSE 8080
 
 COPY --from=backend-builder /app/publish .
+
+# Match the reference Kubernetes identity. Keep the application payload
+# root-owned; only the persistent application data directory is writable.
+RUN install -d -m 0700 -o 1654 -g 1654 /app/data
+USER 1654:1654
 
 ENTRYPOINT ["dotnet", "ToolBox.dll"]

@@ -1,4 +1,4 @@
-import { xiorInstanceToken } from "./xiorInstance";
+import { xiorInstanceSession } from "./xiorInstance";
 
 export type DmlReconciliationResolution = "committed" | "not_committed" | "indeterminate";
 
@@ -27,7 +27,7 @@ export interface DmlTargetCommitWitnessInspection {
 export const inspectDmlTargetWitness = async (
   requestId: string,
 ): Promise<DmlTargetCommitWitnessInspection> =>
-  (await xiorInstanceToken.get<DmlTargetCommitWitnessInspection>(
+  (await xiorInstanceSession.get<DmlTargetCommitWitnessInspection>(
     `/runtime/dml-approvals/reconciliation/${encodeURIComponent(requestId)}/witness`,
   )).data;
 
@@ -42,7 +42,7 @@ export interface DmlReconciliationRequest {
 export const listDmlReconciliation = async (
   limit = 50,
 ): Promise<DmlReconciliationItem[]> =>
-  (await xiorInstanceToken.get<DmlReconciliationItem[]>(
+  (await xiorInstanceSession.get<DmlReconciliationItem[]>(
     "/runtime/dml-approvals/reconciliation",
     { params: { limit } },
   )).data;
@@ -51,7 +51,7 @@ export const resolveDmlReconciliation = async (
   requestId: string,
   request: DmlReconciliationRequest,
 ): Promise<DmlReconciliationItem> =>
-  (await xiorInstanceToken.post<DmlReconciliationItem>(
+  (await xiorInstanceSession.post<DmlReconciliationItem>(
     `/runtime/dml-approvals/reconciliation/${encodeURIComponent(requestId)}/resolve`,
     request,
   )).data;

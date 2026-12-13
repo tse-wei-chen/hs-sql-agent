@@ -8,7 +8,7 @@ namespace Auth.Service.Services;
 
 public sealed class AuthRuntimeStateCache(ICacheService cache) : IAuthRuntimeStateCache
 {
-    private const string CacheKeyPrefix = "auth_runtime_v1_member_";
+    private const string CacheKeyPrefix = "auth_runtime_v2_member_";
     private static readonly TimeSpan ValidStateTtl = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan MissingMemberTtl = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan BarrierTtl = TimeSpan.FromMinutes(2);
@@ -52,6 +52,7 @@ public sealed class AuthRuntimeStateCache(ICacheService cache) : IAuthRuntimeSta
                         .Select(session => new AuthRuntimeSessionState
                         {
                             Id = session.Id,
+                            CreatedAt = session.CreatedAt,
                             ExpiresAt = session.ExpiresAt
                         })
                         .ToArray()

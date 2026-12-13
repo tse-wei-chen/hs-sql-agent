@@ -15,7 +15,7 @@ open HsSqlAgent.SqlCore.Rewrite
 [<AbstractClass; Sealed>]
 type CoreSqlTextParser private () =
 
-    static member private ValidateSourceProfile(
+    static member internal ValidateSourceProfile(
         sourceDialect: SqlAgentToolType,
         sourceProfile: SqlProviderCapabilityProfile | null) =
         match sourceProfile with

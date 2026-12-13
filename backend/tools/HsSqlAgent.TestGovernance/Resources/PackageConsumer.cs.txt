@@ -5,20 +5,32 @@ using System.Reflection;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Net.Http.Json;
 using System.Linq;
 using System.Text;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.IdentityModel.Tokens.Jwt;
+using Microsoft.IdentityModel.Tokens;
+using Auth.Service.Data;
+using Microsoft.EntityFrameworkCore;
 using Common.Interfaces;
 using Common.Services;
 using HsSqlAgent.Approvals;
 using HsSqlAgent.Approvals.Webhook;
 using HsSqlAgent.Hosting;
 using HsSqlAgent.Server.Extensions;
+using HsSqlAgent.Server.Authorization;
+using Microsoft.AspNetCore.Http;
 using HsSqlAgent.SqlCore;
 using HsSqlAgent.SqlCore.Core.Pipeline;
 using HsSqlAgent.SqlCore.Enums;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -111,12 +123,57 @@ standardBuilder.Configuration["DmlApproval:Webhook:CallbackUrl"] =
 standardBuilder.Configuration["DmlApproval:Webhook:SigningSecret"] =
     "smoke-webhook-secret-that-is-at-least-32-bytes";
 
+standardBuilder.WebHost.UseUrls("http://127.0.0.1:0");
 standardBuilder.AddHsSqlAgentStandardHost();
 await using var standardApp = standardBuilder.Build();
 standardApp.UseHsSqlAgentStandardHost();
 
 if (standardApp.Services.GetService<IDmlApprovalProvider>() is not WebhookDmlApprovalProvider)
     throw new InvalidOperationException("Packed Hosting package did not select the Webhook approval provider.");
+
+await standardApp.StartAsync();
+try
+{
+    var address = standardApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
+        .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal));
+    using var rootClient = new HttpClient { BaseAddress = new Uri(address) };
+    foreach (var route in new[] { "/", "/index.html", "/login" })
+        await VerifyAdminDocumentAsync(rootClient, route);
+
+    // A real plaintext listener, with the default strict policy. Neither
+    // loopback Host nor an untrusted forwarded scheme is permission to proceed.
+    foreach (var path in new[] { "/api/Auth/first-run", "/api/DbManagement", "/mcp" })
+    {
+        using var request = new HttpRequestMessage(path == "/mcp" ? HttpMethod.Post : HttpMethod.Get, path);
+        request.Headers.Add("X-Forwarded-Proto", "https");
+        request.Headers.Add("Forwarded", "proto=https");
+        if (path == "/mcp") request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+        using var denied = await rootClient.SendAsync(request);
+        if (denied.StatusCode != HttpStatusCode.Forbidden || denied.Headers.CacheControl?.NoStore != true ||
+            denied.Headers.Contains("Set-Cookie"))
+            throw new InvalidOperationException("Default transport policy admitted plaintext or trusted a forged forwarding header: " + path);
+    }
+    var signedBody = JsonSerializer.SerializeToUtf8Bytes(
+        new WebhookApprovalCompletionPayload("unknown-strict-smoke", new string('A', 64), WebhookApprovalDecision.Rejected),
+        new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    var signedTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    using var signedPlaintext = new HttpRequestMessage(HttpMethod.Post, "/api/hs-sql-agent/approvals/webhook")
+    {
+        Content = new ByteArrayContent(signedBody)
+    };
+    signedPlaintext.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+    signedPlaintext.Headers.Add(WebhookApprovalHeaders.Event, WebhookApprovalEvents.ApprovalCompleted);
+    signedPlaintext.Headers.Add(WebhookApprovalHeaders.Timestamp, signedTimestamp.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    signedPlaintext.Headers.Add(WebhookApprovalHeaders.Signature, WebhookApprovalSignature.Compute(
+        "smoke-webhook-secret-that-is-at-least-32-bytes", WebhookApprovalEvents.ApprovalCompleted, signedTimestamp, signedBody));
+    signedPlaintext.Headers.Add("Forwarded", "proto=https");
+    signedPlaintext.Headers.Add("X-Forwarded-Proto", "https");
+    using var deniedCallback = await rootClient.SendAsync(signedPlaintext);
+    if (deniedCallback.StatusCode != HttpStatusCode.Forbidden || deniedCallback.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Default webhook policy admitted signed plaintext or trusted a forged forwarding header.");
+    Console.WriteLine("Strict transport boundary: HTTP Admin, MCP and signed webhook rejected despite loopback Host and forged forwarded scheme.");
+}
+finally { await standardApp.StopAsync(); }
 
 var validation = new SqlPlanValidationContext(
     "nuget-consumer-smoke-v2",
@@ -176,7 +233,7 @@ modularBuilder.Services.AddControllers().AddJsonOptions(options =>
     options.JsonSerializerOptions.PropertyNameCaseInsensitive = false;
 });
 
-var hs = modularBuilder.Services.AddHsSqlAgentCore();
+var hs = modularBuilder.Services.AddHsSqlAgentCore().WithMountPath("/sql-agent").WithLoopbackHttp();
 hs.AddHsSqlAgentRuntime(options =>
     ConfigureSmokeSecretProtection(options.SecretProtection));
 hs.AddHsSqlAgentAdminStore(options =>
@@ -186,6 +243,11 @@ hs.AddHsSqlAgentAdminStore(options =>
 });
 hs.AddHsSqlAgentHostAuthorization("Host.SqlAgentAdmin");
 hs.AddHsSqlAgentAdminApi();
+hs.AddHsSqlAgentMcp(options =>
+{
+    options.PublicEndpoint = "https://example.test/sql-agent/mcp";
+    options.HmacSecretKey = new string('M', 64);
+});
 
 // A separately installed integration package may begin its own builder;
 // capabilities remain one registration per IServiceCollection.
@@ -200,7 +262,10 @@ await using var modularApp = modularBuilder.Build();
 modularApp.UseAuthentication();
 modularApp.UseAuthorization();
 modularApp.UseHsSqlAgentAdminApi();
+modularApp.UseHsSqlAgentMcp();
 modularApp.MapControllers();
+modularApp.MapGet("/mcp", () => "host-mcp");
+modularApp.MapGet("/api/host-probe", () => "host-api");
 modularApp.MapGet("/host/probe", () => "host-ok").RequireAuthorization();
 
 // The packed consumer must use authenticated ciphertext with trusted record binding.
@@ -269,7 +334,16 @@ try
         throw new InvalidOperationException(
             $"Host policy was bypassed: unauthenticated host endpoint returned {(int)unauthenticatedHost.StatusCode}.");
 
-    using var unauthenticatedAdmin = await client.GetAsync("/api/runtime/dml-approvals/reconciliation");
+    using var rootAdmin = await client.GetAsync("/api/runtime/dml-approvals/reconciliation");
+    if (rootAdmin.StatusCode != HttpStatusCode.NotFound)
+        throw new InvalidOperationException("Prefixed Admin API unexpectedly exposed a root alias.");
+    if (await client.GetStringAsync("/api/host-probe") != "host-api" || await client.GetStringAsync("/mcp") != "host-mcp")
+        throw new InvalidOperationException("Prefixed modular mount intercepted host-owned API or MCP routes.");
+    using var unauthenticatedMcp = await client.PostAsync("/sql-agent/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+    if (unauthenticatedMcp.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Prefixed MCP endpoint did not enforce machine-key authentication.");
+
+    using var unauthenticatedAdmin = await client.GetAsync("/sql-agent/api/runtime/dml-approvals/reconciliation");
     if (unauthenticatedAdmin.StatusCode is not (HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden))
         throw new InvalidOperationException(
             $"Modular Admin authorization was bypassed or misconfigured: status {(int)unauthenticatedAdmin.StatusCode}.");
@@ -280,7 +354,7 @@ try
         || await authorizedHost.Content.ReadAsStringAsync() != "host-ok")
         throw new InvalidOperationException("Host-authenticated endpoint is no longer accessible after modular mount.");
 
-    using var authorizedAdmin = await client.GetAsync("/api/runtime/dml-approvals/reconciliation?limit=2");
+    using var authorizedAdmin = await client.GetAsync("/sql-agent/api/runtime/dml-approvals/reconciliation?limit=2");
     if (authorizedAdmin.StatusCode != HttpStatusCode.OK)
         throw new InvalidOperationException(
             $"Host-authorized modular Admin API returned {(int)authorizedAdmin.StatusCode}.");
@@ -295,11 +369,1132 @@ finally
     await modularApp.StopAsync();
 }
 
+// Exercise the generated, embedded SPA rather than a synthetic shell alone.
+var uiBuilder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    EnvironmentName = Environments.Development
+});
+// Secure correlation/nonce cookies must travel over actual HTTPS, not
+// through a manually copied Cookie header or relaxed cookie policies.
+using var uiTlsKey = RSA.Create(2048);
+var uiCertificateRequest = new CertificateRequest("CN=localhost", uiTlsKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+var uiCertificateNames = new SubjectAlternativeNameBuilder();
+uiCertificateNames.AddIpAddress(IPAddress.Loopback);
+uiCertificateNames.AddDnsName("localhost");
+uiCertificateRequest.CertificateExtensions.Add(uiCertificateNames.Build());
+using var uiCertificate = uiCertificateRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+uiBuilder.WebHost.ConfigureKestrel(options =>
+{
+    options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(uiCertificate));
+    options.Listen(IPAddress.Loopback, 0);
+});
+using var oidcProvider = new SmokeOidcProvider();
+ConfigureEmbeddedSmoke(uiBuilder, "mounted-ui-consumer-smoke.db", "https://example.test/gateway/apps/sql-agent/mcp");
+uiBuilder.Configuration["JwtSettings:SecretKey"] = new string('U', 64);
+uiBuilder.Configuration["Authentication:AllowLoopbackHttp"] = "true";
+uiBuilder.Configuration["Authentication:BrowserSessionIdleMinutes"] = "20";
+uiBuilder.Configuration["Authentication:BrowserSessionAbsoluteHours"] = "8";
+uiBuilder.Configuration["Authentication:BrowserRememberMeDays"] = "7";
+uiBuilder.Configuration["JwtSettings:RefreshTokenExpirationDays"] = "30";
+var bearerCutover = DateTimeOffset.UtcNow.AddMinutes(-5);
+uiBuilder.Configuration["JwtSettings:BearerSessionNotBeforeUtc"] = bearerCutover.ToString("O");
+uiBuilder.Configuration["EnterpriseIdentity:OidcEnabled"] = "true";
+uiBuilder.Configuration["EnterpriseIdentity:Authority"] = "https://identity.example.test";
+uiBuilder.Configuration["EnterpriseIdentity:ClientId"] = "mounted-client";
+uiBuilder.AddHsSqlAgentEmbeddedHost("/apps/sql-agent", externalPathBase: "/gateway");
+var sessionWrites = new SmokeSessionWriteCounter();
+uiBuilder.Logging.AddProvider(sessionWrites);
+uiBuilder.Logging.AddFilter<SmokeSessionWriteCounter>("Microsoft.EntityFrameworkCore.Database.Command", LogLevel.Information);
+// Deterministic provider metadata and a test-only token endpoint transport.
+// The real OIDC handler still validates issuer, audience, signature, state,
+// nonce, expiration and the normal authorization-code protocol.
+var providerConfiguration = new OpenIdConnectConfiguration
+{
+    Issuer = SmokeOidcProvider.Issuer,
+    AuthorizationEndpoint = SmokeOidcProvider.Issuer + "/authorize",
+    TokenEndpoint = SmokeOidcProvider.Issuer + "/token"
+};
+providerConfiguration.SigningKeys.Add(oidcProvider.SigningKey);
+uiBuilder.Services.Configure<OpenIdConnectOptions>(HsSqlAgentAuthenticationSchemes.Oidc, options =>
+{
+    options.Configuration = providerConfiguration;
+    options.BackchannelHttpHandler = oidcProvider;
+});
+await using var uiApp = uiBuilder.Build();
+uiApp.UsePathBase("/gateway");
+uiApp.UseRouting();
+// Explicit ordering prevents WebApplication from inserting authentication before UsePathBase.
+uiApp.UseAuthentication();
+uiApp.UseAuthorization();
+uiApp.UseHsSqlAgentEmbeddedHost();
+uiApp.MapControllers();
+uiApp.MapGet("/api/host-ui-probe", () => "host-ui-api");
+// Test-only authorization endpoint on localhost (a different site from
+// 127.0.0.1). The browser follows the real redirect and form_post; no
+// Playwright interception of the redirected URL or external DNS is needed.
+uiApp.MapGet("/test-only/oidc/authorize", (HttpContext http) =>
+{
+    var query = http.Request.Query;
+    var redirect = query["redirect_uri"].ToString();
+    if (!http.Request.IsHttps || http.Request.Host.Host != "localhost" ||
+        redirect != $"https://127.0.0.1:{http.Request.Host.Port}/gateway/apps/sql-agent/api/auth/oidc/signin" ||
+        query["client_id"] != "mounted-client" || query["response_type"] != "code" ||
+        query["code_challenge_method"] != "S256" || query["response_mode"] != "form_post" ||
+        string.IsNullOrWhiteSpace(query["state"]) || string.IsNullOrWhiteSpace(query["nonce"]) ||
+        string.IsNullOrWhiteSpace(query["code_challenge"]))
+        return Results.BadRequest();
+    oidcProvider.Prepare(query["nonce"].ToString(), query["code_challenge"].ToString(), redirect);
+    var encoder = HtmlEncoder.Default;
+    http.Response.Headers.CacheControl = "no-store";
+    return Results.Content($"""
+        <!doctype html><html><body>
+        <form method="POST" action="{encoder.Encode(redirect)}">
+        <input type="hidden" name="state" value="{encoder.Encode(query["state"].ToString())}">
+        <input type="hidden" name="code" value="{encoder.Encode(oidcProvider.AuthorizationCode)}">
+        <button type="submit">Continue</button>
+        </form></body></html>
+        """, "text/html; charset=utf-8");
+});
+await uiApp.StartAsync();
+try
+{
+    var address = uiApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
+        .Addresses.Single(value => value.StartsWith("https://127.0.0.1:", StringComparison.Ordinal) && !value.EndsWith(":0", StringComparison.Ordinal));
+    // Configure the provider's browser endpoint after Kestrel selects its port.
+    // The issuer and signed-token backchannel contract remain unchanged.
+    var providerAuthorizationEndpoint = new UriBuilder(address)
+    {
+        Host = "localhost", Path = "/test-only/oidc/authorize"
+    }.Uri.GetLeftPart(UriPartial.Path);
+    providerConfiguration.AuthorizationEndpoint = providerAuthorizationEndpoint;
+    using var client = new HttpClient(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        // Trust only this ephemeral test server certificate.
+        ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+            certificate?.Thumbprint == uiCertificate.Thumbprint
+    }) { BaseAddress = new Uri(address) };
+    const string prefix = "/gateway/apps/sql-agent";
+    var shell = await VerifyAdminDocumentAsync(client, prefix + "/login");
+    if (Regex.IsMatch(shell, """<script\b[^>]*\btype=["']importmap["']""", RegexOptions.IgnoreCase))
+        throw new InvalidOperationException("Mounted Nuxt shell contains a build-time import map; the packed SPA must use relocatable module imports.");
+    if (!shell.Contains("content=\"/gateway/apps/sql-agent/\"", StringComparison.Ordinal))
+        throw new InvalidOperationException("Mounted generated shell lacks its base marker.");
+    if (await client.GetStringAsync(prefix + "/runtime/custom-tools") != shell ||
+        await client.GetStringAsync(prefix + "/") != shell)
+        throw new InvalidOperationException("Mounted UI deep links do not use the relocated shell.");
+    var assets = Regex.Matches(shell, """(?:href|src)=["'](?<url>/gateway/apps/sql-agent/_nuxt/[^"']+)["']""")
+        .Select(match => match.Groups["url"].Value).Distinct().ToArray();
+    if (assets.Length == 0 || Regex.IsMatch(shell, """(?:href|src)=["']/_nuxt/"""))
+        throw new InvalidOperationException("Mounted shell contains missing or root-relative Nuxt assets.");
+    foreach (var asset in assets)
+    {
+        using var response = await client.GetAsync(asset);
+        if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType == "text/html")
+            throw new InvalidOperationException("Mounted Nuxt asset failed: " + asset);
+    }
+    using var favicon = await client.GetAsync(prefix + "/favicon.svg");
+    if (!favicon.IsSuccessStatusCode) throw new InvalidOperationException("Mounted favicon is unavailable.");
+    using var hostProbe = await client.GetAsync("/api/host-ui-probe");
+    if (await hostProbe.Content.ReadAsStringAsync() != "host-ui-api" ||
+        hostProbe.Headers.Contains("Content-Security-Policy") || hostProbe.Headers.CacheControl?.NoStore == true)
+        throw new InvalidOperationException("Mounted UI intercepted host API or changed its document policy.");
+    foreach (var missing in new[] { "/login", "/api/auth/first-run", "/apps/sql-agent/login", "/apps/sql-agent/api/auth/first-run", "/apps/sql-agent/_nuxt/missing.js", prefix + "/api/no-such-endpoint", prefix + "/_nuxt/missing.js", prefix + "/index.html" })
+    {
+        using var response = await client.GetAsync(missing);
+        if (response.StatusCode != HttpStatusCode.NotFound)
+            throw new InvalidOperationException("Mounted UI exposed unexpected root alias or fallback: " + missing);
+    }
+    using var challenge = await client.GetAsync(prefix + "/api/auth/oidc/login");
+    var location = challenge.Headers.Location;
+    if (challenge.StatusCode != HttpStatusCode.Redirect || location is null ||
+        location.GetLeftPart(UriPartial.Path) != providerAuthorizationEndpoint)
+        throw new InvalidOperationException("Mounted OIDC did not challenge the configured provider.");
+    var query = QueryHelpers.ParseQuery(location.Query);
+    if (query["redirect_uri"].ToString() != address + prefix + "/api/auth/oidc/signin")
+        throw new InvalidOperationException("Mounted OIDC redirect_uri did not preserve the public PathBase and mount.");
+    if (query["client_id"].ToString() != "mounted-client" || query["response_type"].ToString() != "code")
+        throw new InvalidOperationException("Mounted OIDC challenge did not preserve client_id/response_type.");
+    if (query["code_challenge_method"].ToString() != "S256" || string.IsNullOrEmpty(query["code_challenge"].ToString()))
+        throw new InvalidOperationException("Mounted OIDC challenge did not generate S256 PKCE.");
+    if (string.IsNullOrEmpty(query["state"].ToString()))
+        throw new InvalidOperationException("Mounted OIDC challenge did not generate state.");
+    if (!challenge.Headers.TryGetValues("Set-Cookie", out var cookies) ||
+        !cookies.Any(cookie => cookie.Contains("path=" + prefix + "/api/auth/oidc/signin", StringComparison.OrdinalIgnoreCase)))
+        throw new InvalidOperationException("Mounted OIDC correlation/nonce cookie path is incorrect.");
+    using var noMcpKey = await client.PostAsync(prefix + "/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+    if (noMcpKey.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("External PathBase MCP did not enforce its machine-key boundary.");
+    using var aliasMcp = await client.PostAsync("/apps/sql-agent/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+    if (aliasMcp.StatusCode != HttpStatusCode.NotFound)
+        throw new InvalidOperationException("MCP accepted a request missing its declared external PathBase.");
+    using var before = await client.GetAsync(prefix + "/api/runtime/client-config");
+    if (before.StatusCode != HttpStatusCode.Unauthorized || before.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Mounted Admin API denial failed authorization or no-store policy.");
+    var browserPassword = "Smoke!" + Convert.ToHexString(RandomNumberGenerator.GetBytes(24));
+    // First-run browser registration must not expose tokens. Keep the existing
+    // non-browser sign-in contract as a separate request without cookies.
+    using (var signupClient = new HttpClient(new HttpClientHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false,
+        ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+            certificate?.Thumbprint == uiCertificate.Thumbprint
+    }) { BaseAddress = new Uri(address) })
+    {
+        signupClient.DefaultRequestHeaders.Add("X-HsSqlAgent-Ui", "1");
+        signupClient.DefaultRequestHeaders.Add("Origin", address);
+        using var signup = await signupClient.PostAsJsonAsync(prefix + "/api/auth/browser/sign-up",
+            new { email = "mounted-ui@example.test", password = browserPassword });
+        signup.EnsureSuccessStatusCode();
+        using var signupBody = JsonDocument.Parse(await signup.Content.ReadAsStringAsync());
+        if (signupBody.RootElement.TryGetProperty("accessToken", out _) ||
+            signupBody.RootElement.TryGetProperty("refreshToken", out _) ||
+            !signup.Headers.GetValues("Set-Cookie").Any(value =>
+                value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal)))
+            throw new InvalidOperationException("Browser first-run registration did not issue a token-free session.");
+    }
+    using var apiSignIn = await client.PostAsJsonAsync(prefix + "/api/auth/sign-in",
+        new { email = "mounted-ui@example.test", password = browserPassword });
+    apiSignIn.EnsureSuccessStatusCode();
+    if (apiSignIn.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Legacy Bearer sign-in exposed a cacheable credential response.");
+    using var auth = JsonDocument.Parse(await apiSignIn.Content.ReadAsStringAsync());
+    var token = auth.RootElement.GetProperty("accessToken").GetString()!;
+    var legacyRefresh = auth.RootElement.GetProperty("refreshToken").GetString();
+    var legacySession = Guid.Parse(new JwtSecurityTokenHandler().ReadJwtToken(token)
+        .Claims.Single(claim => claim.Type == Auth.Service.Services.AuthService.SessionIdClaim).Value);
+    // Simulate a pre-upgrade durable session, even though its JWT was just
+    // minted. A refreshed token's iat must not bypass the session cutoff.
+    using (var scope = uiApp.Services.CreateScope())
+    {
+        var db = scope.ServiceProvider.GetRequiredService<IAuthContext>();
+        await db.AuthSessions.Where(session => session.Id == legacySession)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.CreatedAt, bearerCutover.UtcDateTime.AddMinutes(-1)));
+    }
+    client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+    using var legacyProfile = await client.GetAsync(prefix + "/api/auth/account");
+    if (legacyProfile.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Pre-cutover Bearer session still authorized an access token.");
+    client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", legacyRefresh);
+    using var legacyRenewal = await client.PostAsync(prefix + "/api/auth/refresh-token", null);
+    if (legacyRenewal.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Pre-cutover Bearer session survived via refresh.");
+    client.DefaultRequestHeaders.Authorization = null;
+    using var currentLogin = await client.PostAsJsonAsync(prefix + "/api/auth/sign-in",
+        new { email = "mounted-ui@example.test", password = browserPassword });
+    currentLogin.EnsureSuccessStatusCode();
+    using var currentAuth = JsonDocument.Parse(await currentLogin.Content.ReadAsStringAsync());
+    client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",
+        currentAuth.RootElement.GetProperty("refreshToken").GetString());
+    using var currentRenewal = await client.PostAsync(prefix + "/api/auth/refresh-token", null);
+    currentRenewal.EnsureSuccessStatusCode();
+    if (currentRenewal.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Bearer refresh exposed a cacheable credential response.");
+    using var currentTokens = JsonDocument.Parse(await currentRenewal.Content.ReadAsStringAsync());
+    token = currentTokens.RootElement.GetProperty("accessToken").GetString()!;
+    client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+    using var profile = await client.GetAsync(prefix + "/api/auth/account");
+    profile.EnsureSuccessStatusCode();
+
+    // Same canonical permission, different intended operation audience.
+    using var humanRetention = await client.GetAsync(prefix + "/api/runtime/audit/retention");
+    humanRetention.EnsureSuccessStatusCode();
+    client.DefaultRequestHeaders.Authorization = null;
+    string machineKey;
+    using (var scope = uiApp.Services.CreateScope())
+    {
+        var managementKeys = scope.ServiceProvider.GetRequiredService<HsSqlAgent.Server.Services.IManagementApiKeyService>();
+        var issued = await managementKeys.IssueAsync(new("machine-operation-boundary",
+            DateTime.UtcNow.AddHours(1), ["/runtime/db-management.view", "/runtime/audit.view",
+                "/runtime/custom-tools.edit", "/runtime/mcp-keys.create", "/runtime/operability.view"]) { GlobalAccess = true },
+            "fixture", CancellationToken.None);
+        machineKey = issued.PlaintextKey;
+    }
+    client.DefaultRequestHeaders.Add("X-API-Key", machineKey);
+    using var allowedMachineRead = await client.GetAsync(prefix + "/api/DbManagement");
+    allowedMachineRead.EnsureSuccessStatusCode();
+    if (allowedMachineRead.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Management response is cacheable.");
+    foreach (var excluded in new[] { "/api/runtime/audit/retention", "/api/runtime/operability/doctor",
+        "/api/runtime/operability/deliveries", "/api/auth/first-run" })
+    {
+        using var deniedMachine = await client.GetAsync(prefix + excluded);
+        if (deniedMachine.StatusCode != HttpStatusCode.Forbidden || deniedMachine.Headers.CacheControl?.NoStore != true)
+            throw new InvalidOperationException("Management denial failed isolation or no-store policy.");
+    }
+    foreach (var excluded in new[] { "/api/runtime/mcp-keys/test-db-connection", "/api/CustomSqlTool/test-execute" })
+    {
+        using var deniedMachine = await client.PostAsJsonAsync(prefix + excluded, new { });
+        if (deniedMachine.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Management key accessed an interactive test operation.");
+    }
+    client.DefaultRequestHeaders.Remove("X-API-Key");
+    Console.WriteLine("Management operation boundary: permitted machine read, refused human-only and interactive operations, retained human access.");
+
+    Console.WriteLine("Admin response cache boundary: Bearer login and refresh, Management success and denials are no-store; host API unchanged.");
+
+    // Browser session foundation: real HTTPS, same existing mounted host and store.
+    var browserPath = prefix + "/api/auth/browser";
+    using (var browserClient = new HttpClient(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+            certificate?.Thumbprint == uiCertificate.Thumbprint
+    }) { BaseAddress = new Uri(address) })
+    {
+        browserClient.DefaultRequestHeaders.Add("X-HsSqlAgent-Ui", "1");
+        using var anonymousSession = await browserClient.GetAsync(browserPath + "/session");
+        if (anonymousSession.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Anonymous browser session was not rejected.");
+        var credentials = new { email = "mounted-ui@example.test", password = browserPassword };
+        using var missingOrigin = await browserClient.PostAsJsonAsync(browserPath + "/sign-in?rememberMe=true", credentials);
+        if (missingOrigin.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser login accepted a missing Origin.");
+        browserClient.DefaultRequestHeaders.Add("Origin", "https://untrusted.example.test");
+        using var crossOrigin = await browserClient.PostAsJsonAsync(browserPath + "/sign-in?rememberMe=true", credentials);
+        if (crossOrigin.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser login accepted a cross-origin request.");
+        browserClient.DefaultRequestHeaders.Remove("Origin");
+        browserClient.DefaultRequestHeaders.Add("Origin", address);
+
+        async Task<string> LoginCookieAsync(bool remember)
+        {
+            using var login = await browserClient.PostAsJsonAsync(browserPath + "/sign-in?rememberMe=" + (remember ? "true" : "false"), credentials);
+            login.EnsureSuccessStatusCode();
+            using var body = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
+            if (body.RootElement.TryGetProperty("accessToken", out _) ||
+                body.RootElement.TryGetProperty("refreshToken", out _) ||
+                body.RootElement.GetProperty("email").GetString() != credentials.email)
+                throw new InvalidOperationException("Browser login returned unexpected identity or JWT fields.");
+            var cookie = login.Headers.GetValues("Set-Cookie").Single(value => value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal));
+            if (!cookie.Contains("httponly", StringComparison.OrdinalIgnoreCase) ||
+                !cookie.Contains("secure", StringComparison.OrdinalIgnoreCase) ||
+                !cookie.Contains("samesite=strict", StringComparison.OrdinalIgnoreCase) ||
+                !cookie.Contains("path=" + prefix + "/api;", StringComparison.OrdinalIgnoreCase) ||
+                cookie.Contains("domain=", StringComparison.OrdinalIgnoreCase) ||
+                cookie.Contains("expires=", StringComparison.OrdinalIgnoreCase) != remember)
+                throw new InvalidOperationException("Browser session cookie attributes are incorrect.");
+            return cookie.Split(';')[0];
+        }
+
+        // The cookie is the only credential sent on a new independent request.
+        var sessionCookie = await LoginCookieAsync(true);
+        browserClient.DefaultRequestHeaders.Add("Cookie", sessionCookie);
+        using var resumed = await browserClient.GetAsync(browserPath + "/session");
+        resumed.EnsureSuccessStatusCode();
+        using var identity = JsonDocument.Parse(await resumed.Content.ReadAsStringAsync());
+        if (identity.RootElement.GetProperty("email").GetString() != credentials.email ||
+            identity.RootElement.TryGetProperty("accessToken", out _) ||
+            identity.RootElement.TryGetProperty("refreshToken", out _) ||
+            identity.RootElement.GetProperty("requiresPasswordChange").GetBoolean() ||
+            identity.RootElement.GetProperty("requiresMfaEnrollment").GetBoolean() ||
+            !identity.RootElement.GetProperty("permissions").EnumerateArray().Any(grant =>
+                grant.GetProperty("path").GetString() == "/runtime/db-management" &&
+                grant.GetProperty("actions").EnumerateArray().Any(action => action.GetProperty("code").GetString() == "view")))
+            throw new InvalidOperationException("Browser session restoration returned unexpected identity or permission data.");
+        // A pre-cutover Cookie session remains valid: the cutoff is Bearer-only.
+        using (var sessionListResponse = await browserClient.GetAsync(prefix + "/api/auth/sessions"))
+        {
+            sessionListResponse.EnsureSuccessStatusCode();
+            using var list = JsonDocument.Parse(await sessionListResponse.Content.ReadAsStringAsync());
+            var currentId = list.RootElement.EnumerateArray()
+                .Single(item => item.GetProperty("isCurrent").GetBoolean()).GetProperty("id").GetGuid();
+            using var scope = uiApp.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<IAuthContext>();
+            await db.AuthSessions.Where(session => session.Id == currentId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.CreatedAt, bearerCutover.UtcDateTime.AddMinutes(-1)));
+        }
+        // The same credential now authorizes real Admin API requests, not just
+        // the dedicated session endpoint. It must never replace machine keys.
+        var adminPath = prefix + "/api/DbManagement";
+        using var cookieRead = await browserClient.GetAsync(adminPath);
+        cookieRead.EnsureSuccessStatusCode();
+        // Measure the warm, real HTTPS protected-request path. Exact idle
+        // accounting needs one durable touch, never two, per accepted request.
+        const int burstSize = 8;
+        var writesBefore = sessionWrites.Count;
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        for (var requestIndex = 0; requestIndex < burstSize; requestIndex++)
+        {
+            using var protectedRead = await browserClient.GetAsync(adminPath);
+            protectedRead.EnsureSuccessStatusCode();
+        }
+        elapsed.Stop();
+        var writes = sessionWrites.Count - writesBefore;
+        if (writes != burstSize)
+            throw new InvalidOperationException($"Browser session touch budget: expected {burstSize}, observed {writes}.");
+        Console.WriteLine($"Browser session operating budget: {burstSize} warm HTTPS reads, {writes} durable activity updates, {elapsed.Elapsed.TotalMilliseconds:F1} ms total (SQLite fixture, no latency SLO).");
+        using var cookieAccount = await browserClient.GetAsync(prefix + "/api/auth/account");
+        cookieAccount.EnsureSuccessStatusCode();
+        using var cookieRefresh = await browserClient.PostAsync(prefix + "/api/auth/refresh-token", null);
+        if (cookieRefresh.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Browser cookie authenticated the Bearer refresh endpoint.");
+        using var cookieMcp = await browserClient.PostAsync(prefix + "/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+        if (cookieMcp.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Browser cookie authenticated MCP.");
+        browserClient.DefaultRequestHeaders.Add("X-API-Key", "invalid-test-key");
+        using var mixed = await browserClient.GetAsync(adminPath);
+        if (mixed.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser plus management-key credentials were not refused.");
+        browserClient.DefaultRequestHeaders.Remove("X-API-Key");
+        browserClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        using var mixedBearer = await browserClient.GetAsync(adminPath);
+        if (mixedBearer.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser plus Bearer credentials were not refused.");
+        browserClient.DefaultRequestHeaders.Authorization = null;
+
+        var browserDatabase = new { name = "Built-in cookie smoke", sqlProvider = "Sqlite",
+            database = "browser-cookie-target.db", host = "", port = "", username = "", password = "" };
+        browserClient.DefaultRequestHeaders.Remove("Origin");
+        using var missingMutationOrigin = await browserClient.PostAsJsonAsync(adminPath, browserDatabase);
+        if (missingMutationOrigin.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Cookie mutation accepted a missing Origin.");
+        browserClient.DefaultRequestHeaders.Add("Origin", "https://untrusted.example.test");
+        using var crossMutation = await browserClient.PostAsJsonAsync(adminPath, browserDatabase);
+        if (crossMutation.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Cookie mutation accepted cross-origin request.");
+        browserClient.DefaultRequestHeaders.Remove("Origin");
+        browserClient.DefaultRequestHeaders.Add("Origin", address);
+        browserClient.DefaultRequestHeaders.Remove("X-HsSqlAgent-Ui");
+        using var missingHeader = await browserClient.PostAsJsonAsync(adminPath, browserDatabase);
+        if (missingHeader.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Cookie mutation accepted a missing UI header.");
+        browserClient.DefaultRequestHeaders.Add("X-HsSqlAgent-Ui", "1");
+        using var createDatabase = await browserClient.PostAsJsonAsync(adminPath, browserDatabase);
+        createDatabase.EnsureSuccessStatusCode();
+        using var readBack = await browserClient.GetAsync(adminPath);
+        readBack.EnsureSuccessStatusCode();
+        using var databaseRows = JsonDocument.Parse(await readBack.Content.ReadAsStringAsync());
+        if (databaseRows.RootElement.EnumerateArray().Count(row =>
+            row.GetProperty("name").GetString() == browserDatabase.name) != 1)
+            throw new InvalidOperationException("Cookie database mutation was not persisted exactly once.");
+
+        // A secret-bearing connection need not be reachable to verify its update contract.
+        var protectedDatabase = new { name = "Credential destination boundary", sqlProvider = "Postgres",
+            database = "original_db", host = "original.example.test", port = "5432", username = "original_user",
+            password = "fixture-only-credential", extraSettings = "{\"Encrypt\":true,\"TrustServerCertificate\":false}" };
+        using var protectedCreate = await browserClient.PostAsJsonAsync(adminPath, protectedDatabase);
+        protectedCreate.EnsureSuccessStatusCode();
+        using var protectedCreated = JsonDocument.Parse(await protectedCreate.Content.ReadAsStringAsync());
+        var protectedId = protectedCreated.RootElement.GetProperty("id").GetInt32();
+        var protectedPath = adminPath + "/" + protectedId;
+        var redirected = new { protectedDatabase.name, protectedDatabase.sqlProvider, protectedDatabase.database,
+            host = "replacement.example.test", protectedDatabase.port, protectedDatabase.username,
+            password = "", protectedDatabase.extraSettings };
+        using var rejectedRedirect = await browserClient.PutAsJsonAsync(protectedPath, redirected);
+        if (rejectedRedirect.StatusCode != HttpStatusCode.BadRequest)
+            throw new InvalidOperationException("Saved database credential could be redirected without replacement.");
+        using var protectedReadBack = await browserClient.GetAsync(protectedPath);
+        protectedReadBack.EnsureSuccessStatusCode();
+        using var protectedRow = JsonDocument.Parse(await protectedReadBack.Content.ReadAsStringAsync());
+        if (protectedRow.RootElement.GetProperty("host").GetString() != protectedDatabase.host ||
+            protectedRow.RootElement.TryGetProperty("passwordHash", out _) ||
+            protectedRow.RootElement.TryGetProperty("password", out _))
+            throw new InvalidOperationException("Rejected connection update changed target or returned a credential.");
+
+        // Concurrent password-only changes must not overwrite a new destination's credential.
+        using (var staleScope = uiApp.Services.CreateScope())
+        {
+            var staleDb = staleScope.ServiceProvider.GetRequiredService<Admin.Service.Data.IAdminContext>();
+            var staleRow = await staleDb.DbManagement.SingleAsync(row => row.Id == protectedId);
+            var replacement = new { redirected.name, redirected.sqlProvider, redirected.database,
+                redirected.host, redirected.port, redirected.username, password = "fixture-replacement-credential",
+                redirected.extraSettings };
+            using var acceptedRedirect = await browserClient.PutAsJsonAsync(protectedPath, replacement);
+            acceptedRedirect.EnsureSuccessStatusCode();
+            staleRow.PasswordHash = staleScope.ServiceProvider.GetRequiredService<ICryptoService>()
+                .EncryptText("fixture-stale-credential", "db-password:" + staleRow.SecretBindingId);
+            try
+            {
+                await staleDb.SaveChangesAsync();
+                throw new InvalidOperationException("Concurrent stale password rotation was accepted.");
+            }
+            catch (DbUpdateConcurrencyException) { }
+        }
+        using (var readScope = uiApp.Services.CreateScope())
+        {
+            var readDb = readScope.ServiceProvider.GetRequiredService<Admin.Service.Data.IAdminContext>();
+            var row = await readDb.DbManagement.SingleAsync(item => item.Id == protectedId);
+            if (row.Host != redirected.host ||
+                readScope.ServiceProvider.GetRequiredService<ICryptoService>()
+                    .DecryptText(row.PasswordHash, "db-password:" + row.SecretBindingId) != "fixture-replacement-credential")
+                throw new InvalidOperationException("Replacement credential did not remain bound to the changed connection.");
+        }
+        Console.WriteLine("Database credential destination boundary: rejected reuse, accepted replacement, rejected stale rotation.");
+
+        var otherId = databaseRows.RootElement.EnumerateArray()
+            .Single(row => row.GetProperty("name").GetString() == browserDatabase.name).GetProperty("id").GetInt32();
+        string boundedKey;
+        using (var scope = uiApp.Services.CreateScope())
+        {
+            var keys = scope.ServiceProvider.GetRequiredService<HsSqlAgent.Server.Services.IManagementApiKeyService>();
+            var issued = await keys.IssueAsync(new("bounded-metadata", DateTime.UtcNow.AddHours(1),
+                ["/runtime/db-management.view", "/runtime/db-management/semantic.view"])
+                { DatabaseIds = [protectedId] }, "fixture", CancellationToken.None);
+            boundedKey = issued.PlaintextKey;
+        }
+        client.DefaultRequestHeaders.Add("X-API-Key", boundedKey);
+        using var scopedList = await client.GetAsync(adminPath);
+        scopedList.EnsureSuccessStatusCode();
+        using var scopedRows = JsonDocument.Parse(await scopedList.Content.ReadAsStringAsync());
+        if (scopedRows.RootElement.GetArrayLength() != 1 ||
+            scopedRows.RootElement[0].GetProperty("id").GetInt32() != protectedId)
+            throw new InvalidOperationException("Scoped Management key listed out-of-scope databases.");
+        using var scopedRead = await client.GetAsync(protectedPath);
+        scopedRead.EnsureSuccessStatusCode();
+        using var scopedSemantic = await client.GetAsync(prefix + "/api/DbSemantic/" + protectedId);
+        scopedSemantic.EnsureSuccessStatusCode();
+        foreach (var excluded in new[] { adminPath + "/" + otherId,
+            adminPath + "/" + otherId + "/schemas", prefix + "/api/DbSemantic/" + otherId,
+            prefix + "/api/CustomSqlTool", prefix + "/api/runtime/mcp-keys" })
+        {
+            using var denied = await client.GetAsync(excluded);
+            if (denied.StatusCode != HttpStatusCode.Forbidden)
+                throw new InvalidOperationException("Scoped Management key reached an out-of-scope resource or operation.");
+        }
+        using var deniedWrite = await client.PutAsJsonAsync(protectedPath, redirected);
+        if (deniedWrite.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Read-only scoped Management key could mutate a database.");
+        client.DefaultRequestHeaders.Remove("X-API-Key");
+        Console.WriteLine("Management resource boundary: scoped list and detail, semantic read, denied other database and mutation.");
+
+        // Exercise real mounted HTTPS MVC admission and persistence using the
+        // same host, database and existing machine/human credential fixtures.
+        var mcpKeyPath = prefix + "/api/runtime/mcp-keys";
+        var childExpiry = DateTime.UtcNow.AddMinutes(20);
+        var childRequest = new Admin.Service.Models.IssueMcpAccessKeyRequest
+        {
+            Name = "bounded-child", DbManagementId = protectedId,
+            AllowedTools = "get_tables", TableWhitelist = "public.orders",
+            ExpiresAt = childExpiry, RateLimitMode = Admin.Service.Models.McpKeyRateLimitMode.Custom,
+            PermitLimitOverride = 10, WindowSecondsOverride = 60
+        };
+        async Task ExpectDelegationDenialAsync(HttpMethod method, string path, object? body)
+        {
+            using var request = new HttpRequestMessage(method, path);
+            if (body != null) request.Content = JsonContent.Create(body);
+            using var response = await client.SendAsync(request);
+            if (response.StatusCode != HttpStatusCode.Forbidden || response.Headers.CacheControl?.NoStore != true)
+                throw new InvalidOperationException("Delegation denial or no-store contract failed: " + method + " " + path
+                    + " (" + (int)response.StatusCode + ").");
+        }
+        client.DefaultRequestHeaders.Add("X-API-Key", machineKey);
+        await ExpectDelegationDenialAsync(HttpMethod.Post, mcpKeyPath, childRequest);
+        client.DefaultRequestHeaders.Remove("X-API-Key");
+
+        string delegationKey;
+        int delegationId;
+        int foreignChildId;
+        int beforeChildCount;
+        using (var scope = uiApp.Services.CreateScope())
+        {
+            var keys = scope.ServiceProvider.GetRequiredService<HsSqlAgent.Server.Services.IManagementApiKeyService>();
+            var delegated = await keys.IssueAsync(new("bounded-provisioner", DateTime.UtcNow.AddHours(1),
+                ["/runtime/mcp-keys.create", "/runtime/mcp-keys.edit", "/runtime/custom-tools.view"])
+            {
+                DatabaseIds = [protectedId],
+                McpDelegation = new(["get_tables"], ["public.orders"], 10, 60)
+            }, "fixture", CancellationToken.None);
+            delegationKey = delegated.PlaintextKey;
+            delegationId = delegated.Key.Id;
+            var mcpKeys = scope.ServiceProvider.GetRequiredService<Admin.Service.Interfaces.IMcpAccessKeyService>();
+            var foreign = await mcpKeys.IssueKeyAsync(new Admin.Service.Models.IssueMcpAccessKeyModel
+            {
+                Name = "foreign-child", DbManagementId = otherId,
+                AllowedTools = childRequest.AllowedTools, TableWhitelist = childRequest.TableWhitelist,
+                ExpiresAt = childExpiry, RateLimitMode = childRequest.RateLimitMode,
+                PermitLimitOverride = 10, WindowSecondsOverride = 60
+            }, "fixture");
+            foreignChildId = foreign.Id;
+            var db = scope.ServiceProvider.GetRequiredService<Admin.Service.Data.IAdminContext>();
+            beforeChildCount = await db.McpAccessKeys.CountAsync();
+        }
+        client.DefaultRequestHeaders.Add("X-API-Key", delegationKey);
+        childRequest.DbManagementId = otherId;
+        await ExpectDelegationDenialAsync(HttpMethod.Post, mcpKeyPath, childRequest);
+        childRequest.DbManagementId = protectedId;
+        childRequest.AllowedTools = "get_tables,execute_dml_sql";
+        await ExpectDelegationDenialAsync(HttpMethod.Post, mcpKeyPath, childRequest);
+        childRequest.AllowedTools = "get_tables";
+        using var childResponse = await client.PostAsJsonAsync(mcpKeyPath, childRequest);
+        childResponse.EnsureSuccessStatusCode();
+        if (childResponse.Headers.CacheControl?.NoStore != true)
+            throw new InvalidOperationException("Delegated key issuance exposed a cacheable credential.");
+        using var childJson = JsonDocument.Parse(await childResponse.Content.ReadAsStringAsync());
+        var childId = childJson.RootElement.GetProperty("id").GetInt32();
+
+        var update = new Admin.Service.Models.UpdateMcpAccessKeyRequest
+        {
+            Name = "narrowed-child", DbManagementId = protectedId,
+            AllowedTools = childRequest.AllowedTools, TableWhitelist = childRequest.TableWhitelist,
+            ExpiresAt = childExpiry, RateLimitMode = childRequest.RateLimitMode,
+            PermitLimitOverride = 5, WindowSecondsOverride = 60
+        };
+        await ExpectDelegationDenialAsync(HttpMethod.Put, mcpKeyPath + "/" + foreignChildId, update);
+        await ExpectDelegationDenialAsync(HttpMethod.Put, mcpKeyPath + "/2147483647", update);
+        update.DbManagementId = otherId;
+        await ExpectDelegationDenialAsync(HttpMethod.Put, mcpKeyPath + "/" + childId, update);
+        update.DbManagementId = protectedId;
+        using var narrowed = await client.PutAsJsonAsync(mcpKeyPath + "/" + childId, update);
+        narrowed.EnsureSuccessStatusCode();
+        await ExpectDelegationDenialAsync(HttpMethod.Post, mcpKeyPath + "/" + childId + "/clone",
+            new { name = "denied-clone", expiresAt = childExpiry });
+        await ExpectDelegationDenialAsync(HttpMethod.Post, mcpKeyPath + "/" + childId + "/rotate",
+            new { expiresAt = childExpiry, gracePeriodMinutes = 5 });
+        using var rotatedChild = await client.PostAsJsonAsync(mcpKeyPath + "/" + childId + "/rotate",
+            new { expiresAt = childExpiry, gracePeriodMinutes = 0 });
+        rotatedChild.EnsureSuccessStatusCode();
+        using var rotatedJson = JsonDocument.Parse(await rotatedChild.Content.ReadAsStringAsync());
+        var replacementId = rotatedJson.RootElement.GetProperty("id").GetInt32();
+        foreach (var suffix in new[] { "/revisions", "/export?revisionId=1", "/impact" })
+            await ExpectDelegationDenialAsync(HttpMethod.Get, prefix + "/api/CustomSqlTool/1" + suffix, null);
+        using (var scope = uiApp.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Admin.Service.Data.IAdminContext>();
+            if (await db.McpAccessKeys.CountAsync() != beforeChildCount + 2)
+                throw new InvalidOperationException("Denied delegation persisted an unexpected key.");
+            var original = await db.McpAccessKeys.AsNoTracking().SingleAsync(row => row.Id == childId);
+            var replacement = await db.McpAccessKeys.AsNoTracking().SingleAsync(row => row.Id == replacementId);
+            var foreign = await db.McpAccessKeys.AsNoTracking().SingleAsync(row => row.Id == foreignChildId);
+            if (original.IsActive || original.RevokedAt == null || replacement.DbManagementId != protectedId
+                || replacement.PermitLimitOverride != 5 || replacement.TableWhitelist != "public.orders"
+                || foreign.DbManagementId != otherId || foreign.PermitLimitOverride != 10)
+                throw new InvalidOperationException("Delegation persisted unexpected source or target grants.");
+            var keys = scope.ServiceProvider.GetRequiredService<HsSqlAgent.Server.Services.IManagementApiKeyService>();
+            if (!await keys.RevokeAsync(delegationId, "fixture", CancellationToken.None))
+                throw new InvalidOperationException("Fixture could not revoke delegation parent.");
+        }
+        using var afterParentRevoke = await client.PostAsJsonAsync(mcpKeyPath, childRequest);
+        if (afterParentRevoke.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Revoked parent admitted a new delegation request.");
+        client.DefaultRequestHeaders.Remove("X-API-Key");
+        Console.WriteLine("MCP delegation HTTPS boundary: explicit issue/update/rotate, denied legacy/cross-scope/clone/grace/history, persisted grants and revoked parent.");
+
+
+        browserClient.DefaultRequestHeaders.Remove("Origin");
+        using var rejectedLogout = await browserClient.PostAsync(browserPath + "/sign-out", null);
+        if (rejectedLogout.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser logout accepted a missing Origin.");
+        browserClient.DefaultRequestHeaders.Add("Origin", address);
+        using var logout = await browserClient.PostAsync(browserPath + "/sign-out", null);
+        if (logout.StatusCode != HttpStatusCode.NoContent)
+            throw new InvalidOperationException("Browser logout did not succeed.");
+        using var replayed = await browserClient.GetAsync(browserPath + "/session");
+        if (replayed.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Revoked browser cookie was replayable.");
+        using var revokedAdmin = await browserClient.GetAsync(adminPath);
+        if (revokedAdmin.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Revoked browser session could still read Admin API.");
+        browserClient.DefaultRequestHeaders.Remove("Cookie");
+        var temporaryCookie = await LoginCookieAsync(false);
+        browserClient.DefaultRequestHeaders.Add("Cookie", temporaryCookie);
+        using var temporaryLogout = await browserClient.PostAsync(browserPath + "/sign-out", null);
+        if (temporaryLogout.StatusCode != HttpStatusCode.NoContent)
+            throw new InvalidOperationException("Temporary browser session logout failed.");
+        browserClient.DefaultRequestHeaders.Remove("Cookie");
+
+        // Backdate only the test session, not the wall clock or the shared store.
+        async Task VerifyBrowserExpiryAsync(bool absolute)
+        {
+            var expiryCookie = await LoginCookieAsync(!absolute);
+            browserClient.DefaultRequestHeaders.Add("Cookie", expiryCookie);
+            using var sessions = await browserClient.GetAsync(prefix + "/api/auth/sessions");
+            sessions.EnsureSuccessStatusCode();
+            using var sessionList = JsonDocument.Parse(await sessions.Content.ReadAsStringAsync());
+            var current = sessionList.RootElement.EnumerateArray().Single(sessionInfo => sessionInfo.GetProperty("isCurrent").GetBoolean());
+            var id = current.GetProperty("id").GetGuid();
+            using var scope = uiApp.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<IAuthContext>();
+            var row = db.AuthSessions.Where(session => session.Id == id);
+            var originalExpiry = await row.Select(session => session.ExpiresAt).SingleAsync();
+            var expectedExpiry = DateTime.UtcNow.Add(absolute ? TimeSpan.FromHours(8) : TimeSpan.FromDays(7));
+            if ((originalExpiry - expectedExpiry).Duration() > TimeSpan.FromMinutes(2))
+                throw new InvalidOperationException("Configured browser absolute lifetime was not applied.");
+            var recent = DateTime.UtcNow.AddMinutes(-10);
+            await row.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.LastUsedAt, recent));
+            using var active = await browserClient.GetAsync(adminPath);
+            active.EnsureSuccessStatusCode();
+            var touched = await row.AsNoTracking().SingleAsync();
+            if (touched.LastUsedAt <= recent || touched.ExpiresAt != originalExpiry)
+                throw new InvalidOperationException("Browser activity must advance LastUsedAt without extending the absolute lifetime.");
+            var expired = DateTime.UtcNow.AddMinutes(-21);
+            if (absolute)
+                await row.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.ExpiresAt, expired));
+            else
+                await row.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.LastUsedAt, expired));
+            using var denied = await browserClient.GetAsync(adminPath);
+            using var replay = await browserClient.GetAsync(browserPath + "/session");
+            if (denied.StatusCode != HttpStatusCode.Unauthorized || replay.StatusCode != HttpStatusCode.Unauthorized)
+                throw new InvalidOperationException("Expired browser session still authorized a request.");
+            var after = await row.AsNoTracking().SingleAsync();
+            if (after.RevokedAt is null)
+                throw new InvalidOperationException("Observed browser session expiry must be terminal.");
+            if (!absolute)
+            {
+                if (after.LastUsedAt != expired)
+                    throw new InvalidOperationException("Expired idle session activity was revived.");
+
+                // Simulate a later, more permissive idle policy while retaining
+                // the original protected ticket and durable session row.
+                var authOptions = uiApp.Services.GetRequiredService<HsSqlAgent.Server.Models.HsSqlAgentBuiltInAuthOptions>();
+                var previousIdleMinutes = authOptions.BrowserSessionIdleMinutes;
+                try
+                {
+                    authOptions.BrowserSessionIdleMinutes = 60;
+                    using var relaxedPolicyReplay = await browserClient.GetAsync(browserPath + "/session");
+                    if (relaxedPolicyReplay.StatusCode != HttpStatusCode.Unauthorized)
+                        throw new InvalidOperationException("Relaxing idle policy revived an already-expired browser session.");
+                }
+                finally { authOptions.BrowserSessionIdleMinutes = previousIdleMinutes; }
+            }
+            browserClient.DefaultRequestHeaders.Remove("Cookie");
+        }
+        await VerifyBrowserExpiryAsync(absolute: false);
+        await VerifyBrowserExpiryAsync(absolute: true);
+    }
+    Console.WriteLine("Packed browser session: HTTPS cookie attributes, persistence, Origin checks and revocation passed.");
+
+    // Complete the original challenge through the actual remote handler.
+    // The fixture binds the authorization code to the challenge and checks
+    // the client's redirect_uri, client_id and S256 verifier on redemption.
+    oidcProvider.Prepare(query["nonce"].ToString(), query["code_challenge"].ToString(),
+        query["redirect_uri"].ToString());
+    using var callback = await client.PostAsync(prefix + "/api/auth/oidc/signin",
+        new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["code"] = oidcProvider.AuthorizationCode,
+            ["state"] = query["state"].ToString()
+        }));
+    if (callback.StatusCode != HttpStatusCode.Redirect || callback.Headers.Location is not { } localCallback)
+        throw new InvalidOperationException($"Mounted OIDC remote callback expected a redirect; received HTTP {(int)callback.StatusCode}, token redemptions: {oidcProvider.Redemptions}.");
+    if (oidcProvider.Redemptions != 1)
+        throw new InvalidOperationException($"Mounted OIDC expected exactly one token redemption; received {oidcProvider.Redemptions}.");
+
+    // Cookie Path matching is case-sensitive even though MVC routing is not.
+    // Require the generated local callback to stay under the precise cookie path.
+    var localCallbackUri = new Uri(client.BaseAddress!, localCallback);
+    if (localCallbackUri.GetLeftPart(UriPartial.Authority) != address ||
+        localCallbackUri.Query.Length != 0 || localCallbackUri.Fragment.Length != 0 ||
+        !string.Equals(localCallbackUri.AbsolutePath, prefix + "/api/auth/oidc/callback", StringComparison.Ordinal))
+        throw new InvalidOperationException("Mounted OIDC local callback did not preserve its authority, exact public mount and cookie-compatible MVC route. Path: " +
+            localCallbackUri.AbsolutePath);
+
+    using var local = await client.GetAsync(localCallback);
+    if (local.StatusCode != HttpStatusCode.Redirect || local.Headers.Location is not { } frontendCallback)
+        throw new InvalidOperationException($"Verified OIDC identity did not produce a local login code; received HTTP {(int)local.StatusCode}.");
+    var frontend = new Uri(client.BaseAddress!, frontendCallback);
+    if (frontend.GetLeftPart(UriPartial.Path) != address + prefix + "/sso-callback")
+        throw new InvalidOperationException("OIDC callback escaped its mounted frontend.");
+    var loginCode = QueryHelpers.ParseQuery(frontend.Query)["code"].ToString();
+    if (string.IsNullOrWhiteSpace(loginCode))
+        throw new InvalidOperationException("Mounted OIDC frontend callback did not carry its one-time login code.");
+    using var exchange = await client.PostAsJsonAsync(prefix + "/api/auth/oidc/exchange", new { code = loginCode });
+    exchange.EnsureSuccessStatusCode();
+    using var externalAuth = JsonDocument.Parse(await exchange.Content.ReadAsStringAsync());
+    var externalToken = externalAuth.RootElement.GetProperty("accessToken").GetString();
+    if (string.IsNullOrWhiteSpace(externalToken) ||
+        externalAuth.RootElement.GetProperty("email").GetString() != SmokeOidcProvider.Email ||
+        externalAuth.RootElement.GetProperty("roles").GetArrayLength() != 0 ||
+        externalAuth.RootElement.GetProperty("permissions").GetArrayLength() != 0)
+        throw new InvalidOperationException("OIDC auto-provisioning did not preserve the exact unprivileged identity.");
+    using var replay = await client.PostAsJsonAsync(prefix + "/api/auth/oidc/exchange", new { code = loginCode });
+    if (replay.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Mounted OIDC login code was reusable.");
+    client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", externalToken);
+    using var externalProfile = await client.GetAsync(prefix + "/api/auth/account");
+    externalProfile.EnsureSuccessStatusCode();
+    using var forbidden = await client.GetAsync(prefix + "/api/DbManagement");
+    if (forbidden.StatusCode != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Unmapped external identity inherited administrative permissions.");
+    // Exercise the existing OIDC callback again, now exchanging into a browser
+    // session rather than the legacy Bearer contract. The real provider fixture
+    // issues a separate authorization code for each challenge.
+    client.DefaultRequestHeaders.Authorization = null;
+    async Task<string> NewExternalLoginCodeAsync()
+    {
+        using var nextChallenge = await client.GetAsync(prefix + "/api/auth/oidc/login");
+        var nextQuery = QueryHelpers.ParseQuery(nextChallenge.Headers.Location!.Query);
+        oidcProvider.Prepare(nextQuery["nonce"].ToString(), nextQuery["code_challenge"].ToString(),
+            nextQuery["redirect_uri"].ToString());
+        using var nextCallback = await client.PostAsync(prefix + "/api/auth/oidc/signin",
+            new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["code"] = oidcProvider.AuthorizationCode, ["state"] = nextQuery["state"].ToString()
+            }));
+        if (nextCallback.StatusCode != HttpStatusCode.Redirect || oidcProvider.Redemptions != 1)
+            throw new InvalidOperationException("Browser OIDC provider exchange failed.");
+        using var nextLocal = await client.GetAsync(nextCallback.Headers.Location);
+        if (nextLocal.StatusCode != HttpStatusCode.Redirect)
+            throw new InvalidOperationException("Browser OIDC local callback failed.");
+        return QueryHelpers.ParseQuery(new Uri(client.BaseAddress!, nextLocal.Headers.Location!).Query)["code"].ToString();
+    }
+    string? chromiumRecoveryCode = null;
+    using (var browserSso = new HttpClient(new HttpClientHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false,
+        ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+            certificate?.Thumbprint == uiCertificate.Thumbprint
+    }) { BaseAddress = new Uri(address) })
+    {
+        browserSso.DefaultRequestHeaders.Add("X-HsSqlAgent-Ui", "1");
+        browserSso.DefaultRequestHeaders.Add("Origin", address);
+        var ssoCode = await NewExternalLoginCodeAsync();
+        using var sso = await browserSso.PostAsJsonAsync(browserPath + "/oidc/exchange", new { code = ssoCode });
+        sso.EnsureSuccessStatusCode();
+        using var ssoBody = JsonDocument.Parse(await sso.Content.ReadAsStringAsync());
+        if (ssoBody.RootElement.GetProperty("email").GetString() != SmokeOidcProvider.Email ||
+            ssoBody.RootElement.GetProperty("permissions").GetArrayLength() != 0 ||
+            ssoBody.RootElement.TryGetProperty("accessToken", out _) ||
+            ssoBody.RootElement.TryGetProperty("refreshToken", out _))
+            throw new InvalidOperationException("Browser OIDC did not preserve its unprivileged token-free identity.");
+        var ssoCookie = sso.Headers.GetValues("Set-Cookie").Single(value =>
+            value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal)).Split(';')[0];
+        browserSso.DefaultRequestHeaders.Add("Cookie", ssoCookie);
+        using var ssoDenied = await browserSso.GetAsync(prefix + "/api/DbManagement");
+        if (ssoDenied.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Browser OIDC identity obtained unintended privileges.");
+
+        // Enable MFA through the actual account API with a generated TOTP, then
+        // complete the next SSO login with a real recovery code.
+        using var setup = await browserSso.PostAsync(prefix + "/api/auth/mfa/setup", null);
+        setup.EnsureSuccessStatusCode();
+        using var setupBody = JsonDocument.Parse(await setup.Content.ReadAsStringAsync());
+        var encoded = setupBody.RootElement.GetProperty("secret").GetString()!;
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        var bytes = new List<byte>();
+        int buffer = 0, bits = 0;
+        foreach (var character in encoded)
+        {
+            buffer = (buffer << 5) | alphabet.IndexOf(character);
+            bits += 5;
+            if (bits >= 8) { bits -= 8; bytes.Add((byte)(buffer >> bits)); }
+        }
+        var counter = new byte[8];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(counter, DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30);
+        var hash = HMACSHA1.HashData(bytes.ToArray(), counter);
+        var offset = hash[^1] & 15;
+        var totp = (System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(hash.AsSpan(offset, 4)) & int.MaxValue) % 1_000_000;
+        using var confirm = await browserSso.PostAsJsonAsync(prefix + "/api/auth/mfa/confirm",
+            new { code = totp.ToString("D6", System.Globalization.CultureInfo.InvariantCulture) });
+        confirm.EnsureSuccessStatusCode();
+        using var recovery = JsonDocument.Parse(await confirm.Content.ReadAsStringAsync());
+        var recoveryCodes = recovery.RootElement.GetProperty("recoveryCodes").EnumerateArray().Select(code => code.GetString()!).ToArray();
+        chromiumRecoveryCode = recoveryCodes[2];
+        using var oldSession = await browserSso.GetAsync(browserPath + "/session");
+        if (oldSession.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("MFA security version change did not invalidate the old browser session.");
+        browserSso.DefaultRequestHeaders.Remove("Cookie");
+
+        var mfaCode = await NewExternalLoginCodeAsync();
+        using var mfaStart = await browserSso.PostAsJsonAsync(browserPath + "/oidc/exchange?rememberMe=true", new { code = mfaCode });
+        mfaStart.EnsureSuccessStatusCode();
+        using var challengeBody = JsonDocument.Parse(await mfaStart.Content.ReadAsStringAsync());
+        if (!challengeBody.RootElement.GetProperty("requiresMfa").GetBoolean() ||
+            challengeBody.RootElement.TryGetProperty("mfaToken", out _) ||
+            challengeBody.RootElement.TryGetProperty("accessToken", out _) ||
+            challengeBody.RootElement.TryGetProperty("refreshToken", out _))
+            throw new InvalidOperationException("Browser MFA leaked a token or omitted its challenge state.");
+        var challengeCookie = mfaStart.Headers.GetValues("Set-Cookie").Single(value =>
+            value.StartsWith("hs-sql-agent.mfa.", StringComparison.Ordinal));
+        if (!challengeCookie.Contains("httponly", StringComparison.OrdinalIgnoreCase) ||
+            !challengeCookie.Contains("secure", StringComparison.OrdinalIgnoreCase) ||
+            !challengeCookie.Contains("samesite=strict", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Browser MFA challenge cookie attributes are incorrect.");
+        browserSso.DefaultRequestHeaders.Add("Cookie", challengeCookie.Split(';')[0]);
+        using var notAuthenticated = await browserSso.GetAsync(browserPath + "/session");
+        if (notAuthenticated.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("An MFA challenge authorized a browser session.");
+        using var badMfa = await browserSso.PostAsJsonAsync(browserPath + "/mfa/verify", new { code = "invalid-code" });
+        if (badMfa.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Browser MFA accepted an invalid code.");
+        using var complete = await browserSso.PostAsJsonAsync(browserPath + "/mfa/verify", new { code = recoveryCodes[0] });
+        complete.EnsureSuccessStatusCode();
+        using var completeBody = JsonDocument.Parse(await complete.Content.ReadAsStringAsync());
+        if (completeBody.RootElement.TryGetProperty("accessToken", out _) ||
+            completeBody.RootElement.TryGetProperty("refreshToken", out _) ||
+            completeBody.RootElement.GetProperty("email").GetString() != SmokeOidcProvider.Email)
+            throw new InvalidOperationException("Browser MFA completion did not return the token-free identity.");
+        var completedCookie = complete.Headers.GetValues("Set-Cookie").Single(value =>
+            value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal));
+        if (!completedCookie.Contains("expires=", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Remember Me did not survive browser MFA.");
+        using var challengeReplay = await browserSso.PostAsJsonAsync(browserPath + "/mfa/verify", new { code = recoveryCodes[1] });
+        if (challengeReplay.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Consumed browser MFA challenge was replayable.");
+        browserSso.DefaultRequestHeaders.Remove("Cookie");
+        browserSso.DefaultRequestHeaders.Add("Cookie", completedCookie.Split(';')[0]);
+        using var completedSession = await browserSso.GetAsync(browserPath + "/session");
+        completedSession.EnsureSuccessStatusCode();
+        using var completedLogout = await browserSso.PostAsync(browserPath + "/sign-out", null);
+        if (completedLogout.StatusCode != HttpStatusCode.NoContent)
+            throw new InvalidOperationException("Browser MFA session logout failed.");
+    }
+    Console.WriteLine("Packed browser registration, permission projection, OIDC and MFA lifecycle passed.");
+
+    Console.WriteLine("Packed mounted OIDC: HTTPS cookies, PKCE redemption, signed token validation, local login, replay rejection and least privilege passed.");
+    await RunMountedBrowserAsync("builtin", address, prefix, browserPassword, chromiumRecoveryCode);
+    var localAddress = uiApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
+        .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal));
+    using (var localHttp = new HttpClient { BaseAddress = new Uri(localAddress) })
+    {
+        // Hostnames other than the explicit loopback profile must fail closed.
+        using var remote = new HttpRequestMessage(HttpMethod.Post, browserPath + "/sign-in")
+        {
+            Content = JsonContent.Create(new { email = "mounted-ui@example.test", password = browserPassword })
+        };
+        remote.Headers.Host = "untrusted.example.test";
+        remote.Headers.Add("X-Forwarded-Proto", "https");
+        remote.Headers.Add("Origin", "http://untrusted.example.test");
+        remote.Headers.Add("X-HsSqlAgent-Ui", "1");
+        using var deniedHttp = await localHttp.SendAsync(remote);
+        if (deniedHttp.IsSuccessStatusCode || deniedHttp.Headers.Contains("Set-Cookie"))
+            throw new InvalidOperationException("Non-loopback HTTP browser login was accepted.");
+    }
+    using (var localHttp = new HttpClient { BaseAddress = new Uri(localAddress) })
+    {
+        // The opt-in is shared by machine and browser credentials, but
+        // does not authorize a non-loopback host.
+        using var localMcp = await localHttp.PostAsync(prefix + "/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+        if (localMcp.StatusCode != HttpStatusCode.Unauthorized)
+            throw new InvalidOperationException("Explicit loopback profile did not reach MCP authentication.");
+        using var remote = new HttpRequestMessage(HttpMethod.Get, prefix + "/api/DbManagement");
+        remote.Headers.Host = "untrusted.example.test";
+        remote.Headers.Add("X-API-Key", machineKey);
+        using var denied = await localHttp.SendAsync(remote);
+        if (denied.StatusCode != HttpStatusCode.Forbidden)
+            throw new InvalidOperationException("Non-loopback HTTP Management request was admitted.");
+    }
+    Console.WriteLine("Explicit local transport profile: local MCP reaches authentication, non-loopback machine request denied.");
+    await RunMountedBrowserAsync("builtin", localAddress, prefix, browserPassword);
+}
+finally
+{
+    await uiApp.StopAsync();
+}
+
+// A real host-owned cookie session, separate from the custom MVC JSON
+// compatibility smoke above. This test-only login is not packaged into Server.
+var cookieBuilder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    EnvironmentName = Environments.Development
+});
+cookieBuilder.WebHost.ConfigureKestrel(options =>
+{
+    options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(uiCertificate));
+    options.Listen(IPAddress.Loopback, 0);
+});
+cookieBuilder.Services.AddAuthentication("Host.Cookie").AddCookie("Host.Cookie");
+cookieBuilder.Services.AddAuthorization(options => options.AddPolicy("Host.SqlAgentUi", policy =>
+    policy.RequireAuthenticatedUser().RequireAssertion(context =>
+        context.Resource is HsSqlAgentPermissionResource resource &&
+        resource.Permissions.Any(permission => permission == "/runtime/db-management.view" ||
+            (permission == "/runtime/db-management.create" && context.User.HasClaim("writer", "yes"))))));
+ConfigureEmbeddedSmoke(cookieBuilder, "host-cookie-ui-smoke.db", "https://example.test/gateway/embedded/mcp");
+cookieBuilder.Configuration["Authentication:AllowLoopbackHttp"] = "true";
+const string mountedWebhookSecret = "smoke-mounted-webhook-secret-at-least-32-bytes";
+cookieBuilder.Configuration["DmlApproval:Provider"] = "Webhook";
+cookieBuilder.Configuration["DmlApproval:Webhook:Endpoint"] = "https://approval.example.test/requests";
+cookieBuilder.Configuration["DmlApproval:Webhook:CallbackUrl"] = "https://example.test/gateway/embedded/webhooks/approvals";
+cookieBuilder.Configuration["DmlApproval:Webhook:SigningSecret"] = mountedWebhookSecret;
+cookieBuilder.AddHsSqlAgentEmbeddedHost("/embedded", hostAuthorizationPolicy: "Host.SqlAgentUi", externalPathBase: "/gateway");
+await using var cookieApp = cookieBuilder.Build();
+cookieApp.UsePathBase("/gateway");
+cookieApp.UseRouting();
+cookieApp.UseAuthentication();
+cookieApp.UseAuthorization();
+cookieApp.UseHsSqlAgentEmbeddedHost();
+cookieApp.MapControllers();
+cookieApp.MapPost("/test-only/sign-in/{role}", async (HttpContext context, string role) =>
+{
+    var claims = new[] { new Claim(ClaimTypes.NameIdentifier, "host-" + role),
+        new Claim(ClaimTypes.Name, role), new Claim("writer", role == "writer" ? "yes" : "no") };
+    await context.SignInAsync("Host.Cookie", new ClaimsPrincipal(new ClaimsIdentity(claims, "Host.Cookie")));
+    return Results.NoContent();
+});
+await cookieApp.StartAsync();
+try
+{
+    var address = cookieApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
+        .Addresses.Single(value => value.StartsWith("http://127.0.0.1:", StringComparison.Ordinal) && !value.EndsWith(":0", StringComparison.Ordinal));
+    using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { BaseAddress = new Uri(address) };
+    const string sessionPath = "/gateway/embedded/api/host-ui/session";
+    const string databasePath = "/gateway/embedded/api/DbManagement";
+    const string uiHeader = "X-HsSqlAgent-Ui";
+    var shell = await VerifyAdminDocumentAsync(client, "/gateway/embedded/");
+    if (!shell.Contains("""<meta name="hs-sql-agent-auth" content="host">""", StringComparison.Ordinal))
+        throw new InvalidOperationException("Host UI shell lacks its authentication mode.");
+    client.DefaultRequestHeaders.Add(uiHeader, "1");
+    using var anonymous = await client.GetAsync(sessionPath);
+    if (anonymous.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Anonymous host UI session was not rejected.");
+    using var readerLogin = await client.PostAsync("/test-only/sign-in/reader", null);
+    readerLogin.EnsureSuccessStatusCode();
+    using var session = await client.GetAsync(sessionPath);
+    session.EnsureSuccessStatusCode();
+    using var reader = JsonDocument.Parse(await session.Content.ReadAsStringAsync());
+    if (reader.RootElement.TryGetProperty("accessToken", out _) ||
+        !reader.RootElement.GetProperty("permissions").EnumerateArray().Select(item => item.GetString())
+            .SequenceEqual(new[] { "/runtime/db-management.view" }))
+        throw new InvalidOperationException("Host UI session did not project exact read-only canonical grants.");
+    using var read = await client.GetAsync(databasePath);
+    read.EnsureSuccessStatusCode();
+    var database = new { name = "Cookie smoke", sqlProvider = "Sqlite", database = "cookie-target.db",
+        host = "", port = "", username = "", password = "" };
+    client.DefaultRequestHeaders.Add("Origin", address);
+    using var denied = await client.PostAsJsonAsync(databasePath, database);
+    if (denied.StatusCode != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Read-only host identity could mutate a database registration.");
+    client.DefaultRequestHeaders.Remove("Origin");
+    using var writerLogin = await client.PostAsync("/test-only/sign-in/writer", null);
+    writerLogin.EnsureSuccessStatusCode();
+    using var missingOrigin = await client.PostAsJsonAsync(databasePath, database);
+    if (missingOrigin.StatusCode != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Host UI accepted a mutation without Origin.");
+    client.DefaultRequestHeaders.Add("Origin", "https://other.example.test");
+    using var crossOrigin = await client.PostAsJsonAsync(databasePath, database);
+    if (crossOrigin.StatusCode != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Host UI accepted a cross-origin mutation.");
+    client.DefaultRequestHeaders.Remove("Origin");
+    client.DefaultRequestHeaders.Add("Origin", address);
+    client.DefaultRequestHeaders.Remove(uiHeader);
+    using var missingHeader = await client.PostAsJsonAsync(databasePath, database);
+    if (missingHeader.StatusCode != HttpStatusCode.Forbidden)
+        throw new InvalidOperationException("Host UI accepted a mutation without the explicit UI header.");
+    client.DefaultRequestHeaders.Add(uiHeader, "1");
+    using var created = await client.PostAsJsonAsync(databasePath, database);
+    created.EnsureSuccessStatusCode();
+    using var records = JsonDocument.Parse(await client.GetStringAsync(databasePath));
+    if (records.RootElement.GetArrayLength() != 1)
+        throw new InvalidOperationException("Host UI mutation controls did not preserve the exact expected state.");
+    client.DefaultRequestHeaders.Remove("Origin");
+    using var noIdentity = await client.GetAsync("/gateway/embedded/api/auth/first-run");
+    if (noIdentity.StatusCode != HttpStatusCode.NotFound)
+        throw new InvalidOperationException("Host UI unexpectedly published built-in identity.");
+    using var noMcpKey = await client.PostAsync("/gateway/embedded/mcp", new StringContent("{}", Encoding.UTF8, "application/json"));
+    if (noMcpKey.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Host cookie bypassed MCP machine-key authentication.");
+    // A separate HTTPS client has no host cookie, UI header or Origin.
+    // Trust only this smoke's ephemeral certificate.
+    var callbackAddress = cookieApp.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!
+        .Addresses.Single(value => value.StartsWith("https://127.0.0.1:", StringComparison.Ordinal));
+    using var machine = new HttpClient(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+            certificate?.Thumbprint == uiCertificate.Thumbprint
+    }) { BaseAddress = new Uri(callbackAddress) };
+    var callbackBody = JsonSerializer.SerializeToUtf8Bytes(
+        new WebhookApprovalCompletionPayload("unknown-mounted-smoke", new string('A', 64), WebhookApprovalDecision.Rejected),
+        new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    var callbackTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    var signature = WebhookApprovalSignature.Compute(mountedWebhookSecret, WebhookApprovalEvents.ApprovalCompleted,
+        callbackTimestamp, callbackBody);
+    async Task<HttpResponseMessage> SendCallback(string path, string suppliedSignature)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new ByteArrayContent(callbackBody) };
+        request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        request.Headers.Add(WebhookApprovalHeaders.Event, WebhookApprovalEvents.ApprovalCompleted);
+        request.Headers.Add(WebhookApprovalHeaders.Timestamp, callbackTimestamp.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        request.Headers.Add(WebhookApprovalHeaders.Signature, suppliedSignature);
+        return await machine.SendAsync(request);
+    }
+    const string callback = "/gateway/embedded/webhooks/approvals";
+    using var invalidSignature = await SendCallback(callback, "v1=invalid");
+    if (invalidSignature.StatusCode != HttpStatusCode.Unauthorized)
+        throw new InvalidOperationException("Mounted machine callback did not reject an invalid signature.");
+    using var validSignature = await SendCallback(callback, signature);
+    if (validSignature.StatusCode != HttpStatusCode.NotFound || validSignature.Headers.CacheControl?.NoStore != true ||
+        !(await validSignature.Content.ReadAsStringAsync()).Contains("DML approval request was not found", StringComparison.Ordinal))
+        throw new InvalidOperationException("Signed mounted callback did not reach the real durable approval lifecycle.");
+    foreach (var alias in new[] { "/embedded/webhooks/approvals", "/api/hs-sql-agent/approvals/webhook" })
+    {
+        using var aliasResponse = await SendCallback(alias, signature);
+        if (aliasResponse.StatusCode != HttpStatusCode.NotFound ||
+            (await aliasResponse.Content.ReadAsStringAsync()).Contains("DML approval request was not found", StringComparison.Ordinal))
+            throw new InvalidOperationException("Mounted callback exposed a root or missing-PathBase alias.");
+    }
+    Console.WriteLine("Packed host-cookie UI and signed mounted webhook: canonical grants, CSRF, MCP and callback isolation passed.");
+    await RunMountedBrowserAsync("host", address, "/gateway/embedded");
+}
+finally
+{
+    await cookieApp.StopAsync();
+}
+
 var customStore = new SmokeCustomChallengeStore();
 _ = customStore.TryPromoteAsync(Array.Empty<DmlApprovalChallenge>(),
     new DmlApprovalChallenge("plan", null, 0, "policy", "context",
         DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1), "aggregate"));
 Console.WriteLine("Packed modular HsSqlAgent.Server host and v3 custom approval store smoke passed.");
+
+static async Task<string> VerifyAdminDocumentAsync(HttpClient client, string route)
+{
+    using var response = await client.GetAsync(route);
+    response.EnsureSuccessStatusCode();
+    var html = await response.Content.ReadAsStringAsync();
+    var policy = response.Headers.GetValues("Content-Security-Policy").Single();
+    if (!policy.Contains("frame-ancestors 'none'", StringComparison.Ordinal) ||
+        !policy.Contains("object-src 'none'", StringComparison.Ordinal) ||
+        !policy.Contains("base-uri 'none'", StringComparison.Ordinal) ||
+        response.Headers.GetValues("Referrer-Policy").Single() != "no-referrer" ||
+        response.Headers.GetValues("X-Content-Type-Options").Single() != "nosniff" ||
+        response.Headers.CacheControl?.NoStore != true)
+        throw new InvalidOperationException("Admin document security headers missing.");
+    var script = policy.Split(';').Single(value => value.TrimStart().StartsWith("script-src ", StringComparison.Ordinal));
+    if (script.Contains("'unsafe-inline'") || script.Contains("'unsafe-eval'") || !script.Contains("'sha256-"))
+        throw new InvalidOperationException("Admin document must use exact script hashes, not unsafe script execution.");
+    return html;
+}
+
+static async Task RunMountedBrowserAsync(string mode, string address, string prefix, string? password = null, string? recoveryCode = null)
+{
+    var script = Environment.GetEnvironmentVariable("HSSQLAGENT_BROWSER_SMOKE");
+    if (string.IsNullOrWhiteSpace(script))
+    {
+        Console.WriteLine("Optional local browser smoke not configured; CI sets HSSQLAGENT_BROWSER_SMOKE.");
+        return;
+    }
+
+    var info = new System.Diagnostics.ProcessStartInfo("node")
+    {
+        UseShellExecute = false
+    };
+    foreach (var value in new[] { script, mode, address, prefix })
+        info.ArgumentList.Add(value);
+    if (password is not null) info.Environment["HSSQLAGENT_SMOKE_PASSWORD"] = password;
+    if (recoveryCode is not null) info.Environment["HSSQLAGENT_SMOKE_RECOVERY_CODE"] = recoveryCode;
+    using var process = System.Diagnostics.Process.Start(info)
+        ?? throw new InvalidOperationException("Could not start mounted browser smoke.");
+    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+    try
+    {
+        await process.WaitForExitAsync(timeout.Token);
+    }
+    catch (OperationCanceledException)
+    {
+        if (!process.HasExited) process.Kill(entireProcessTree: true);
+        throw new TimeoutException("Mounted browser smoke exceeded its time budget.");
+    }
+    if (process.ExitCode != 0)
+        throw new InvalidOperationException($"Mounted browser smoke ({mode}) failed with exit code {process.ExitCode}.");
+}
+
+static void ConfigureEmbeddedSmoke(WebApplicationBuilder builder, string databaseFile, string publicEndpoint)
+{
+    var secrets = new SecretProtectionSettings();
+    ConfigureSmokeSecretProtection(secrets);
+    builder.Configuration["SecretProtection:DatabasePasswords:ActiveKeyId"] = secrets.DatabasePasswords.ActiveKeyId;
+    builder.Configuration["SecretProtection:DatabasePasswords:Keys:smoke-db-1"] = secrets.DatabasePasswords.Keys["smoke-db-1"];
+    builder.Configuration["SecretProtection:DmlPayloads:ActiveKeyId"] = secrets.DmlPayloads.ActiveKeyId;
+    builder.Configuration["SecretProtection:DmlPayloads:Keys:smoke-dml-1"] = secrets.DmlPayloads.Keys["smoke-dml-1"];
+    builder.Configuration["SecretProtection:DmlFingerprintKey"] = secrets.DmlFingerprintKey;
+    builder.Configuration["AdminDatabase:Provider"] = "Sqlite";
+    builder.Configuration["AdminDatabase:ConnectionString"] = "Data Source=" + databaseFile;
+    builder.Configuration["McpKeySettings:HmacSecretKey"] = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    builder.Configuration["Mcp:PublicEndpoint"] = publicEndpoint;
+    builder.Configuration["DmlApproval:Provider"] = "McpElicitation";
+}
 
 // Test-only ephemeral keys, independent across purposes and smoke registrations.
 static void ConfigureSmokeSecretProtection(SecretProtectionSettings settings)
@@ -311,6 +1506,99 @@ static void ConfigureSmokeSecretProtection(SecretProtectionSettings settings)
     settings.DmlPayloads.Keys["smoke-dml-1"] =
         Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
     settings.DmlFingerprintKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+}
+
+// Provider fixture is deliberately outside the production package. It issues
+// a signed, short-lived ID token only after the real client redeems the code.
+sealed class SmokeOidcProvider : HttpMessageHandler
+{
+    public const string Issuer = "https://identity.example.test";
+    public const string Email = "external-mounted@example.test";
+    private readonly RSA _rsa = RSA.Create(2048);
+    private string _nonce = "";
+    private string _challenge = "";
+    private string _redirectUri = "";
+    public RsaSecurityKey SigningKey { get; }
+    public string AuthorizationCode { get; private set; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    public int Redemptions { get; private set; }
+
+    public SmokeOidcProvider() =>
+        SigningKey = new RsaSecurityKey(_rsa) { KeyId = "smoke-oidc-signing-key" };
+
+    public void Prepare(string nonce, string challenge, string redirectUri)
+    {
+        if (string.IsNullOrWhiteSpace(nonce) || string.IsNullOrWhiteSpace(challenge))
+            throw new InvalidOperationException("Missing nonce or PKCE challenge.");
+        AuthorizationCode = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        Redemptions = 0;
+        _nonce = nonce;
+        _challenge = challenge;
+        _redirectUri = redirectUri;
+    }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (request.Method != HttpMethod.Post || request.RequestUri?.AbsoluteUri != Issuer + "/token" || request.Content is null)
+            throw new InvalidOperationException("Unexpected OIDC backchannel request.");
+        var form = QueryHelpers.ParseQuery(await request.Content.ReadAsStringAsync(cancellationToken));
+        var verifier = form["code_verifier"].ToString();
+        if (Redemptions != 0 || form["grant_type"].ToString() != "authorization_code" ||
+            form["code"].ToString() != AuthorizationCode || form["client_id"].ToString() != "mounted-client" ||
+            form["redirect_uri"].ToString() != _redirectUri || string.IsNullOrWhiteSpace(verifier) ||
+            Base64UrlEncoder.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))) != _challenge)
+            throw new InvalidOperationException("OIDC token redemption did not preserve its authorization-code contract.");
+
+        Redemptions++;
+        var now = DateTime.UtcNow;
+        var jwt = new JwtSecurityToken(Issuer, "mounted-client",
+            new[]
+            {
+                new Claim("sub", "mounted-external-subject"),
+                new Claim("email", Email),
+                new Claim("email_verified", "true", ClaimValueTypes.Boolean),
+                new Claim("name", "Mounted external user"),
+                new Claim("nonce", _nonce),
+                new Claim("iat", new DateTimeOffset(now).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture), ClaimValueTypes.Integer64),
+                new Claim("roles", "unmapped-external-role")
+            },
+            now.AddSeconds(-5), now.AddMinutes(5), new SigningCredentials(SigningKey, SecurityAlgorithms.RsaSha256));
+        return new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = JsonContent.Create(new
+            {
+                token_type = "Bearer",
+                access_token = "test-provider-access-token",
+                expires_in = 300,
+                id_token = new JwtSecurityTokenHandler().WriteToken(jwt)
+            })
+        };
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _rsa.Dispose();
+        base.Dispose(disposing);
+    }
+}
+
+// Test-only command counter; do not retain SQL text or parameter values.
+sealed class SmokeSessionWriteCounter : ILoggerProvider, ILogger
+{
+    private int _count;
+    public int Count => System.Threading.Volatile.Read(ref _count);
+    public ILogger CreateLogger(string categoryName) => this;
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Information;
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+        Func<TState, Exception?, string> formatter)
+    {
+        if (!IsEnabled(logLevel) || eventId.Id != 20101) return;
+        var command = formatter(state, exception);
+        if (command.Contains("UPDATE \"AuthSessions\"", StringComparison.Ordinal) &&
+            command.Contains("SET \"LastUsedAt\"", StringComparison.Ordinal))
+            System.Threading.Interlocked.Increment(ref _count);
+    }
+    public void Dispose() { }
 }
 
 sealed class SmokeHostAuthenticationHandler(

@@ -1,5 +1,10 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.Extensions.Options;
 using System.Text;
 using Auth.Service.Interfaces;
+using Auth.Service.Data;
+using Microsoft.EntityFrameworkCore;
 using Auth.Service.Models;
 using Auth.Service.Services;
 using HsSqlAgent.Server.Authorization;
@@ -35,30 +40,92 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             ? HsSqlAgentBuiltInAuthOptions.FromLegacy(legacy)
             : new HsSqlAgentBuiltInAuthOptions());
         configure?.Invoke(options);
-        if (!builder.TryRegister("built-in-auth")) return builder;
+        if (options.BrowserSessionIdleMinutes is < 1 or > 1440 ||
+            options.BrowserSessionAbsoluteHours is < 1 or > 24 ||
+            options.BrowserRememberMeDays is < 1 or > 30)
+            throw new InvalidOperationException("Browser session expiry settings must be within 1–1440 idle minutes, 1–24 absolute hours and 1–30 Remember Me days.");
+        if (builder.MountPrefix.Length != 0)
+        {
+            if (options.EnterpriseIdentity.OidcEnabled)
+            {
+                var callback = builder.PublicMountPrefix + "/sso-callback";
+                if (options.EnterpriseIdentity.FrontendCallbackUrl is not "/sso-callback" &&
+                    !string.Equals(options.EnterpriseIdentity.FrontendCallbackUrl, callback, StringComparison.Ordinal))
+                    throw new InvalidOperationException("Mounted OIDC requires its local public sso-callback route.");
+                options.EnterpriseIdentity.FrontendCallbackUrl = callback;
+            }
+            if (!string.IsNullOrWhiteSpace(options.PasswordReset.SmtpHost) &&
+                (!Uri.TryCreate(options.PasswordReset.BaseUrl, UriKind.Absolute, out var resetUrl) ||
+                 resetUrl.Scheme is not ("http" or "https") ||
+                 resetUrl.UserInfo.Length != 0 || resetUrl.Fragment.Length != 0 ||
+                 !string.Equals(resetUrl.AbsolutePath, builder.PublicMountPrefix + "/reset-password", StringComparison.Ordinal)))
+                throw new InvalidOperationException("Configure the externally reachable prefixed password reset URL before enabling SMTP.");
+        }
+        ConfigurePasswordReset(new PasswordResetSettings());
+        if (options.EnterpriseIdentity.OidcEnabled)
+            AuthOutboundTransportPolicy.ValidateAuthority(options.EnterpriseIdentity.Authority,
+                options.EnterpriseIdentity.RequireHttpsMetadata);
 
         var adminStore = builder.GetRequiredOptions<HsSqlAgentAdminStoreOptions>();
         var services = builder.Services;
         if (string.IsNullOrWhiteSpace(options.Jwt.SecretKey) || Encoding.UTF8.GetByteCount(options.Jwt.SecretKey) < 32)
             throw new InvalidOperationException("BuiltInAuth Jwt SecretKey must be at least 32 bytes.");
+        var secretConflict = SigningSecretPolicy.FindConflict(
+            builder.GetRequiredOptions<HsSqlAgentRuntimeOptions>().SecretProtection,
+            options.Jwt.SecretKey,
+            builder.IsRegistered("mcp") ? builder.GetRequiredOptions<McpOptions>().HmacSecretKey : null);
+        if (secretConflict is not null) throw new InvalidOperationException(secretConflict);
+
+        var identityProtection = options.EnterpriseIdentity;
+        Lazy<IDataProtectionProvider>? isolatedDataProtectionProvider = null;
+        var hasKeyPath = !string.IsNullOrWhiteSpace(identityProtection.DataProtectionKeyPath);
+        var hasCertificate = !string.IsNullOrWhiteSpace(identityProtection.DataProtectionCertificate.Path);
+        if ((!hasKeyPath && (hasCertificate || identityProtection.DataProtectionPreviousCertificates.Count != 0)) ||
+            (!hasCertificate && identityProtection.DataProtectionPreviousCertificates.Count != 0) ||
+            (hasKeyPath && string.IsNullOrWhiteSpace(identityProtection.DataProtectionApplicationName)))
+            throw new InvalidOperationException("Data Protection certificates require a persistent key path, active certificate and application name.");
+        if (hasKeyPath)
+        {
+            var keyPath = Path.GetFullPath(identityProtection.DataProtectionKeyPath, AppContext.BaseDirectory);
+            // Keep registration side-effect free; authenticate using a single isolated provider.
+            isolatedDataProtectionProvider = new Lazy<IDataProtectionProvider>(() =>
+            {
+                var certificate = hasCertificate ? LoadProtectionCertificate(identityProtection.DataProtectionCertificate) : null;
+                var previous = identityProtection.DataProtectionPreviousCertificates.Select(LoadProtectionCertificate).ToArray();
+                return DataProtectionProvider.Create(Directory.CreateDirectory(keyPath), dataProtection =>
+                {
+                    dataProtection.SetApplicationName(identityProtection.DataProtectionApplicationName);
+                    if (certificate is not null)
+                    {
+                        dataProtection.ProtectKeysWithCertificate(certificate);
+                        dataProtection.UnprotectKeysWithAnyCertificate([certificate, .. previous]);
+                    }
+                });
+            });
+        }
+
+        if (options.EnterpriseIdentity.OidcEnabled &&
+            (string.IsNullOrWhiteSpace(options.EnterpriseIdentity.Authority) ||
+             string.IsNullOrWhiteSpace(options.EnterpriseIdentity.ClientId)))
+            throw new InvalidOperationException("OIDC Authority and ClientId are required when OIDC is enabled.");
+
+        if (!builder.TryRegister("built-in-auth")) return builder;
 
         services.AddAuthDatabase(adminStore.Provider, adminStore.ConnectionString);
         services.AddDataProtection();
-        IDataProtectionProvider? isolatedDataProtectionProvider = null;
-        if (!string.IsNullOrWhiteSpace(options.EnterpriseIdentity.DataProtectionKeyPath))
-        {
-            var keyPath = Path.GetFullPath(options.EnterpriseIdentity.DataProtectionKeyPath, AppContext.BaseDirectory);
-            Directory.CreateDirectory(keyPath);
-            isolatedDataProtectionProvider = DataProtectionProvider.Create(
-                new DirectoryInfo(keyPath),
-                dataProtection => dataProtection.SetApplicationName("HsSqlAgent"));
-        }
-
         services.AddScoped<IMemberService, MemberService>();
         services.AddScoped<IRoleService, RoleService>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IEnterpriseIdentityService, EnterpriseIdentityService>();
-        services.AddScoped<IMfaService, MfaService>();
+        if (isolatedDataProtectionProvider is null)
+            services.AddScoped<IMfaService, MfaService>();
+        else
+            services.AddScoped<IMfaService>(sp => new MfaService(
+                sp.GetRequiredService<IAuthContext>(),
+                isolatedDataProtectionProvider.Value,
+                sp.GetRequiredService<IOptions<EnterpriseIdentitySettings>>(),
+                sp.GetService<IAuthRuntimeStateCache>(),
+                identityProtection.AllowLegacyMfaProtection ? sp.GetRequiredService<IDataProtectionProvider>() : null));
         services.AddScoped<IPasswordResetService, PasswordResetService>();
         services.AddScoped<ITokenRevocationService, TokenRevocationService>();
         services.AddSingleton<IAuthRuntimeStateCache, AuthRuntimeStateCache>();
@@ -70,11 +137,13 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             jwt.Audience = options.Jwt.Audience;
             jwt.AccessTokenExpirationMinutes = options.Jwt.AccessTokenExpirationMinutes;
             jwt.RefreshTokenExpirationDays = options.Jwt.RefreshTokenExpirationDays;
+            jwt.BearerSessionNotBeforeUtc = options.Jwt.BearerSessionNotBeforeUtc;
             jwt.SignInLockoutThreshold = options.Jwt.SignInLockoutThreshold;
             jwt.SignInLockoutMinutes = options.Jwt.SignInLockoutMinutes;
         });
-        services.Configure<PasswordResetSettings>(reset =>
+        void ConfigurePasswordReset(PasswordResetSettings reset)
         {
+            reset.RequireSecureTransport = options.PasswordReset.RequireSecureTransport;
             reset.BaseUrl = options.PasswordReset.BaseUrl;
             reset.ExpirationMinutes = options.PasswordReset.ExpirationMinutes;
             reset.SmtpHost = options.PasswordReset.SmtpHost;
@@ -83,7 +152,9 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
             reset.SmtpUsername = options.PasswordReset.SmtpUsername;
             reset.SmtpPassword = options.PasswordReset.SmtpPassword;
             reset.SmtpFrom = options.PasswordReset.SmtpFrom;
-        });
+            reset.ValidateTransport();
+        }
+        services.Configure<PasswordResetSettings>(ConfigurePasswordReset);
         services.Configure<EnterpriseIdentitySettings>(identity =>
         {
             var source = options.EnterpriseIdentity;
@@ -120,25 +191,124 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                     ValidateLifetime = true,
                     ValidIssuer = options.Jwt.Issuer,
                     ValidAudience = options.Jwt.Audience,
+                    ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
                     IssuerSigningKey = signingKey,
                     ClockSkew = TimeSpan.Zero
+                };
+            })
+            .AddCookie(HsSqlAgentAuthenticationSchemes.BrowserSession, cookie =>
+            {
+                // No JWT is stored in the browser ticket. Only a protected identity
+                // and session reference; the persisted session remains authoritative.
+                cookie.Cookie.Name = BrowserAdminAuthentication.CookieName(builder.PublicMountPrefix);
+                cookie.Cookie.HttpOnly = true;
+                cookie.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+                cookie.Cookie.SameSite = SameSiteMode.Strict;
+                cookie.Cookie.Path = builder.PublicMountPrefix + "/api";
+                cookie.SlidingExpiration = false;
+                cookie.ExpireTimeSpan = TimeSpan.FromHours(options.BrowserSessionAbsoluteHours);
+                if (isolatedDataProtectionProvider is not null)
+                    cookie.DataProtectionProvider = isolatedDataProtectionProvider.Value;
+                cookie.Events.OnRedirectToLogin = context =>
+                {
+                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return Task.CompletedTask;
+                };
+                cookie.Events.OnRedirectToAccessDenied = context =>
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return Task.CompletedTask;
+                };
+                cookie.Events.OnValidatePrincipal = async context =>
+                {
+                    var user = context.Principal;
+                    if (!BrowserAdminAuthentication.IsAllowed(context.Request) ||
+                        user?.FindFirst(BrowserAdminAuthentication.MountClaim)?.Value != builder.PublicMountPrefix ||
+                        !int.TryParse(user?.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Sub)?.Value, out var memberId) ||
+                        !int.TryParse(user.FindFirst(AuthService.SecurityVersionClaim)?.Value, out var securityVersion) ||
+                        !Guid.TryParse(user.FindFirst(AuthService.SessionIdClaim)?.Value, out var sessionId))
+                    {
+                        context.RejectPrincipal();
+                        return;
+                    }
+                    var db = context.HttpContext.RequestServices.GetRequiredService<IAuthContext>();
+                    var now = DateTime.UtcNow;
+                    var idleCutoff = now.AddMinutes(-options.BrowserSessionIdleMinutes);
+                    // Check and touch in one durable write. A concurrent request cannot
+                    // resurrect an expired/revoked session or move activity backwards.
+                    var updated = await db.AuthSessions.Where(session =>
+                        session.Id == sessionId && session.MemberId == memberId &&
+                        session.RevokedAt == null && session.ExpiresAt > now &&
+                        session.LastUsedAt > idleCutoff &&
+                        session.Member.IsActive && session.Member.SecurityVersion == securityVersion)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.LastUsedAt,
+                            session => session.LastUsedAt < now ? now : session.LastUsedAt),
+                            context.HttpContext.RequestAborted);
+                    if (updated == 1) return;
+
+                    context.RejectPrincipal();
+                    // Observed expiry is terminal, even if an administrator later
+                    // relaxes the idle policy. Recheck expiry in the write so a
+                    // concurrent successful touch cannot be revoked by a stale read.
+                    await db.AuthSessions.Where(session =>
+                        session.Id == sessionId && session.MemberId == memberId &&
+                        session.RevokedAt == null &&
+                        (session.ExpiresAt <= now || session.LastUsedAt <= idleCutoff))
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(session => session.RevokedAt, now)
+                            .SetProperty(session => session.RevocationReason, "Browser session expired."),
+                            context.HttpContext.RequestAborted);
+                };
+            })
+            .AddCookie(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge, cookie =>
+            {
+                cookie.Cookie.Name = BrowserAdminAuthentication.MfaCookieName(builder.PublicMountPrefix);
+                cookie.Cookie.HttpOnly = true;
+                cookie.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+                cookie.Cookie.SameSite = SameSiteMode.Strict;
+                cookie.Cookie.Path = builder.PublicMountPrefix + "/api/auth/browser";
+                cookie.SlidingExpiration = false;
+                cookie.ExpireTimeSpan = TimeSpan.FromMinutes(5);
+                if (isolatedDataProtectionProvider is not null)
+                    cookie.DataProtectionProvider = isolatedDataProtectionProvider.Value;
+                cookie.Events.OnValidatePrincipal = async context =>
+                {
+                    var user = context.Principal;
+                    if (!BrowserAdminAuthentication.IsAllowed(context.Request) ||
+                        user?.FindFirst(BrowserAdminAuthentication.MountClaim)?.Value != builder.PublicMountPrefix ||
+                        user?.FindFirst("typ")?.Value != "mfa" ||
+                        !int.TryParse(user?.FindFirst("sub")?.Value, out var memberId) ||
+                        !int.TryParse(user?.FindFirst(AuthService.SecurityVersionClaim)?.Value, out var version) ||
+                        user?.FindFirst("jti")?.Value is not { Length: > 0 } jti)
+                    {
+                        context.RejectPrincipal();
+                        return;
+                    }
+                    var db = context.HttpContext.RequestServices.GetRequiredService<IAuthContext>();
+                    var ct = context.HttpContext.RequestAborted;
+                    // Consult the durable blacklist, not a negative cache entry:
+                    // the unique Jti index also fences concurrent consumption.
+                    if (!await db.Members.AsNoTracking().AnyAsync(member =>
+                        member.Id == memberId && member.IsActive && member.MfaEnabled &&
+                        member.SecurityVersion == version, ct) ||
+                        await db.TokenBlacklistEntries.AsNoTracking().AnyAsync(entry => entry.Jti == jti, ct))
+                        context.RejectPrincipal();
                 };
             })
             .AddCookie(HsSqlAgentAuthenticationSchemes.ExternalCookie, cookie =>
             {
                 cookie.Cookie.Name = "hs-sql-agent.external";
                 cookie.Cookie.HttpOnly = true;
+                if (builder.MountPrefix.Length != 0)
+                    cookie.Cookie.Path = builder.PublicMountPrefix + "/api/auth/oidc";
                 cookie.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
                 cookie.ExpireTimeSpan = TimeSpan.FromMinutes(10);
                 if (isolatedDataProtectionProvider is not null)
-                    cookie.DataProtectionProvider = isolatedDataProtectionProvider;
+                    cookie.DataProtectionProvider = isolatedDataProtectionProvider.Value;
             });
 
         if (options.EnterpriseIdentity.OidcEnabled)
         {
-            if (string.IsNullOrWhiteSpace(options.EnterpriseIdentity.Authority) ||
-                string.IsNullOrWhiteSpace(options.EnterpriseIdentity.ClientId))
-                throw new InvalidOperationException("OIDC Authority and ClientId are required when OIDC is enabled.");
             authentication.AddOpenIdConnect(HsSqlAgentAuthenticationSchemes.Oidc, oidc =>
             {
                 var source = options.EnterpriseIdentity;
@@ -147,16 +317,44 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                 oidc.ClientId = source.ClientId;
                 oidc.ClientSecret = source.ClientSecret;
                 oidc.RequireHttpsMetadata = source.RequireHttpsMetadata;
+                if (source.RequireHttpsMetadata)
+                {
+                    oidc.BackchannelHttpHandler = new OidcHttpsBackchannelHandler();
+                    oidc.Events.OnRedirectToIdentityProvider = context =>
+                    {
+                        AuthOutboundTransportPolicy.RequireHttpsEndpoint(context.ProtocolMessage.IssuerAddress);
+                        return Task.CompletedTask;
+                    };
+                    oidc.Events.OnRedirectToIdentityProviderForSignOut = context =>
+                    {
+                        if (!string.IsNullOrEmpty(context.ProtocolMessage.IssuerAddress))
+                            AuthOutboundTransportPolicy.RequireHttpsEndpoint(context.ProtocolMessage.IssuerAddress);
+                        return Task.CompletedTask;
+                    };
+                }
                 oidc.ResponseType = "code";
                 oidc.UsePkce = true;
                 oidc.SaveTokens = false;
-                oidc.CallbackPath = "/api/auth/oidc/signin";
+                oidc.CallbackPath = builder.MountPrefix + HsSqlAgentHttpPaths.OidcSignInCallback;
+                if (builder.MountPrefix.Length != 0)
+                {
+                    // Authentication middleware may dispatch the remote handler before
+                    // the modular API pipeline. Check its external path contract here too.
+                    oidc.Events.OnMessageReceived = context =>
+                    {
+                        if (!string.Equals(context.Request.PathBase.Value ?? string.Empty,
+                                builder.ExternalPathBase, StringComparison.Ordinal))
+                            context.Fail("OIDC callback PathBase does not match the configured mount.");
+                        return Task.CompletedTask;
+                    };
+                }
                 oidc.Scope.Clear();
                 foreach (var scope in source.Scopes) oidc.Scope.Add(scope);
                 if (isolatedDataProtectionProvider is not null)
                 {
+                    oidc.DataProtectionProvider = isolatedDataProtectionProvider.Value;
                     oidc.StateDataFormat = new PropertiesDataFormat(
-                        isolatedDataProtectionProvider.CreateProtector("HsSqlAgent.Server", "OidcState", "v1"));
+                        isolatedDataProtectionProvider.Value.CreateProtector("HsSqlAgent.Server", "OidcState", "v1"));
                 }
             });
         }
@@ -171,4 +369,30 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
 
         return builder;
     }
+
+    private static X509Certificate2 LoadProtectionCertificate(DataProtectionCertificateOptions options)
+    {
+        try
+        {
+            var path = Path.GetFullPath(options.Path, AppContext.BaseDirectory);
+#if NET9_0_OR_GREATER
+            var certificate = X509CertificateLoader.LoadPkcs12FromFile(path, options.Password, X509KeyStorageFlags.EphemeralKeySet);
+#else
+            var certificate = new X509Certificate2(path, options.Password, X509KeyStorageFlags.EphemeralKeySet);
+#endif
+            using var rsa = certificate.GetRSAPrivateKey();
+            if (rsa is null)
+            {
+                certificate.Dispose();
+                throw new CryptographicException("An RSA private key is required.");
+            }
+            return certificate;
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Do not include certificate paths, passwords or native exception text.
+            throw new InvalidOperationException("The configured Data Protection certificate could not be loaded.");
+        }
+    }
+
 }

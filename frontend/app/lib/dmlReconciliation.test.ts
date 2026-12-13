@@ -6,6 +6,7 @@ import {
   dmlCommitEvidenceDescription,
   dmlWitnessStatusDescription,
   hasExplicitTimezone,
+  witnessReviewIssue,
   permittedDmlResolutions,
   type DmlReconciliationForm,
 } from "./dmlReconciliation";
@@ -130,5 +131,15 @@ describe("durable DML reconciliation operator guardrails", () => {
     expect(permittedDmlResolutions({
       ...base, status: "ApprovalStateUnknown", commitEvidence: "PhysicalCommitUnknown",
     })).toEqual([]);
+  });
+});
+
+describe("witness review identity", () => {
+  it("requires refresh on changed approvals or loss of previously observed positive evidence", () => {
+    const inspection = { requestId: base.requestId, approvalStatus: base.status, inspectedAt: base.updatedAt, witnessStatus: "CommittedWitnessMatch", matchingCommitWitness: true, limitation: "" };
+    expect(witnessReviewIssue(base, inspection)).toBeNull();
+    expect(witnessReviewIssue(base, { ...inspection, requestId: "other" })).toContain("Refresh");
+    expect(witnessReviewIssue(base, { ...inspection, witnessStatus: "ApprovalChanged", matchingCommitWitness: false })).toContain("Refresh");
+    expect(witnessReviewIssue(base, { ...inspection, witnessStatus: "NotObserved", matchingCommitWitness: false }, inspection)).toContain("conflicting evidence");
   });
 });

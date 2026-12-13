@@ -70,6 +70,17 @@ public sealed class RuntimeDoctorAnalyzerTests
     }
 
     [Fact]
+    public void Analyze_SharedSigningSecretFailsReadinessWithoutDisclosure()
+    {
+        var values = BuildHealthyBase();
+        var secret = values["McpKeySettings:HmacSecretKey"]!;
+        values["JwtSettings:SecretKey"] = secret;
+        var result = RuntimeDoctorAnalyzer.Analyze(BuildConfiguration(values), "Production", 1, 1, 1);
+        Assert.Equal("Error", Assert.Single(result.Checks, check => check.Id == "security.secret-protection").Status);
+        Assert.DoesNotContain(secret, JsonSerializer.Serialize(result), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Analyze_HealthySingleNodeConfiguration_IsHealthyAndDoesNotExposeSecrets()
     {
         const string hmac = "0123456789abcdef0123456789abcdef";
@@ -218,6 +229,15 @@ public sealed class RuntimeDoctorAnalyzerTests
         Assert.Contains(result.Checks, check => check.Id == "readiness.mcp-key" && check.Status == "Warning");
     }
 
+    [Fact]
+    public void Analyze_ProductionPersistentRingWithoutCertificateIsNotHealthy()
+    {
+        var values = BuildHealthyBase();
+        values.Remove("EnterpriseIdentity:DataProtectionCertificate:Path");
+        var result = RuntimeDoctorAnalyzer.Analyze(BuildConfiguration(values), "Production", 1, 1, 1);
+        Assert.Equal("Error", Assert.Single(result.Checks, item => item.Id == "security.data-protection").Status);
+    }
+
     private static Dictionary<string, string?> BuildHealthyBase() => new()
     {
         ["SecretProtection:DatabasePasswords:ActiveKeyId"] = "db-1",
@@ -231,6 +251,7 @@ public sealed class RuntimeDoctorAnalyzerTests
         ["AdminDatabase:Provider"] = "Postgres",
         ["AdminDatabase:ConnectionString"] = "Host=db;Database=admin",
         ["EnterpriseIdentity:DataProtectionKeyPath"] = "/keys",
+        ["EnterpriseIdentity:DataProtectionCertificate:Path"] = "/run/secrets/dp.pfx",
         ["EnterpriseIdentity:OidcEnabled"] = "false",
         ["DmlApproval:Provider"] = "McpElicitation",
         ["CacheConfig:Provider"] = "Memory",

@@ -40,6 +40,7 @@ import {
   listAvailableMcpTools,
   type AvailableMcpTool,
 } from "@/api/runtime";
+import { filterDatabaseRecords, parseDatabaseContextId } from "@/lib/databaseContext";
 import { Switch } from "@/components/ui/switch";
 import {
   listDbManagements,
@@ -61,6 +62,7 @@ import {
   allowedToolsRequireElicitation,
   resolveDefaultAllowedTools,
   resolveMcpAccessPosture,
+  resolveInitialDatabaseSelection,
   type McpAccessPostureLevel,
   type McpKeyDetail,
   type McpKeyRateLimitMode,
@@ -104,12 +106,20 @@ const {
   initialValues: { name: "", dbManagementId: null },
 });
 
+const route = useRoute();
+const { $can } = useNuxtApp();
+const canIssueKey = computed(() => $can("/runtime/mcp-keys.create"));
+const canViewDatabases = computed(() => $can("/runtime/db-management.view"));
+const databaseContextUnavailable = ref(false);
 const keys = ref<McpKeyItem[]>([]);
 const builtInTools = ref<AvailableMcpTool[]>([]);
 const availableTools = ref<AvailableMcpTool[]>([]);
 const lifecycleTools = ref<AvailableMcpTool[]>([]);
 const keyToolCatalogs = ref<Record<number, AvailableMcpTool[]>>({});
 const dbManagements = ref<DbManagement[]>([]);
+const contextId = computed(() => parseDatabaseContextId(route.query.databaseId));
+const contextDatabase = computed(() => dbManagements.value.find(db => db.id === contextId.value));
+const visibleKeys = computed(() => filterDatabaseRecords(keys.value, route.query.databaseId));
 const loading = ref(false);
 const toolCatalogReady = ref(false);
 const toolCatalogError = ref("");
@@ -145,7 +155,7 @@ const lifecycleWindowSeconds = ref(60);
 const gracePeriodMinutes = ref(0);
 
 const expiringSoonKeys = computed(() =>
-  keys.value.filter((key) => key.isExpiringSoon),
+  visibleKeys.value.filter((key) => key.isExpiringSoon),
 );
 
 const builtInToolNames = computed(
@@ -277,6 +287,7 @@ watch(
     selectedSchema.value = undefined;
     availableTables.value = [];
     detail.value.tableWhitelist = [];
+    connectionTestResult.value = null;
 
     if (newVal) {
       const requestedDbId = newVal;
@@ -590,7 +601,7 @@ const resolveStoredKeyAccessPosture = (key: McpKeyItem) => {
 };
 
 const issuedKeyRows = computed(() =>
-  keys.value.map((key) => ({
+  visibleKeys.value.map((key) => ({
     key,
     posture: resolveStoredKeyAccessPosture(key),
   })),
@@ -696,11 +707,33 @@ const closeOnboarding = () => {
   issuedKeyName.value = "";
 };
 
-onMounted(load);
+onMounted(async () => {
+  await load();
+  if (!canIssueKey.value || !toolCatalogReady.value) return;
+  const context = route.query.databaseId;
+  const databaseId = resolveInitialDatabaseSelection(context, dbManagements.value.map(db => db.id));
+  databaseContextUnavailable.value = context !== undefined && databaseId === null;
+  if (databaseId !== null && detail.value.dbManagementId === null) {
+    detail.value.dbManagementId = databaseId;
+    setFieldValue("dbManagementId", databaseId);
+  }
+});
 </script>
 
 <template>
   <div class="space-y-4">
+    <Card v-if="route.query.databaseId !== undefined">
+      <CardHeader>
+        <CardTitle>{{ contextDatabase?.name || (contextId === null ? "Invalid database context" : `Database #${contextId}`) }}</CardTitle>
+        <CardDescription>Issued keys filtered by database binding. The filter does not grant permissions or restrict the issuance form.</CardDescription>
+      </CardHeader>
+      <CardContent class="flex flex-wrap gap-2">
+        <Button v-if="contextDatabase && canViewDatabases" variant="outline" as-child>
+          <NuxtLink :to="`/runtime/db-management/${contextDatabase.id}`">Back to database</NuxtLink>
+        </Button>
+        <Button variant="outline" as-child><NuxtLink to="/runtime/mcp-keys">Show all keys</NuxtLink></Button>
+      </CardContent>
+    </Card>
     <div
       v-if="expiringSoonKeys.length"
       class="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900"
@@ -711,14 +744,23 @@ onMounted(load);
       <div>{{ expiringSoonKeys.map((key) => key.name).join(", ") }}</div>
     </div>
 
-    <Card>
+    <Card v-if="canIssueKey">
       <CardHeader class="border-b">
         <CardTitle>Issue MCP Access Key</CardTitle>
         <CardDescription>
-          New keys are shown only once. Save the value immediately.
+          Select a database, test its connection, and issue a scoped key. New keys are shown only once. Save the value immediately.
         </CardDescription>
       </CardHeader>
       <CardContent>
+        <div v-if="!loading && toolCatalogReady && !dbManagements.length" class="mt-4 rounded-lg border p-4 text-sm text-muted-foreground">
+          Register a database before issuing a key.
+          <Button v-if="canViewDatabases" size="sm" variant="outline" class="ml-2" as-child>
+            <NuxtLink to="/runtime/db-management">View databases</NuxtLink>
+          </Button>
+        </div>
+        <p v-if="databaseContextUnavailable && !detail.dbManagementId" role="alert" class="mt-4 text-sm text-destructive">
+          The requested database is not available. Select the intended database explicitly.
+        </p>
         <form class="space-y-6 pt-4" @submit.prevent="onIssue">
           <FieldGroup class="grid gap-4 md:grid-cols-2">
             <FormField name="name" rules="required" label="Name">
@@ -1005,14 +1047,17 @@ onMounted(load);
 
     <Card>
       <CardHeader class="border-b">
-        <CardTitle>Issued Keys</CardTitle>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle>Issued Keys</CardTitle>
+          <Button variant="outline" size="sm" as-child><NuxtLink to="/runtime/mcp-playground">Open MCP Playground</NuxtLink></Button>
+        </div>
         <CardDescription>
           Review effective access posture before rotating, duplicating, or broadening a key.
         </CardDescription>
       </CardHeader>
       <CardContent>
         <div v-if="loading" class="py-8 text-sm text-muted-foreground">Loading keys...</div>
-        <div v-else-if="keys.length === 0" class="py-8 text-sm text-muted-foreground">No issued keys yet.</div>
+        <div v-else-if="visibleKeys.length === 0" class="py-8 text-sm text-muted-foreground">{{ route.query.databaseId === undefined ? "No issued keys yet." : "No issued keys bound to this database." }}</div>
         <div v-else class="space-y-3 pt-4">
           <div
             v-for="{ key, posture } in issuedKeyRows"

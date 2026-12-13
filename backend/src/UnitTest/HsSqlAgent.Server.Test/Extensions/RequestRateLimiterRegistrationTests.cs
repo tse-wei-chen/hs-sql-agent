@@ -2,6 +2,8 @@ using HsSqlAgent.Server.Extensions;
 using HsSqlAgent.Server.Models;
 using HsSqlAgent.Server.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Moq;
+using StackExchange.Redis;
 using Xunit;
 
 namespace HsSqlAgent.Server.Test.Extensions;
@@ -21,20 +23,24 @@ public class RequestRateLimiterRegistrationTests
         Assert.Equal(typeof(MemoryRequestRateLimiter), registration.ImplementationType);
     }
 
-    [Fact]
-    public void AddHsSqlAgent_ShouldRegisterRedisProvider()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AddHsSqlAgent_RedisRateLimiterPreservesHostConnection(bool hostFirst)
     {
         var services = new ServiceCollection();
+        var hostConnection = Mock.Of<IConnectionMultiplexer>();
         var options = CreateOptions();
         options.RateLimiterProvider = "Redis";
         options.RateLimiterConnectionString = "localhost:6379";
 
+        if (hostFirst) services.AddSingleton(hostConnection);
         services.AddHsSqlAgent(options);
+        if (!hostFirst) services.AddSingleton(hostConnection);
 
-        var registration = Assert.Single(
-            services,
-            x => x.ServiceType == typeof(IRequestRateLimiter));
-        Assert.Equal(typeof(RedisRequestRateLimiter), registration.ImplementationType);
+        using var provider = services.BuildServiceProvider();
+        Assert.Same(hostConnection, provider.GetRequiredService<IConnectionMultiplexer>());
+        Assert.Same(hostConnection, Assert.Single(provider.GetServices<IConnectionMultiplexer>()));
     }
 
     [Fact]

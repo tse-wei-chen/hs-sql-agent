@@ -35,6 +35,17 @@ public partial class SqlAgentTool
             context.Items[McpContextItemKeys.DatabaseName]!.ToString()!.Trim());
     }
 
+    internal bool IsDdlEnabled(SqlAgentToolType providerType) => providerType switch
+    {
+        SqlAgentToolType.Postgres => _postgresDdlRuntime is { Enabled: true },
+        SqlAgentToolType.Sqlite => _sqliteDdlRuntime is { Enabled: true },
+        SqlAgentToolType.MsSqlServer => _sqlServerDdlRuntime is { Enabled: true },
+        SqlAgentToolType.Firebird => _firebirdDdlRuntime is { Enabled: true },
+        SqlAgentToolType.MySQL => _mySqlDdlRuntime is { Enabled: true },
+        SqlAgentToolType.Oracle => _oracleDdlRuntime is { Enabled: true },
+        _ => false
+    };
+
     [McpServerTool(UseStructuredContent = true, ReadOnly = false), Description(@"
         Preview or execute allowed SQL DDL. PostgreSQL also supports a separately enabled 2–4 statement atomic batch:
         independent CREATE TABLE or one new CREATE→nullable ADD→optional final INDEX chain;
@@ -60,23 +71,42 @@ public partial class SqlAgentTool
         FirebirdDdlRuntimeResult? firebirdOutcome = null;
         MySqlDdlRuntimeResult? mySqlOutcome = null;
         OracleDdlRuntimeResult? oracleOutcome = null;
+        // This admission token is canceled by either the caller or the
+        // distributed lease. Do not equate a canceled in-flight native DDL
+        // with proof that the database did nothing.
+        var admissionToken = cancellationToken;
+        var executionDelegated = false;
+        string? providerName = null;
+        McpDdlToolResult? hostFailure = null;
+
+        McpDdlToolResult UnconfirmedHostOutcome()
+        {
+            const string message = "DDL outcome is unconfirmed. Do not retry; reconcile physical schema and approval request.";
+            // Make the audit attempt reflect the same uncertainty as MCP.
+            outcome = new DdlRuntimeResult(DdlRuntimeStatus.OutcomeUnknown,
+                null, message, "ddl.outcome_unknown");
+            return new McpDdlToolResult("outcome_unknown", false, providerName,
+                null, null, null, null, null, message,
+                new McpToolError("ddl.outcome_unknown", message, "DdlExecution"));
+        }
+
+        McpDdlToolResult Publish(McpDdlToolResult result)
+        {
+            // A revoked preview is stale, but once a native COMMIT is
+            // confirmed the lease's later revocation cannot undo that fact.
+            if (previewOnly)
+                admissionToken.ThrowIfCancellationRequested();
+            return result;
+        }
+
         try
         {
             var actor = RequireDdlGrant();
             var config = await ResolveSqlConfigAsync();
             if (!CheckProviderAndConnectionString(config, out var providerType))
                 throw new UnauthorizedAccessException("DDL provider or connection is unverified.");
-            var configured = providerType switch
-            {
-                SqlAgentToolType.Postgres => _postgresDdlRuntime is { Enabled: true },
-                SqlAgentToolType.Sqlite => _sqliteDdlRuntime is { Enabled: true },
-                SqlAgentToolType.MsSqlServer => _sqlServerDdlRuntime is { Enabled: true },
-                SqlAgentToolType.Firebird => _firebirdDdlRuntime is { Enabled: true },
-                SqlAgentToolType.MySQL => _mySqlDdlRuntime is { Enabled: true },
-                SqlAgentToolType.Oracle => _oracleDdlRuntime is { Enabled: true },
-                _ => false
-            };
-            if (!configured)
+            providerName = providerType.ToString();
+            if (!IsDdlEnabled(providerType))
                 throw new UnauthorizedAccessException("DDL must be explicitly enabled for the target provider.");
             // A durable request audit must succeed BEFORE any possible
             // schema mutation, even if the outcome audit later fails.
@@ -96,61 +126,76 @@ public partial class SqlAgentTool
             await using var lease = await _sqlConcurrencyLimiter.TryAcquireAsync(cancellationToken);
             if (lease is null)
                 throw new InvalidOperationException("DDL concurrency limit exceeded.");
+            using var leaseCancellation = new SqlExecutionLeaseCancellation(lease, cancellationToken);
+            admissionToken = leaseCancellation.Token;
+            admissionToken.ThrowIfCancellationRequested();
+            executionDelegated = !previewOnly;
             if (providerType == SqlAgentToolType.Sqlite)
             {
                 sqliteOutcome = await _sqliteDdlRuntime!.RunAsync(
                     provider, config.ConnectionString, sql, actor,
-                    previewOnly, _ddlApprovalProvider, cancellationToken);
-                return McpDdlToolResult.FromSqliteRuntime(sqliteOutcome);
+                    previewOnly, _ddlApprovalProvider, admissionToken);
+                return Publish(McpDdlToolResult.FromSqliteRuntime(sqliteOutcome));
             }
             if (providerType == SqlAgentToolType.MsSqlServer)
             {
                 sqlServerOutcome = await _sqlServerDdlRuntime!.RunAsync(
                     provider, config.ConnectionString, sql, actor,
-                    previewOnly, _ddlApprovalProvider, cancellationToken);
-                return McpDdlToolResult.FromSqlServerRuntime(sqlServerOutcome);
+                    previewOnly, _ddlApprovalProvider, admissionToken);
+                return Publish(McpDdlToolResult.FromSqlServerRuntime(sqlServerOutcome));
             }
             if (providerType == SqlAgentToolType.Firebird)
             {
                 firebirdOutcome = await _firebirdDdlRuntime!.RunAsync(
                     provider, config.ConnectionString, sql, actor,
-                    previewOnly, _ddlApprovalProvider, cancellationToken);
-                return McpDdlToolResult.FromFirebirdRuntime(firebirdOutcome);
+                    previewOnly, _ddlApprovalProvider, admissionToken);
+                return Publish(McpDdlToolResult.FromFirebirdRuntime(firebirdOutcome));
             }
             if (providerType == SqlAgentToolType.MySQL)
             {
                 mySqlOutcome = await _mySqlDdlRuntime!.RunAsync(
                     provider, config.ConnectionString, sql, actor,
-                    previewOnly, _ddlApprovalProvider, cancellationToken);
-                return McpDdlToolResult.FromMySqlRuntime(mySqlOutcome);
+                    previewOnly, _ddlApprovalProvider, admissionToken);
+                return Publish(McpDdlToolResult.FromMySqlRuntime(mySqlOutcome));
             }
             if (providerType == SqlAgentToolType.Oracle)
             {
                 oracleOutcome = await _oracleDdlRuntime!.RunAsync(
                     provider, config.ConnectionString, sql, actor,
-                    previewOnly, _ddlApprovalProvider, cancellationToken);
-                return McpDdlToolResult.FromOracleRuntime(oracleOutcome);
+                    previewOnly, _ddlApprovalProvider, admissionToken);
+                return Publish(McpDdlToolResult.FromOracleRuntime(oracleOutcome));
             }
             outcome = await _postgresDdlRuntime!.RunAsync(
                 provider, config.ConnectionString, sql, actor,
-                previewOnly, _ddlApprovalProvider, cancellationToken);
-            return McpDdlToolResult.FromRuntime(outcome);
+                previewOnly, _ddlApprovalProvider, admissionToken);
+            return Publish(McpDdlToolResult.FromRuntime(outcome));
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (admissionToken.IsCancellationRequested)
         {
-            return new McpDdlToolResult("rejected", false, null, null, null, null,
-                null, null, "DDL request cancelled; no execution was authorized.",
-                new McpToolError("ddl.cancelled", "DDL request cancelled.", "Approval"));
+            // A provider that unexpectedly leaks cancellation after its
+            // execution stage began cannot prove the native outcome here.
+            if (executionDelegated)
+                return UnconfirmedHostOutcome();
+            if (cancellationToken.IsCancellationRequested)
+                return hostFailure = new McpDdlToolResult("rejected", false, null, null, null, null,
+                    null, null, "DDL request cancelled before execution.",
+                    new McpToolError("ddl.cancelled", "DDL request cancelled.", "Approval"));
+            return hostFailure = new McpDdlToolResult("rejected", false, null, null, null, null,
+                null, null, "DDL lease was revoked before execution.",
+                new McpToolError("ddl.lease_revoked_before_execute",
+                    "DDL admission expired before execution.", "Admission"));
         }
         catch (UnauthorizedAccessException)
         {
             const string denied = "DDL request denied by Host authorization policy.";
-            return new McpDdlToolResult("rejected", false, null, null, null, null,
+            return hostFailure = new McpDdlToolResult("rejected", false, null, null, null, null,
                 null, null, denied, new McpToolError("ddl.permission_denied", denied, "Authorization"));
         }
         catch (Exception)
         {
-            return new McpDdlToolResult("failed", false, null, null, null, null,
+            if (executionDelegated)
+                return UnconfirmedHostOutcome();
+            return hostFailure = new McpDdlToolResult("failed", false, null, null, null, null,
                 null, null, "DDL Host failed before starting execution.",
                 new McpToolError("ddl.host_failed", "DDL Host failed before starting execution.", "Host"));
         }
@@ -177,7 +222,7 @@ public partial class SqlAgentTool
                                         ? mysql.DatabaseName + "." + mysql.TableName
                                         : oracleOutcome?.Preview?.Before is { } oracle
                                             ? oracle.PdbName + "." + oracle.SchemaName + "." + oracle.TableName : "ddl",
-                    (outcome?.Status ?? sqliteOutcome?.Status ?? sqlServerOutcome?.Status
+                    hostFailure?.Status ?? (outcome?.Status ?? sqliteOutcome?.Status ?? sqlServerOutcome?.Status
                         ?? firebirdOutcome?.Status ?? mySqlOutcome?.Status ?? oracleOutcome?.Status)?.ToString().ToLowerInvariant() ?? "rejected",
                     new AuditEventContext
                     {
@@ -197,11 +242,11 @@ public partial class SqlAgentTool
                             ?? firebirdOutcome?.Preview?.HumanReadableDiff
                             ?? mySqlOutcome?.Preview?.HumanReadableDiff
                             ?? oracleOutcome?.Preview?.HumanReadableDiff,
-                        ErrorCategory = outcome?.ErrorCode ?? sqliteOutcome?.ErrorCode
+                        ErrorCategory = hostFailure?.Error?.Code ?? outcome?.ErrorCode ?? sqliteOutcome?.ErrorCode
                             ?? sqlServerOutcome?.ErrorCode ?? firebirdOutcome?.ErrorCode
                             ?? mySqlOutcome?.ErrorCode ?? oracleOutcome?.ErrorCode
                     },
-                    outcome?.Message ?? sqliteOutcome?.Message ?? sqlServerOutcome?.Message
+                    hostFailure?.Message ?? outcome?.Message ?? sqliteOutcome?.Message ?? sqlServerOutcome?.Message
                         ?? firebirdOutcome?.Message ?? mySqlOutcome?.Message ?? oracleOutcome?.Message
                         ?? "Denied at DDL Host access boundary.",
                     CancellationToken.None);

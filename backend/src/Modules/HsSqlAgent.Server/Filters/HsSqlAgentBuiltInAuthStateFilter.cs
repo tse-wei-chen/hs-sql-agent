@@ -2,6 +2,7 @@ using Auth.Service.Data;
 using Auth.Service.Interfaces;
 using Auth.Service.Models;
 using HsSqlAgent.Server.Authorization;
+using HsSqlAgent.Server.Attributes;
 using HsSqlAgent.Server.Middleware;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
@@ -27,9 +28,25 @@ internal sealed class HsSqlAgentBuiltInAuthStateFilter(
         if (context.HttpContext.GetEndpoint()?.Metadata.GetMetadata<IAllowAnonymous>() is not null)
             return;
 
-        var authentication = await context.HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.Bearer);
-        if (!authentication.Succeeded || authentication.Principal is null)
+        // The OIDC external callback uses its own temporary cookie and is not
+        // a browser Admin API call. Keep the existing external handler isolated.
+        var scheme = context.Filters.OfType<ExternalLoginAuthorizeAttribute>().Any()
+            ? HsSqlAgentAuthenticationSchemes.Bearer
+            : BrowserAdminAuthentication.SelectAccessScheme(context.HttpContext);
+        var browser = scheme == HsSqlAgentAuthenticationSchemes.BrowserSession;
+        if (browser && !BrowserAdminAuthentication.IsAllowed(context.HttpContext.Request))
+        {
+            context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
             return;
+        }
+
+        var authentication = await context.HttpContext.AuthenticateAsync(scheme);
+        if (!authentication.Succeeded || authentication.Principal is null)
+        {
+            // No fallback from invalid browser credentials to host identity or API keys.
+            if (browser) context.Result = new UnauthorizedResult();
+            return;
+        }
 
         context.HttpContext.User = authentication.Principal;
 
@@ -40,7 +57,7 @@ internal sealed class HsSqlAgentBuiltInAuthStateFilter(
             return Task.CompletedTask;
         });
 
-        await gate.InvokeAsync(
+        await gate.ValidatePrincipalAsync(
             context.HttpContext,
             revocationService,
             authContext,

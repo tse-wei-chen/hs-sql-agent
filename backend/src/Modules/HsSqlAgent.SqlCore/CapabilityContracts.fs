@@ -1363,6 +1363,8 @@ module internal SqlDatePartCapabilityRules =
             SqlAgentToolType.MySQL
             SqlAgentToolType.MsSqlServer
             SqlAgentToolType.Sqlite
+            // Lower via EXTRACT(MONTH) and integer arithmetic, not FB5-only QUARTER.
+            SqlAgentToolType.Firebird
         ]
 
     let private clockPartTargets =
@@ -1371,6 +1373,7 @@ module internal SqlDatePartCapabilityRules =
             SqlAgentToolType.MySQL
             SqlAgentToolType.MsSqlServer
             SqlAgentToolType.Sqlite
+            SqlAgentToolType.Firebird
         ]
 
     let private postgresNativeParts =
@@ -1385,7 +1388,7 @@ module internal SqlDatePartCapabilityRules =
 
     let IsRepresentedPart(rawPart: string) =
         let part = normalize rawPart
-        Set.contains part portableParts || Set.contains part postgresNativeParts
+        Set.contains part portableParts || Set.contains part postgresNativeParts || part = "YEARDAY"
 
     let TargetValidationError(rawPart: string, provider: SqlAgentToolType) : string | null =
         let part = normalize rawPart
@@ -1394,7 +1397,37 @@ module internal SqlDatePartCapabilityRules =
             || (part = "QUARTER" && Set.contains provider quarterTargets)
             || (Set.contains part (set [ "HOUR"; "MINUTE"; "SECOND" ])
                 && Set.contains provider clockPartTargets)
-            || (provider = SqlAgentToolType.Postgres && Set.contains part postgresNativeParts)
+            // Both source date-part meanings can be expressed through native
+            // one-based day-of-year functions. YEARDAY subtracts exactly one.
+            || (Set.contains part (set [ "DOY"; "YEARDAY" ])
+                && (provider = SqlAgentToolType.MySQL || provider = SqlAgentToolType.Sqlite))
+            || (provider = SqlAgentToolType.Postgres
+                && (Set.contains part postgresNativeParts || part = "YEARDAY"))
+            // PostgreSQL and Firebird WEEK are ISO Monday-first week 1..53.
+            // Other sources have different or unsupported WEEK grammar.
+            || (part = "WEEK"
+                && (provider = SqlAgentToolType.MySQL
+                    || provider = SqlAgentToolType.Sqlite))
+            // WEEK/DOW share Sunday-zero numbering; ISODOW is Monday-one,
+            // so Firebird needs a bounded modular conversion. DOY is
+            // one-based in PostgreSQL, unlike native Firebird YEARDAY.
+            || (provider = SqlAgentToolType.Firebird
+                && Set.contains part (set [ "WEEK"; "DOW"; "ISODOW"; "DOY"; "YEARDAY" ]))
+            // The ISO week-year belongs to the week's Thursday, not
+            // necessarily the Gregorian year of the supplied date.
+            || (part = "ISOYEAR"
+                && (provider = SqlAgentToolType.MySQL
+                    || provider = SqlAgentToolType.Sqlite))
+            // PostgreSQL DOW and Firebird WEEKDAY share Sunday-zero.
+            // MySQL DAYOFWEEK is Sunday-one; SQLite '%w' yields text.
+            || (part = "DOW"
+                && (provider = SqlAgentToolType.MySQL
+                    || provider = SqlAgentToolType.Sqlite))
+            // MySQL WEEKDAY is Monday=0; SQLite STRFTIME('%w') is Sunday=0.
+            // Both need a defined integer conversion to ISO Monday=1..Sunday=7.
+            || (part = "ISODOW"
+                && (provider = SqlAgentToolType.MySQL
+                    || provider = SqlAgentToolType.Sqlite))
         if supported then null
         elif not (IsRepresentedPart part) then
             "Date part " + part + " is outside the declared Core date-part family. SQL capability 'temporal.date_part."

@@ -149,17 +149,13 @@ public sealed class SqlServerDdlRuntime(
                 return Deny("ddl.approval_provider_failed",
                     "Independent DDL approval provider failed; no native SQL executed.", preview);
             }
-            if (decision is null
-                || !string.Equals(decision.RequestId, nonce, StringComparison.Ordinal)
-                || !string.Equals(decision.ApprovalFingerprint, fingerprint, StringComparison.Ordinal))
+            var approval = DdlApprovalDecisionPolicy.Evaluate(decision, nonce, fingerprint, actor.PrincipalIdentity);
+            if (approval == DdlApprovalVerdict.Mismatch)
                 return Deny("ddl.approval_mismatch", "Approval fingerprint mismatch.", preview);
-            if (decision.State == DdlApprovalState.Pending)
+            if (approval == DdlApprovalVerdict.Pending)
                 return new(DdlRuntimeStatus.Pending, preview,
                     "Pending DDL approval is not resumable; request a fresh preview.");
-            if (decision.State != DdlApprovalState.Approved
-                || string.IsNullOrWhiteSpace(decision.ApproverIdentity)
-                || string.Equals(decision.ApproverIdentity, actor.PrincipalIdentity,
-                    StringComparison.Ordinal))
+            if (approval != DdlApprovalVerdict.Approved)
                 return Deny("ddl.approval_denied", "Independent DDL approval denied.", preview);
             if (_time.GetUtcNow() >= expiry || policy != PolicyMaterial())
                 return Deny("ddl.policy_changed", "DDL approval expired or policy changed.", preview);
@@ -223,6 +219,7 @@ public sealed class SqlServerDdlRuntime(
                 return await RollbackAsync(transaction, preview,
                     "ddl.schema_drift", "Target, approval, policy or schema changed.", false);
 
+            token.ThrowIfCancellationRequested();
             startedNative = true;
             phase = "native_execution";
             await ExecuteAsync(connection, transaction, plan.Command.Sql, token);

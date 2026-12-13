@@ -67,7 +67,7 @@ dotnet add package HsSqlAgent.Server
 
 ## HTTP surfaces
 
-The current public HTTP contracts are intentionally fixed:
+The default root HTTP contracts remain stable:
 
 - MCP: `/mcp`
 - administration API: `/api`
@@ -207,7 +207,7 @@ app.UseHsSqlAgentAdminUi();
 app.Run();
 ```
 
-Built-in schemes are namespaced (`HsSqlAgent.Jwt`, `HsSqlAgent.ExternalCookie`, `HsSqlAgent.Oidc`) and do not replace the host application's default authentication schemes or default authorization policy. Built-in identity and host-authorization mode are mutually exclusive.
+Built-in schemes are namespaced (`HsSqlAgent.Jwt`, `HsSqlAgent.ExternalCookie`, `HsSqlAgent.Oidc`, plus dedicated browser session and MFA challenge cookie schemes) and do not replace the host application's default authentication schemes or default authorization policy. Built-in identity and host-authorization mode are mutually exclusive.
 
 ## Capability ownership
 
@@ -320,7 +320,7 @@ The packaged Admin UI is optional and currently mounts only at `/`:
 app.UseHsSqlAgentAdminUi();
 ```
 
-Arbitrary relocation of `/mcp`, `/api`, or the SPA is intentionally rejected until routing, frontend base paths, assets, and security boundaries can move together.
+Legacy per-surface relocation remains rejected. Modular API/MCP can share one explicit mount prefix via `WithMountPath` (see below). A prefixed packaged SPA requires built-in local identity; host authorization remains headless unless explicitly opting into the packaged host UI.
 
 ## Package contents
 
@@ -346,6 +346,28 @@ https://github.com/tse-wei-chen/hs-sql-agent
 The single MCP tool `execute_ddl_sql` is **disabled and hidden by default**
 and is never automatically selected or granted by DML permissions. Existing
 four metadata/Query tools remain selected; DML and DDL remain unselected.
+
+### Distributed DDL admission and uncertain results
+
+A Redis-revocable SQL admission and caller cancellation are linked throughout
+the DDL preview, independent approval and provider-specific execution call.
+A revoked lease cannot authorize a *new* native DDL statement: each provider
+rechecks the admission token immediately before its first native DDL command
+(PostgreSQL batches recheck each statement). Cancellation during approval
+requires a fresh request; preview/approval fingerprints are not transferable.
+
+After native DDL begins, cancellation does **not** prove that schema changes
+were absent. PostgreSQL, SQLite, SQL Server and Firebird retain their own
+rollback-confirmation and ambiguous COMMIT paths. MySQL and Oracle DDL can
+implicitly commit; a lost response or unverified postcondition is
+`outcome_unknown`, **never an automatic retry**. A Host exception after
+execution was delegated is conservatively unknown when the Runtime has not
+returned a trustworthy provider-specific result. The durable request audit
+precedes any execution; final audit I/O does not rewrite the physical outcome.
+
+These checks do not turn Redis leases into distributed database transaction
+fences, allow a lease to be held indefinitely without revocation, or enable
+DDL by default.
 
 ## G5 MySQL 8.4 LTS — implicit-commit CREATE TABLE Host (opt-in)
 
@@ -835,3 +857,172 @@ requires its independent approval and live row-set/commit proof.
 The regression campaign lives in
 `backend/src/UnitTest/HsSqlAgent.Server.Test/Tools/HostAdversarialMutationAuthorizationTests.cs`
 and `Services/TypedDmlRuntimeTests.cs`.
+
+## Mount under an existing ASP.NET Core application (develop)
+
+The modular Server supports a single explicit, application-relative mount prefix
+for **Admin API and MCP**, without moving host-owned endpoints. This example is a headless host-authorized integration; the packaged SPA uses built-in local identity instead.
+Configure the prefix before registering Admin API or MCP.
+
+```csharp
+using HsSqlAgent.Server.Extensions;
+
+var hs = builder.Services.AddHsSqlAgentCore()
+    .WithMountPath("/sql-agent");
+
+hs.AddHsSqlAgentRuntime(options =>
+    builder.Configuration.GetSection("SecretProtection").Bind(options.SecretProtection));
+hs.AddHsSqlAgentAdminStore(options =>
+{
+    options.Provider = "Postgres";
+    options.ConnectionString = builder.Configuration.GetConnectionString("SqlAgentAdmin")!;
+});
+hs.AddHsSqlAgentHostAuthorization("Host.SqlAgentAdmin");
+hs.AddHsSqlAgentAdminApi();
+hs.AddHsSqlAgentMcp(options =>
+{
+    options.PublicEndpoint = "https://example.com/sql-agent/mcp";
+    options.HmacSecretKey = builder.Configuration["McpKeySettings:HmacSecretKey"]!;
+});
+
+// Configure the host's authentication and Host.SqlAgentAdmin policy before Build.
+// Authorize HsSqlAgentPermissionResource.Permissions explicitly.
+var app = builder.Build();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseHsSqlAgentAdminApi();
+app.UseHsSqlAgentMcp();
+app.MapControllers(); // host owns controller mapping
+await app.RunAsync();
+```
+
+The public routes are `/sql-agent/api/...` and `/sql-agent/mcp`.
+The canonical authorization key stays e.g. `/runtime/mcp-keys.view`,
+not `/sql-agent/runtime/mcp-keys.view`. MCP still requires its own machine
+key; a host session is not an MCP grant. The host owns authentication,
+authorization policy, route collisions, and any external proxy prefix.
+Set the externally reachable MCP URL explicitly. If using the separate
+Webhook approval adapter, map its callback explicitly under the intended
+prefix and configure the matching external callback URL. No root aliases
+are automatically added. For a prefixed packaged UI using built-in local identity, use the alternative below. For host-authenticated packaged UI, see the opt-in below.
+
+
+### Prefixed packaged Admin UI (develop)
+
+Use the same mount prefix and runtime/Admin Store/MCP configuration, but select
+`AddHsSqlAgentBuiltInAuth(options => ...)` instead of
+`AddHsSqlAgentHostAuthorization(...)`. Set a unique JWT secret and configure the
+externally reachable password reset URL when SMTP is enabled.
+
+After building the host:
+
+```csharp
+app.UseHsSqlAgentAdminApi();
+app.UseHsSqlAgentMcp();
+app.MapControllers();
+app.UseHsSqlAgentAdminUi();
+```
+
+The packaged UI serves a relocated shell for deep links under the prefix, with
+API/MCP and browser cookies scoped to the public mount. Built-in browser identity
+is restored from the server into memory; legacy auth storage for the active
+mount is cleared. Both root and mounted Admin UI use Secure, HttpOnly,
+SameSite=Strict cookies. Browser API requests require the explicit UI marker,
+matching Origin on unsafe methods, and HTTPS unless an explicit local-only
+loopback exception is enabled. The Admin Store remains authoritative for
+revocation and request-idle/absolute expiry; the configured Cache provider
+(IMemoryCache or Redis) caches runtime state, not the cookie ticket.
+Explicit Bearer, management keys and MCP credentials remain separate. Use one
+prefix per service collection.
+Built-in OIDC and an explicitly declared external ASP.NET Core PathBase are supported by the mounted contract below. Host authorization with the packaged UI requires the separate opt-in.
+
+### Host-authenticated packaged Admin UI (develop)
+
+For a prefixed modular installation with an existing same-origin browser
+authentication session (for example an ASP.NET Core authentication cookie):
+
+```csharp
+hs.AddHsSqlAgentHostAuthorization("Host.SqlAgentAdmin")
+  .AddHsSqlAgentHostAdminUi()
+  .AddHsSqlAgentAdminApi();
+// Configure the host authentication schemes and policy before Build.
+// After Build:
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseHsSqlAgentAdminApi();
+app.UseHsSqlAgentMcp(); // if registered
+app.MapControllers();
+app.UseHsSqlAgentAdminUi();
+```
+
+The host policy receives `HsSqlAgentPermissionResource` with individual canonical
+permission keys for the UI session projection. It must be safe to evaluate
+on a session GET request; operation-specific authorization still runs on the
+real API request. No token is issued, no built-in identity schema is installed,
+and host login/logout remain host-owned. The UI uses in-memory grants only,
+refreshing them on navigation; grants are hints, never API authorization.
+
+Opt-in reserves the mounted Admin API path and requires
+`X-HsSqlAgent-Ui: 1` and a matching `Origin` on unsafe API methods (including
+programmatic callers). The host must correctly authenticate the principal and
+restrict credentialed CORS; the request header is a CSRF boundary, not a
+credential. Keep the browser-facing scheme/authority accurate. MCP stays
+machine-key authenticated, and separately mapped callbacks remain host-owned.
+Do not mark protected controllers AllowAnonymous or configure a host fallback
+policy that challenges MCP or the public shell. Use the default web-compatible
+camelCase MVC JSON contract for the packaged UI; custom MVC serialization
+remains supported for headless consumers but is not adapted by this UI.
+### Reverse proxy / external PathBase (develop)
+
+A public prefix must be declared separately from the internal mount before
+registering Admin API, MCP or identity:
+
+```csharp
+var hs = builder.Services.AddHsSqlAgentCore()
+    .WithMountPath("/sql-agent")
+    .WithExternalPathBase("/gateway");
+// Register runtime, store, identity, Admin API and MCP as above.
+// PublicEndpoint: https://example.com/gateway/sql-agent/mcp
+var app = builder.Build();
+// Configure trusted Forwarded Headers middleware first, if required.
+// For a proxy which preserves /gateway in the incoming path:
+app.UsePathBase("/gateway");
+app.UseRouting();
+app.UseAuthentication(); // Explicit ordering is required, including built-in OIDC.
+app.UseAuthorization();
+// Then initialize/map the selected modular surfaces.
+```
+
+For a proxy which strips the prefix, the host must instead restore the
+trusted `Request.PathBase` before routing/authentication. Explicitly call
+`UseAuthentication()` and `UseAuthorization()` after path restoration and routing;
+do not rely on WebApplication's implicit middleware insertion, which can capture
+the original path before PathBase is restored. This package never
+reads arbitrary forwarded-prefix headers or trusts proxy addresses on the
+host's behalf. Configure trusted proxies/networks and the public scheme and
+authority in the host; reject untrusted forwarded headers. A prefixed
+installation rejects requests whose actual PathBase differs from the
+declared value (empty by default). Root/legacy standalone routing is unchanged.
+Only the prefixed mount is reserved; unrelated host routes remain host-owned.
+The external MCP URL must match the declared public path.
+
+For built-in OIDC, register the following redirect URI with the identity provider:
+
+`https://example.com/gateway/sql-agent/api/auth/oidc/signin`
+
+The handler uses the internal callback route and ASP.NET Core's restored
+PathBase. It returns to the mounted `/sso-callback` frontend; the default
+`FrontendCallbackUrl` is relocated automatically, and a custom value must
+equal the exact public callback path. The external login cookie is scoped
+to the public OIDC path. Use HTTPS in production, unique secrets and persisted
+data protection keys. If SMTP is enabled, configure the absolute public
+`/gateway/sql-agent/reset-password` URL. Host-auth mode continues to use the
+host's own OIDC/login lifecycle. The packed consumer and real Chromium smoke
+cover challenge, cross-site form_post, PKCE redemption, signed-token validation,
+local identity projection, MFA and least privilege against a controlled test
+provider. Production IdP configuration and deployment-specific interoperability
+still require operator verification.
+
+### Inbound transport security
+
+Admin MVC, mounted host-session projection, OIDC callback and MCP require HTTPS by default, independent of the identity mode. For intentionally loopback-only local integrations use `AddHsSqlAgentCore().WithLoopbackHttp()` before composing capabilities. Existing built-in `AllowLoopbackHttp` remains supported; standard/embedded configuration uses `Authentication:AllowLoopbackHttp`. Only localhost and 127.0.0.1 HTTP Host values qualify; the operator must keep the listener or published port loopback-only and never expose that profile via a tunnel or proxy. A Host value does not prove peer identity (Docker bridge traffic may be non-loopback). For production configure trusted forwarding before HsSqlAgent; raw forwarding headers are not accepted as proof of HTTPS. Host routes, static assets, readiness and webhook callbacks retain their separate contracts.

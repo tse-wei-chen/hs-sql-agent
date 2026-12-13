@@ -2,9 +2,272 @@
 
 All notable changes to this project will be documented in this file.
 
-## [3.1.0] - Unreleased
+## [3.2.0] - Unreleased
+
+### Frontend dependency security
+
+- Resolve patched glob 14.0.6, minimatch 11.0.8 and terser 5.51.3 through targeted pnpm overrides and a registry-generated lockfile. Scope includes older glob 10/minimatch 9 paths; validate lint, tests, static generation and packaged UI because glob/minimatch cross major versions. Use upstream eslint-plugin-import-x 4.18.0 to preserve lint compatibility with minimatch 11.
+
+### Deployment hardening
+
+- The container image defaults to non-root UID/GID 1654 with root-owned application files and a private application data directory. Compose requires explicitly prepared bind mounts. Existing deployments must review and transfer only application-owned data/secret access before upgrade; no automatic recursive ownership repair, key regeneration or PostgreSQL/Redis identity change. Real default-image, Compose and persisted-store cutover checks cover the contract.
+
+### Resource scope and delegation
+
+- Management API keys require an explicit version-2 bounded delegation grant to issue, edit or immediately rotate read-only MCP credentials. Legacy global operation permissions do not imply delegation authority. Child database, explicit tools and tables, expiry and per-key custom rate limit are checked; machine clone, rebind, grace rotation and unsupported custom/DDL/DML delegation fail closed. Human provisioning remains separate.
+
+### Credential lifecycle
+
+- MCP access keys persist a rotation marker and use optimistic concurrency on credential grants and lifecycle state; losing stale rotation inserts roll back. Grace predecessors cannot rotate or be edited. MCP authentication reads the authoritative key and bound database in one indexed query, without positive validation cache reuse. Coordinated upgrade required; no cancellation of already-admitted SQL.
+
+- Built-in JWT and MCP HMAC signing secrets must be independent of each other and all active/retained database/DML protection keys. Both registration orders reject reuse, matching Runtime Doctor; deployment documentation explains coordinated signing rotation and recovery limits.
+
+- Password reset tokens use optimistic concurrency on redemption. Concurrent reuse rolls back the losing password and session changes in the same transaction and returns the existing invalid-token error; no database schema change is required.
+- Built-in Bearer JWT validation explicitly accepts only HS256, matching the issuer. Retired signing keys and alternative HMAC algorithms are rejected; no changes to host-owned authentication. Concurrent external login and MFA recovery redemption have dedicated real-store regression tests.
+
+### Authentication Data Protection
+
+- With `EnterpriseIdentity:DataProtectionKeyPath`, built-in Cookie, OIDC state/nonce and new MFA secrets use one isolated persistent provider. `DataProtectionApplicationName` defaults to the existing `HsSqlAgent` discriminator; choose a distinct name/ring per deployment, stable across replicas. Host-owned Data Protection remains unchanged. Existing OIDC nonce challenges may need a new login after upgrade.
+- Configure `DataProtectionCertificate:Path` (RSA private-key PFX) and `Password` via protected configuration; retain old decryption PFX entries under `DataProtectionPreviousCertificates` during rotation. New key files are encrypted using native ASP.NET Core protection. Existing plaintext key XML is not retroactively encrypted; secure the directory, review/migrate old keys, and back up key ring, application name and retained certificates together. Runtime Doctor flags absent certificate configuration in production; it is not proof of physical key encryption. Missing/invalid configured certificates fail, not silently fall back.
+- Existing unversioned MFA secrets still use the original host ring during migration (`AllowLegacyMfaProtection`, default true); successful TOTP atomically upgrades the stored ciphertext, with no legacy retry for new versioned values. Keep the old host ring until every existing user migrates or safely re-enrolls, then disable legacy protection. Recovery codes do not migrate secrets; plan controlled recovery for lost keys. Do not roll back to older binaries after migrating MFA without a verified backup/re-enrollment plan.
+
+### Application error egress
+
+- Custom Tool publish/rollback/validation/test, Management key and DML reconciliation explicit failure responses use fixed messages; SQL Explain failures retain code, stage and spans without raw exception text. Known full-table SQL policy diagnostics remain actionable. Successful SQL Explain, authorized query results and explicit approval-provider references remain intentional data surfaces. MCP query/custom/metadata/DML audit error details use existing safe classifications instead of raw exceptions or untrusted flow failure text; uncertain outcomes remain non-retryable. Database health and outbound delivery persist only fixed failure messages; operational read models also suppress arbitrary historical error text. Delivery logger retains numeric HTTP status and correlation fields without exception objects. Existing audit records are not rewritten. Host/provider-specific logging, historic audit records and caller-supplied audit fields still require deployment review.
+
+### Authentication error egress
+
+- Member and Role management explicit error handlers no longer pass raw exception objects or messages to HTTP responses, audit details or application logs. Exact known business messages (missing member, duplicate name/email, invalid roles, SuperUser guards) remain allowed as code-owned literals; unexpected errors use fixed operation messages. Role removal errors no longer include the exception's member count; review existing dependencies endpoint instead. HTTP status and audit action/result remain unchanged.
+
+- Explicit Auth API error handlers now return operation-owned safe messages and do not send raw exception objects or messages to application logs or authentication audit details. Existing HTTP statuses, `session_invalid` / `external_login_invalid` codes and uniform forgot-password response are retained. Error text is deliberately less specific; integrations should use status and stable codes, not parse exception text. This does not cover framework/host logs, other controllers or audit fields supplied by callers.
+
+### Authentication outbound transport
+
+- With SMTP configured, password reset requires STARTTLS and a query-free HTTPS reset URL by default (`PasswordReset:RequireSecureTransport`); explicitly set false only for reviewed isolated development or legacy use. HTTP(S) URLs with user information or fragments remain invalid. Native SMTP certificate validation is retained; no custom certificate bypass. Existing no-SMTP deployments are unaffected.
+- OIDC `RequireHttpsMetadata=true` now validates the configured authority and enforces HTTPS on the native framework backchannel and browser authorization/sign-out endpoints; automatic redirects are disabled and 3xx backchannel responses rejected. Explicit false retains development behavior. Existing PKCE and mounted callback checks remain. Operators must configure final HTTPS endpoints, trusted certificates and verify actual network handshakes.
+
+### Infrastructure transport policy
+
+- Opt in to `AdminDatabase:RequireTls` for PostgreSQL Admin/Auth Store and `RequireRedisTls` for all six enabled Redis runtime capabilities. Effective named, legacy and modular options are checked at registration, before network access, using native driver parsing; local SQLite and Memory remain supported. Strict PostgreSQL requires VerifyFull, rejects Unix sockets and disables Npgsql 10 GSS transport negotiation so TLS is actually selected. Managed PostgreSQL VerifyFull also disables GSS negotiation on .NET 10 and rejects Unix sockets. Existing omitted policies retain compatibility; configure trusted CA/host identity and test real connections before production. No raw SQL target connection string enforcement.
+
+### Oracle and Firebird native transport settings
+
+- Managed Oracle connections support `ExtraSettings.OracleTls` (`Tcps` / `DriverDefault`) with a constrained TCPS descriptor and explicit Oracle DN matching; blank TCPS port uses 2484. Managed Firebird connections support `ExtraSettings.WireCrypt` (`Required` / `DriverDefault`) using the native driver, not TLS. New Admin UI connections default to the required mode; existing/API/Bootstrap omissions remain compatible. Save/test share serialization and changes require replacement credentials. Direct raw connection strings remain caller-managed. Native settings are not live handshake or certificate acceptance evidence.
+
+### PostgreSQL and MySQL verified TLS settings
+
+- Structured PostgreSQL and MySQL connections now accept `ExtraSettings` with `SslMode` set to `VerifyFull` or `DriverDefault`. New Admin UI connections default to `VerifyFull`, and existing records without the option retain driver behavior with an explicit warning. Admin API, connection test and Bootstrap validation recognize the non-secret option only for these providers. Changes require a replacement password under the existing credential-binding policy. Direct raw connection strings and legacy records without an explicit mode retain their existing contracts; deploy trusted CA material and verify the actual handshake before using production credentials.
+
+### SQL Server structured connection transport
+
+- New Admin connection forms and structured SQL Server connections default to mandatory encryption and certificate validation. Preserve explicit existing settings without rewriting stored connections, warn when encryption or certificate validation is weakened, and reject invalid, duplicate or unsupported JSON options at the provider boundary without exposing parser input. Direct raw connection strings and other database providers retain their existing contracts. Legacy insecure options require operator review; no claim that all outbound connections are TLS-verified.
+
+### Webhook approval transport boundary
+
+- Enforce the existing Webhook `RequireHttps` policy on actual incoming callbacks in standard, embedded and modular hosting; reject plaintext before body or signature processing, without redirect, and mark callback responses no-store. Retain the existing explicit local-development opt-out, HMAC and durable approval lifecycle. Outbound endpoint and callback URL validation, disabled redirects and platform TLS validation are retained. Trusted proxy configuration and network isolation remain host responsibilities; database, Redis, SMTP and OIDC outbound transport remain separate review items.
+
+### Inbound credential transport boundary
+
+- Require HTTPS for HsSqlAgent-owned Admin MVC (including legacy Bearer and Management keys), host-session projection, OIDC callback and MCP. Reject plaintext before owned authorization/credential handling without redirect. Share the existing explicit localhost/127.0.0.1 HTTP exception across identity modes and retain the original built-in option; standard/embedded hosts use Authentication:AllowLoopbackHttp, modular integrations can explicitly use WithLoopbackHttp(). No raw forwarding-header trust is added; the host must configure trusted proxy forwarding before the protected surfaces. Local opt-in requires loopback-only network exposure and is not proof of TLS. Host routes, static assets, readiness and webhook callbacks have separate contracts. Outbound TLS and callback transport remain separate review items.
+
+### Admin response and unhandled error boundary
+
+- All HsSqlAgent-owned MVC controller responses are marked no-store before authorization and at response start, covering credential issuance, MFA, legacy Bearer, Management responses, validation failures and denials without changing host-owned routes or static assets. The standalone global exception handler and embedded MVC exception filter now share safe error classification, preserve status, trace ID and the nonretryable DML unknown-outcome contract, and do not expose or log raw exception messages, provider exception types or stack traces. The existing JSON type field now contains a stable error category. Explicit action catches, upstream host/framework logging, audit payloads and MCP protocol errors remain separately reviewed.
+
+### Database-scoped Custom Tool GitOps
+
+- Permit bounded Management keys to plan and apply Custom Tool draft reconciliation with existing custom-tools.view/edit grants, without global access. Check both manifest and persisted draft database, including any current published revision, before revealing a definition or changing a draft. Preserve conditional apply, stale-plan detection and explicit human publication in the existing live GitOps smoke. Generic CRUD, publication, rollback, historical revision export and MCP key delegation remain global-only. No new endpoint, schema or key format.
+
+### Explicit Management resource scope
+
+- Management key issuance requires explicit global authority or a nonempty list of existing database IDs. Database-scoped keys initially support database and semantic read grants only; list results are filtered and explicit route metadata enforces database scope before detail/metadata/semantic actions. Global-only actions (including delegation, revision history, writes and aggregate audit) cannot be reached by bounded keys. Existing permission-array keys fail closed and must be reissued with reviewed authority; rotation preserves the versioned scope. All nodes must upgrade together. No new database column, hash or ciphertext format. Global keys remain privileged; fine-grained write and delegation policies are not yet provided.
+
+### Management credential lifecycle concurrency
+
+- Make Management API key revocation state an EF optimistic concurrency token. Concurrent rotations cannot create two valid successors; a stale rotation/revocation returns conflict instead of overwriting a committed security decision. Preserve the existing atomic SaveChanges transaction, hash format, permission/expiry contract and schema columns. Malformed stored permission JSON fails closed; activity touches reject a concurrently revoked or expired row when the touch is due and do not move activity backwards. Requests already admitted before revocation are not cancelled.
+
+### Management API operation boundary
+
+- Require explicit operation opt-in in addition to existing canonical machine permissions. Deny Management API key headers on human-only controller actions, including interactive connection/SQL tests, runtime doctor, delivery diagnostics, retention and identity workflows. Retain existing authorized resource CRUD, GitOps, audit and metric endpoints, and preserve host-owned controller routing. Export a separate Management OpenAPI artifact with only machine operations and X-API-Key; the full Admin specification remains build-only. Direct denied requests are tested independently of documentation. Resource scoping and transport hardening remain separate work.
+
+### Database credential destination boundary
+
+- Require an explicitly supplied replacement password before changing a credential-bearing database connection's provider, host, port, username, database or transport settings. A passwordless SQLite destination never inherits a previous destination's credential. Unchanged identity can retain its existing encrypted password. Apply the same protection to existing bootstrap-managed secrets, and use optimistic concurrency checks on connection identity and ciphertext to reject stale concurrent rotation. Admin UI requires the replacement password and tests edited settings rather than silently testing the saved destination. Existing AES-GCM envelopes and database columns are unchanged; this does not replace resource-level authorization or trusted network/TLS deployment controls.
+
+Release candidate only; no stable package or image has been published for this version.
+
+### Upgrade from v3.1.0
+
+- The built-in Admin UI requires a fresh sign-in when no valid browser cookie exists. The public Bearer API remains compatible by default; optional cutoff requires older Bearer clients to authenticate again. Browser storage cleanup does not revoke historical JWTs. Preserve existing Admin Store data, Data Protection keys and credential-protection secrets.
+- The new Compose deployment templates are a different configuration contract from the published v3.1.0 images: initialize or migrate configuration using [deployment instructions](deploy/README.md), not a fresh database. Preserve existing secrets and review trusted forwarding/TLS, allowed hosts and loopback binding before network exposure. The develop templates default to `hs-sql-agent:local`; use the build overlay for exact source or explicitly select a compatible released image. Do not point new templates at v3.1.0.
+- Existing SQL compatibility baselines and the completed v3.1.0 security acceptance remain unchanged. New publication requires separate owner-approved promotion and exact-main CI; passing develop CI does not authorize publication.
+
+### Built-in Admin browser sessions (#710–#717 and prerequisite backend changes)
+
+- Replace browser JWT storage and automatic refresh interceptors with mount-scoped Secure, HttpOnly, SameSite=Strict cookies and a server-restored, in-memory Pinia identity projection. Login, first-run signup, MFA and OIDC exchange no longer return tokens to the browser UI. Remember Me defaults to off; explicit sign-out and identity changes notify sibling tabs without broadcasting credentials. Legacy browser auth storage for the active mount is cleared; stale requests and overlapping local identity mutations are fenced.
+- Enforce server-side request-idle expiry (30 minutes by default), fixed absolute expiry (12 hours; Remember Me 30 days, both capped by refresh validity), terminal observed expiry/revocation and same-origin UI request boundaries. Keep explicit Bearer, host-owned auth, management keys and MCP keys separate. Optional `JwtSettings:BearerSessionNotBeforeUtc` rejects access and refresh for older Bearer sessions without affecting browser cookies; it is not permanent row revocation. See [upgrade policy](docs/bearer-session-cutover.md).
+- Protect packaged HTML with enforced CSP (same-origin scripts and approved inline hashes; inline styles remain allowed), no framing, no referrer, nosniff and no-store. HTTPS is the production default; the explicitly enabled loopback HTTP demo keeps Secure cookies.
+- Existing packed consumer and real Chromium tests cover HTTPS/loopback, first-run, cookie restoration, CSRF, cross-tab logout, expiry, OIDC signed test-provider redemption with PKCE, MFA, least privilege, and CSP injection rejection. The #717 warm SQLite fixture observed one durable activity update per accepted request (eight reads in 27.9 ms in the initial run) and no dashboard API polling over five virtual minutes; not a production latency or human-inactivity guarantee. No new SQL capabilities or release publication.
+
+### Embedded Webhook approval
+
+- Enable the official Webhook adapter in both embedded Hosting identity modes with an explicit public `/webhooks/approvals` callback under the mount. Preserve the external PathBase guard, independent HMAC/timestamp/body authentication and durable approval lifecycle without exempting any browser Admin API from CSRF checks. Reject mismatched public callback URLs and keep the standalone callback unchanged. Packed host-cookie HTTP smoke exercises signed unknown-request completion, invalid signatures and root/missing-PathBase aliases.
+
+### Embedded Hosting preset
+
+- Add configuration-first embedded Hosting registration and mapping for the existing mounted API, MCP and packaged UI, with built-in identity or an explicit host canonical policy. Require an exact public MCP path, keep host routing/authentication middleware, telemetry and exception handling host-owned, and reject unsupported embedded Webhook composition rather than silently mapping a root callback. Reuse packed consumer tests for both identity modes. Existing standalone API and approval configuration remain unchanged.
+
+### Mounted OIDC and external PathBase
+
+- Declare an explicit external ASP.NET Core PathBase separately from the modular mount, enforce the expected request path base, and relocate the generated UI shell to the public prefix. Built-in mounted OIDC uses the internal remote callback, exact local frontend callback, scoped temporary cookie and named callback route. Validate external MCP and SMTP reset paths; trusted forwarding remains host-owned. Add packed HTTP smoke for external prefix, assets, login, MCP boundary and OIDC challenge; subsequent browser-session changes above add real Chromium SSO against a controlled signed test provider (not a production IdP certification).
+
+### Host-authenticated Admin UI
+
+- Opt in to prefixed packaged Admin UI using an existing host browser session and canonical host policy. Project individual runtime permissions in memory without HsSqlAgent tokens, hide built-in identity features, and require same-origin Origin plus an explicit UI header on unsafe mounted API requests. Keep existing API authorization and MCP key checks authoritative. Extend packed consumer verification with real cookie authentication, restricted grants, mutation and CSRF rejection.
+
+### Prefixed packaged Admin UI
+
+- Relocate the generated Nuxt entry shell, runtime router and asset base, API/MCP clients and mount-scoped frontend credentials for modular built-in local identity. Serve only prefixed asset and SPA surfaces; unknown API routes do not fall back to HTML. Preserve root routes. Subsequent browser-session changes above replace credential storage; host authorization, OIDC, external PathBase and browser acceptance were added in later changes.
+
+### ASP.NET Core modular mount path
+
+- Add an explicit immutable mount prefix for modular Admin API and MCP, keeping host-owned controllers, canonical permissions and machine-key authentication unchanged. Reject ambiguous/late configuration and unsupported packaged UI or built-in identity relocation. Root standalone hosting remains compatible. This is the headless embedding foundation, not full Admin UI relocation.
+
+### Safe DML experience
+
+- Present built-in MCP DML approval and transaction outcomes separately, requiring consistent explicit commit confirmation, distinguishing preview counts from committed counts and warning against retries of unknown outcomes. Link correlated unknown approvals into the existing reconciliation inventory using an exact request filter. Show Custom Tool Studio DML previews per statement with bounded row samples and raw JSON. Prevent operator attestation during witness inspection or after inspection errors; keep existing backend authorization, approval and transaction behavior unchanged.
+
+### SQL Inspector
+
+- Promote the compile-only policy simulator to a dedicated SQL Inspector route with database context handoff, exact submitted-request/result identity, explicit scope selection, query diagnostic source excerpts (DML batch offsets remain raw), and complete success/failure compiler evidence. Search source/target capability matrices, inspect runtime profiles, policy and assurance details, and distinguish static compilation from execution authorization. Keep the existing security view permission and compile-only endpoint; no compiler or API changes.
+
+### MCP Playground
+
+- Add a same-origin browser client for the actual stateful `/mcp` transport with pasted, memory-only MCP key, protocol negotiation, session-aware paginated discovery, explicit JSON tool calls, HTTP/RPC/tool errors and elapsed time. Respect existing origin, rate-limit, scope and approval policies; no admin-token proxy or automatic approvals. Expose the page through the existing MCP Keys view permission. This minimal client does not support elicitation or server-request capabilities. Extend the isolated Demo CI smoke test to exercise the actual playground transport, a temporary scoped key, a real sample query, origin rejection and revocation.
+
+### Custom Tool Studio
+
+- Reuse the database schema explorer in the SQL tool editor. Provide advisory placeholder diagnostics and explicit missing-parameter import. Keep saved drafts open for testing, verify saved definitions before running, preserve decimal text and explicit NULL/empty-string inputs, show bounded query table previews with raw JSON, and review publication impact in a structured dialog. Existing server validation, canonical permissions, preview-only DML testing and revision lifecycle remain authoritative.
+
+### Database workspace
+
+- Add a per-database workspace with connection summary, permission-aware saved connection test, on-demand physical schema/table/column inspection, and contextual links to existing Custom Tools, MCP Keys, Semantic Layer and Audit Logs. Carry database ID into draft tool creation and key issuance; filter draft bindings and issued keys without treating navigation as authorization or published revision exposure. Preserve existing routes and backend APIs, and show explicit loading, unavailable and empty states.
+
+### Task-oriented Admin navigation
+
+- Group existing pages under Workspace, Governance and Administration. Share sidebar and breadcrumb labels, retain every existing route and canonical permission, highlight Databases on its nested Semantic Layer page, use real keyboard-accessible navigation links, close the mobile drawer after navigation, and show permission-aware database/tool shortcuts on the dashboard. No new pages, authorization grants or dependencies.
+
+### Product positioning
+
+- Present hs-sql-agent as an AI database gateway with Connect, Build and Govern workflows and direct entry points for MCP client setup, SQL-backed tools, Safe DML and ASP.NET Core integration. Preserve deployment and security boundaries; no runtime behavior or public API changes.
+
+### Guided first-run experience
+
+- Make the existing dashboard readiness checks an actionable setup guide with a single next step, progress, role-aware links, and honest distinctions between registration, endpoint configuration, authenticated requests and SQL execution. Ignore revoked, expired and orphaned keys when assessing setup. Carry registered database context directly into the existing MCP key form, preselect a sole available database on initial entry, and refuse stale/ambiguous context without selecting a replacement. Keep explicit key issuance, four default read/query tools and write opt-in unchanged.
+
+### Isolated local Demo Database
+
+- Add an opt-in Docker Compose trial with four fictional sales tables, private independent secrets, loopback-only port 8081, separate persisted Admin Store and read-only sample mount. Reuse secure initialization and existing Bootstrap database registration without pre-provisioning or reactivating MCP keys. Include a first Query Custom Tool example, shell/Compose contract checks and one real exact-Head Docker smoke test. No compiler, runtime or default MCP permission changes.
+
+### Secure Quick Start initialization
+
+- Add `scripts/init-env.sh` for fresh standalone Docker deployments: generate five independent random 32-byte Base64 secrets, publish a private `.env` without overwriting existing configuration, and preserve the rest of the template. Refuse existing default Admin Store data and malformed templates; keep the runtime secret requirements, MCP defaults, and approval behavior unchanged. Document the one-command initialize-and-start path and run shell contract tests in the existing infrastructure-test CI job.
+
+### Native week function source semantics (#672)
+
+- Reject session-dependent SQL Server DATEPART(WEEK/WK/WW) and unproven WEEK(...) source functions before target lowering; normalize SQL Server native ISO_WEEK/ISOWK/ISOWW and preserve PostgreSQL DATE_PART('week', value) in the existing ISO WEEK model. No new parser, AST, API, target capability, or runtime execution path.
+
+### ISO-8601 WEEK target parity for MySQL and SQLite (#671)
+
+- Admit PostgreSQL/Firebird ISO `EXTRACT(WEEK)` on MySQL using explicit `WEEK(CAST(date AS DATE),3)` (never session-default format) and SQLite using the ISO week's Thursday ordinal day with integer division/cast, retaining week 1–53 even on SQLite before 3.46 `%V`.
+- Add a public `temporal.date_part.iso_week` capability entry derived from existing F# target rules. Reuse the already-merged #670 non-native source Parse fence, keeping SQL Server/Oracle targets rejected. Real MySQL 8.4 and in-memory SQLite boundary/NULL readback; no new parser, AST, Host runtime, MCP tool, public signature or release.
+
+### EXTRACT source grammar and session-dependent WEEK safety (#670)
+
+- Reject non-native EXTRACT source grammar for SQL Server and SQLite at Parse, plus borrowed PostgreSQL extended date parts on MySQL and Oracle; preserve native MySQL YEAR/MONTH/DAY/QUARTER/HOUR/MINUTE/SECOND and Oracle calendar/clock/timezone field syntax alongside existing PostgreSQL/Firebird source mappings.
+- Fail closed on MySQL EXTRACT(WEEK ...) until default_week_format has a proven session contract: the canonical WEEK model is ISO-based and cannot silently inherit MySQL's session-dependent week numbering. Public ParseQuery RED/GREEN cases cover wrong dialects, ambiguous WEEK, wrong fields and valid native source controls. The prior wrong-source temporal negative matrix is retained, with its expected rejection stage updated from Compile/SourceValidation to Parse. No target renderer, AST, CLR API, Host execution, permissions, or SQL tools changed.
+
+### PostgreSQL ISOYEAR week-year on MySQL / SQLite (#669)
+
+- Extend closed F# EXTRACT ISOYEAR target semantics on MySQL via YEARWEEK(date, 3) DIV 100 and SQLite via the Gregorian year of the same ISO week's Thursday; preserve cross-year cases, NULL and integer results without requiring SQLite 3.46+.
+- Reject non-PostgreSQL EXTRACT(ISOYEAR ...) at Parse. Derive a dedicated public ISO-year capability status from the same compiler rules, with Firebird/SQL Server/Oracle fail-closed. Add public contracts and real MySQL 8.4 plus in-memory SQLite date-boundary readbacks; no new AST, SQL tool, Host policy, public API or package release.
+
+### Sunday-zero DOW on MySQL and SQLite (#668)
+
+- Add typed PostgreSQL DOW / native Firebird WEEKDAY target semantics for MySQL (DAYOFWEEK(date) - 1) and SQLite (integer-cast STRFTIME('%w')), preserving Sunday=0 through Saturday=6 and NULL. Keep target capability matrix aligned to actual compiler rules.
+- Reject MySQL/Oracle source EXTRACT(DOW ...) as non-native PostgreSQL spelling. Validate public compilation/source grammar/matrix plus one existing-service MySQL 8.4 and one in-memory SQLite physical readback; no AST, tool, public API or Host policy change.
+
+### PostgreSQL DOY and Firebird YEARDAY on MySQL / SQLite (#667)
+
+- Add closed F# target lowering for both one-based PostgreSQL DOY and zero-based Firebird YEARDAY: MySQL native DAYOFYEAR and SQLite integer-cast STRFTIME('%j'), with -1 only when preserving YEARDAY. The public date-part matrix derives status from both semantic capabilities; Oracle and ISOYEAR remain denied.
+- Reject non-PostgreSQL source EXTRACT(DOY ...) at parse. Add public target/source/matrix contract tests and one actual MySQL 8.4 plus one in-memory SQLite differential for Jan 1, leap day, Dec 31, and NULL. No new SQL tool, parser framework, AST, public signature or Host execution; develop-only until released.
+
+### PostgreSQL ISODOW to MySQL and SQLite target semantics (#665)
+
+- Extend typed PostgreSQL `EXTRACT(ISODOW)` to MySQL using native Monday-zero `WEEKDAY(date)+1`, and SQLite using Sunday-zero `STRFTIME('%w')` plus integer modulo to preserve Monday=1..Sunday=7; keep SQL Server/Oracle target fail-closed.
+- Reject non-PostgreSQL `ISODOW` source spelling at parse rather than treating target capabilities as source grammar. Public capability matrix is derived from the same F# target rules. One MySQL 8.4 and one in-memory SQLite physical readback verify Sunday/Monday/Saturday; no new AST, CLR API, Host execution, MCP tool or release.
+
+### Portable PostgreSQL ISODOW → Firebird weekday semantics (#664)
+
+- Lower PostgreSQL Monday-one `ISODOW` to Firebird Sunday-zero `WEEKDAY` with bounded `MOD(WEEKDAY+6,7)+1` and explicit `SMALLINT` metadata. Native `DOW` / `WEEKDAY` remain Sunday-zero; Firebird source `ISODOW` and unproven `ISOYEAR` still fail-closed.
+- Public compiler/target capability evidence and one existing pinned Firebird 5 physical readback validate Sunday, Monday and Saturday. No new parser, AST, public CLR API, Host execution, approval or MCP tool; no Firebird 4 runtime-parity claim.
+
+### PostgreSQL DOY ↔ Firebird YEARDAY bidirectional semantics (#663)
+
+- Model the distinct day-of-year source fields without conflating their numbering: PostgreSQL DOY starts at 1; Firebird YEARDAY starts at 0. Compile either target with the exact +1/-1 offset, native YEARDAY for Firebird source, and SMALLINT results; wrong dialect spellings remain rejected.
+- Add public compiler and capability-matrix contracts plus one pinned Firebird 5 differential check at Jan 1, Feb 29 and Dec 31 of a leap year. Other extended fields remain fail-closed. No new Host tool, execution API or public CLR signature.
+
+### Firebird clock capability public matrix consistency (#662)
+
+- Derive the public `temporal.date_part.clock` provider status from the already-validated HOUR/MINUTE/SECOND target capability rules; Firebird is now correctly advertised as supported after #660, while Oracle remains rejected. Update capability evidence text without changing SQL renderer, AST, Host, CLR signatures or security policy.
+- Public matrix black-box tests cover Firebird, PostgreSQL and Oracle. No additional live database tests; reuse the Firebird physical evidence and complete required CI.
+
+### Portable Firebird QUARTER Query lowering (#661)
+
+- Add the existing typed `EXTRACT(QUARTER)` target capability for Firebird using native `EXTRACT(MONTH)` and integer arithmetic (quarter 1–4), cast to `SMALLINT` for native-compatible result metadata; unlike Firebird 5 native QUARTER, this lowering avoids requiring Firebird 5.
+- Cover the public Query compile contract, unchanged calendar MONTH and negative EPOCH, plus one live Firebird 5 differential comparison at first/last quarters. Firebird 4 runtime was not independently tested. No new AST, Host execution path or public API.
+
+### Firebird native clock EXTRACT (HOUR / MINUTE / SECOND) (#660)
+
+- Extend typed `EXTRACT` target capability for Firebird's native clock parts and preserve time-of-day through `CAST(... AS TIME)`; keep calendar fields on `DATE` and other unsupported parts fail-closed.
+- Public compiler contract coverage plus a single Firebird 5 physical parity readback proving HOUR, MINUTE and fractional SECOND at native four-decimal precision. No new public API, domain parser or Host execution path.
+
+### Firebird ISO week / weekday Query parity (#658)
+
+- Extend the existing typed `EXTRACT` compiler path with PostgreSQL↔Firebird ISO `WEEK` and Sunday-zero weekday equivalence (`DOW` / Firebird `WEEKDAY`). Source dialect spellings remain validated; unproven date parts remain fail-closed.
+- Add public Query compile contract coverage and a Firebird 5 database parity readback at the ISO year boundary. No Script execution, runtime authorization or CLR API change.
+
+### U9 release compatibility, performance evidence and migration consolidation
+
+- Extend the existing SqlCore v3 PR ABI job with a **true published v3.1.0 NuGet binary baseline**: pin and verify the published Git tag, download and SHA-256 record the actual released SqlCore package, validate net8.0/net10.0 assets and run Microsoft ApiCompat against the exact PR-head package. Retain the independent PR base-to-head CLR/signature/semantic parity gate.
+- Publish exact base/head code delta and single-run paired p50/p95/allocated-byte observations with explicit >5% investigation warnings, not a noisy automatic performance rejection. SQL/parameter output digest parity remains hard-fail.
+- Consolidate documented Parse/Analyze/Compile/Host authorization boundaries, existing Hosting appsettings/MCP approval sample, v3.1.0-to-develop migration and failure/rollback instructions. No new public SQL API, tool, grammar, production runtime or release publication.
+
+
+### U8 Query named-source reference consistency and restricted window policy (#650)
+
+- Carry Query-only bound named-source references through normalization and validation, rejecting newly introduced named sources before policy/render. Lexical CTE aliases are excluded; this is **not** a live physical read-set or Host authorization proof, and does not expand View/UDF bodies.
+- Permit narrowly reviewed, explicitly `pg_catalog`-resolved PostgreSQL window functions for whitelisted Query, preserving denial of unproven native routines.
+- Verify compiler/Script domain parity across six dialects, negative whitelist cases including correlated subqueries, set branches and CTE shadowing, MySQL CTE version gates, and SQLite real in-memory differential with a strict row cap. Existing Host Query read-only/fence and MCP default tool selection remain unchanged.
+
+### U6 Selective Script Execution decision gate (NO-GO)
+
+- Review U2 typed Virtual Catalog dependencies, U3 static DML/savepoint reconciliation, U4 mixed-script Unknown propagation, U5 DDL Host admission and the existing `execute_dml_sql` Host-controlled atomic batch.
+- **Do not add** an arbitrary TCL+DML `execute_script` tool or user-transaction execution API: static Script analysis cannot provide live row-set/payload approval, comprehensive rollback-effect proof or Host transaction authorization. The existing bounded Host DML-only batch already serves the ordinary two-step delete/update use case.
+- Add three public black-box contract tests preserving DML-only batch parsing and rejecting otherwise-analyzable caller TCL/savepoints at the executable DML parser. Record exact evidence gaps and scope to reconsider a future narrow U7 only when independently proven.
+
+
+### U5 Host DDL lease cancellation and uncertain execution boundary (#655)
+
+- Connect the existing revocable SQL admission token to the **six provider-specific DDL Host runtimes** and reject admission revoked before entering native SQL, including each PostgreSQL batch statement. Keep caller cancellation distinct from distributed lease revocation.
+- On an unexpected Host exception after executable DDL was delegated, report and audit a non-retryable `outcome_unknown` instead of claiming the error occurred before execution. Keep each provider's transactional rollback confirmation, ambiguous COMMIT handling, and MySQL/Oracle implicit-commit evidence unchanged.
+- Add public MCP Tool tests for pre-runtime revocation and caller cancellation plus an existing-fixture SQLite physical schema test for revocation during independent approval. Do not add an executable Script tool or inherit DML approval for DDL.
+
+## [3.1.0] - 2026-11-14
 
 ### Frontend authentication lifecycle consolidation (#21)
+
+This records the original consolidation; the post-v3.1.0 browser-session change above supersedes its JWT storage and refresh-interceptor behavior.
 
 - Centralize login, first-run signup, MFA, OIDC/SSO, logout, token claims, permission grants and user identity in one client-side Pinia auth Store. Nuxt route middleware, permission directives and sidebar now read the same reactive session rather than separately parsing localStorage.
 - Preserve one audited storage bridge for token-refresh HTTP interceptors. Rotated tokens or refreshed grants update the Store immediately, cross-tab sign-out rehydrates on the browser storage event, and a fresh sign-in cannot inherit another account's optional permission claims.

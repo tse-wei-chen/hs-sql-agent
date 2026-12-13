@@ -163,17 +163,13 @@ public sealed class OracleDdlRuntime(
                 return Deny("ddl.approval_provider_failed",
                     "Oracle independent DDL approval failed.", preview);
             }
-            if (decision is null
-                || !string.Equals(decision.RequestId, requestId, StringComparison.Ordinal)
-                || !string.Equals(decision.ApprovalFingerprint, fingerprint, StringComparison.Ordinal))
+            var approval = DdlApprovalDecisionPolicy.Evaluate(decision, requestId, fingerprint, actor.PrincipalIdentity);
+            if (approval == DdlApprovalVerdict.Mismatch)
                 return Deny("ddl.approval_mismatch", "Oracle DDL approval mismatch.", preview);
-            if (decision.State == DdlApprovalState.Pending)
+            if (approval == DdlApprovalVerdict.Pending)
                 return new(DdlRuntimeStatus.Pending, preview,
                     "Pending DDL approval is never resumable; request a new preview.");
-            if (decision.State != DdlApprovalState.Approved
-                || string.IsNullOrWhiteSpace(decision.ApproverIdentity)
-                || string.Equals(decision.ApproverIdentity, actor.PrincipalIdentity,
-                    StringComparison.Ordinal))
+            if (approval != DdlApprovalVerdict.Approved)
                 return Deny("ddl.approval_denied", "Oracle DDL approval denied.", preview);
             if (_time.GetUtcNow() >= expires || policy != PolicyMaterial())
                 return Deny("ddl.policy_changed", "Oracle DDL approval expired or policy changed.", preview);
@@ -232,6 +228,7 @@ public sealed class OracleDdlRuntime(
 
             // This command alone crosses the irreversible Oracle DDL boundary.
             // The execution connection has no ambient or explicit transaction.
+            token.ThrowIfCancellationRequested();
             beganNative = true;
             await using (var command = Command(connection, plan.Command.Sql))
                 await command.ExecuteNonQueryAsync(token);

@@ -82,7 +82,7 @@ app.MapHsSqlAgentWebhookApprovalCallback();
 
 In the modular path the registration call itself selects the provider; `DmlApproval:Provider` is a standard-Hosting selector and is not required.
 
-`Endpoint` is the external workflow receiver. `CallbackUrl` is included in every approval request so the external workflow knows where to return an `Approved` or `Rejected` decision. HTTPS is required by default. Set `RequireHttps = false` only for controlled local development.
+`Endpoint` is the external workflow receiver. `CallbackUrl` is included in every approval request so the external workflow knows where to return an `Approved` or `Rejected` decision. HTTPS is required by default for the outbound endpoint, advertised callback URL and the actual incoming callback request. Plaintext callbacks receive HTTP 403 without redirection, before signature verification, body reading or approval completion. Callback responses are marked `Cache-Control: no-store`. The host must configure trusted proxy forwarding before routing; arbitrary forwarding headers are not proof of HTTPS. Set `RequireHttps = false` (standard Hosting: `DmlApproval:Webhook:RequireHttps`) only for controlled local development with isolated network exposure. This existing opt-out is independent of the Admin/MCP local transport option and does not itself restrict the listener or remote peer. Outbound HTTP redirects remain disabled and HTTPS uses the platform certificate validation by default.
 
 ## Outbound request
 

@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text.Json;
 
 namespace HsSqlAgent.Provider.Abstractions;
 
@@ -19,6 +20,42 @@ public abstract class SqlProviderBase :
     public IProviderErrorMapper Errors => _errors ??= new ProviderExecutionErrorMapper(DbType);
     public virtual IDmlPreviewTransactionFactory PreviewTransactions =>
         _previewTransactions ??= new ProviderDmlPreviewTransactionFactory();
+
+    // Native providers share the bounded structured transport option parser.
+    // Historical SQL Server flags were stored by the UI for every provider;
+    // keep them inert rather than silently reinterpreting existing credentials.
+    protected static bool RequiresVerifiedTls(string? extraSettings) =>
+        RequiresNativeTransport(extraSettings, "SslMode", "VerifyFull");
+
+    protected static bool RequiresNativeTransport(string? extraSettings, string option, string requiredMode)
+    {
+        if (string.IsNullOrWhiteSpace(extraSettings)) return false;
+        const string error = "ExtraSettings contains an unsupported or duplicate transport option.";
+        try
+        {
+            using var document = JsonDocument.Parse(extraSettings);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                throw new ArgumentException(error, nameof(extraSettings));
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var verified = false;
+            foreach (var property in document.RootElement.EnumerateObject())
+            {
+                if (!seen.Add(property.Name))
+                    throw new ArgumentException(error, nameof(extraSettings));
+                if (property.Name == option && property.Value.ValueKind == JsonValueKind.String &&
+                    (property.Value.GetString() == requiredMode || property.Value.GetString() == "DriverDefault"))
+                    verified = property.Value.GetString() == requiredMode;
+                else if (!(property.Name is "Encrypt" or "TrustServerCertificate" &&
+                           property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False))
+                    throw new ArgumentException(error, nameof(extraSettings));
+            }
+            return verified;
+        }
+        catch (JsonException)
+        {
+            throw new ArgumentException(error, nameof(extraSettings));
+        }
+    }
 
     public abstract string BuildConnectionString(BuildDbConnectionModelBase model);
     public abstract DbConnection CreateConnection(string? connectionString);

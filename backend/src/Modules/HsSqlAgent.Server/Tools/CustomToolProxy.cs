@@ -137,24 +137,11 @@ public class CustomToolProxy(
                     if (lease is null)
                         throw new InvalidOperationException("Server busy: maximum concurrent SQL operations reached.");
                     using var leaseCancellation = new SqlExecutionLeaseCancellation(lease, cancellationToken);
-                    QueryExecutionResult execution;
                     var securityPolicy = _securityPolicyRuntimeState.GetCurrent();
                     var allowedTables = ResolveTableWhitelist();
-                    if (_typedQueryRuntime is ITypedQueryRuntimeFacts factsRuntime)
-                    {
-                        var compiledExecution = await factsRuntime.ExecuteWithFactsAsync(
-                            provider, sqlConfig.ConnectionString, renderedSql, dbType,
-                            securityPolicy, allowedTables, leaseCancellation.Token);
-                        auditQueryFacts = compiledExecution.Facts;
-                        execution = compiledExecution.Execution;
-                    }
-                    else
-                    {
-                        auditQueryFacts = SqlCoreInspection.GetQueryFacts(renderedSql, dbType);
-                        execution = await _typedQueryRuntime.ExecuteAsync(
-                            provider, sqlConfig.ConnectionString, renderedSql, dbType,
-                            securityPolicy, allowedTables, leaseCancellation.Token);
-                    }
+                    var execution = await TypedQueryRuntime.ExecuteWithAuditFactsAsync(
+                        _typedQueryRuntime, provider, sqlConfig.ConnectionString, renderedSql, dbType,
+                        securityPolicy, allowedTables, facts => auditQueryFacts = facts, leaseCancellation.Token);
                     leaseCancellation.Token.ThrowIfCancellationRequested();
                     queryReturnedRows = execution.RowCount;
                     result = JsonSerializer.Serialize(execution.Rows);
@@ -231,7 +218,7 @@ public class CustomToolProxy(
                                     : null,
                                 Definition = DescribeDml(parsedDml, auditApprovalRequestId)
                             },
-                            outcomeUnknown ? dmlExecution.Result : $"Type: {tool.Type}",
+                            outcomeUnknown ? McpErrorResponsePolicy.SafeDmlUnknownOutcomeMessage : $"Type: {tool.Type}",
                             CancellationToken.None));
                 }
 
@@ -256,7 +243,12 @@ public class CustomToolProxy(
                             ApprovalStatus = approvalStatus,
                             Definition = DescribeDml(parsedDml, auditApprovalRequestId)
                         },
-                        result,
+                        dmlExecution.ApprovalDecision switch
+                        {
+                            DmlApprovalDecision.Pending => "DML approval is pending external review.",
+                            DmlApprovalDecision.Rejected => "DML execution cancelled by approval provider.",
+                            _ => McpErrorResponsePolicy.ForDmlFlowFailure(dmlExecution.ErrorCode, dmlExecution.ErrorStage, dmlExecution.Retryable).Message
+                        },
                         cancellationToken);
                     if (dmlExecution.ApprovalDecision is DmlApprovalDecision.Pending or DmlApprovalDecision.Rejected)
                         return result;
@@ -299,6 +291,9 @@ public class CustomToolProxy(
         catch (Exception ex)
         {
             auditQueryFacts ??= SqlCoreInspection.TryGetQueryFactsFromException(ex);
+            var surface = string.Equals(tool?.Type, "DML", StringComparison.OrdinalIgnoreCase)
+                ? McpErrorSurface.Dml : McpErrorSurface.Query;
+            var external = McpErrorResponsePolicy.Classify(ex, surface);
             await McpErrorResponsePolicy.TryAuditFailureAsync(() => _auditService.WriteEventAsync(
                 $"mcp.{_name}.executed",
                 _name,
@@ -319,11 +314,8 @@ public class CustomToolProxy(
                         ? DescribeQuery(renderedSql, auditQueryDialect.Value, auditQueryFacts)
                         : auditDml == null ? null : DescribeDml(auditDml, auditApprovalRequestId)
                 },
-                ex.Message,
+                external.Message,
                 cancellationToken));
-            var surface = string.Equals(tool?.Type, "DML", StringComparison.OrdinalIgnoreCase)
-                ? McpErrorSurface.Dml : McpErrorSurface.Query;
-            var external = McpErrorResponsePolicy.Classify(ex, surface);
             // Never suggest replaying a Custom DML operation just because the
             // secondary MCP call observed an error. Reconcile approval/audit first.
             return $"Error: {external.Code} ({external.Stage}): {external.Message}";
@@ -383,104 +375,30 @@ public class CustomToolProxy(
         {
             StatementCount = parsedDml.Count,
             ApprovalRequestId = approvalRequestId,
-            Statements = parsedDml.Statements.Select((statement, index) =>
-            {
-                var table = statement.Statement switch
-                {
-                    UpdateStatement update => IdentifierText(update.Target.Name),
-                    DeleteStatement delete => IdentifierText(delete.Target.Name),
-                    InsertStatement insert => IdentifierText(insert.Target.Name),
-                    _ => "unknown"
-                };
-                var fields = statement.Statement switch
-                {
-                    UpdateStatement updateStatement => updateStatement.Assignments
-                        .Select(assignment => IdentifierText(assignment.Column)).ToArray(),
-                    InsertStatement insertStatement => insertStatement.Columns.Select(IdentifierText).ToArray(),
-                    _ => []
-                };
-                var hasWhere = statement.Statement switch
-                {
-                    UpdateStatement update => update.Predicate is not null,
-                    DeleteStatement delete => delete.Predicate is not null,
-                    _ => false
-                };
-                return new
-                {
-                    Index = index + 1,
-                    Operation = DmlOperationName(statement),
-                    TableName = table,
-                    ValueFields = fields,
-                    HasWhere = hasWhere
-                };
-            }).ToArray()
+            Statements = DmlAuditStatement.DescribeBatch(parsedDml)
+                .Select(statement => statement with { Operation = statement.Operation.ToLowerInvariant() })
+                .ToArray()
         });
 
     private static string DmlOperationName(ParsedDmlBatch parsedDml) =>
-        parsedDml.Count == 1 ? DmlOperationName(parsedDml.Statements[0]) : "transaction";
-
-    private static string DmlOperationName(ParsedStatement parsedDml) => parsedDml.Statement switch
-    {
-        UpdateStatement => "update",
-        DeleteStatement => "delete",
-        InsertStatement => "insert",
-        _ => parsedDml.Statement.GetType().Name.ToLowerInvariant()
-    };
-
-    private static string IdentifierText(SqlIdentifier identifier) =>
-        string.Join('.', identifier.Parts.Select(part => part.Value));
+        parsedDml.Count == 1
+            ? DmlAuditStatement.DescribeTarget(parsedDml.Statements[0]).Operation.ToLowerInvariant()
+            : "transaction";
 
     private SqlRuntimeConfig ResolveSqlConfig()
-    {
-        var httpContext = _httpContextAccessor.HttpContext;
-        if (httpContext != null)
-        {
-            var provider = httpContext.Items[McpContextItemKeys.SqlProvider]?.ToString();
-            var connectionString = httpContext.Items[McpContextItemKeys.SqlConnectionString]?.ToString();
-            if (!string.IsNullOrWhiteSpace(provider) && !string.IsNullOrWhiteSpace(connectionString))
-                return new SqlRuntimeConfig { Provider = provider, ConnectionString = connectionString };
-        }
-        return new SqlRuntimeConfig();
-    }
+        => McpToolRequestContext.ResolveSqlConfig(_httpContextAccessor.HttpContext);
 
     private int? ResolveDbManagementId()
-    {
-        var context = _httpContextAccessor.HttpContext;
-        return context?.Items.TryGetValue(McpContextItemKeys.DbManagementId, out var value) == true
-               && value is int id ? id : null;
-    }
+        => McpToolRequestContext.ResolveId(_httpContextAccessor.HttpContext, McpContextItemKeys.DbManagementId);
 
     private int? ResolveAccessKeyId()
-    {
-        var context = _httpContextAccessor.HttpContext;
-        return context?.Items.TryGetValue(McpContextItemKeys.AccessKeyId, out var value) == true
-               && value is int id ? id : null;
-    }
+        => McpToolRequestContext.ResolveId(_httpContextAccessor.HttpContext, McpContextItemKeys.AccessKeyId);
 
     private HashSet<string>? ResolveTableWhitelist()
-    {
-        var context = _httpContextAccessor.HttpContext
-            ?? throw new UnauthorizedAccessException("MCP table authorization context is missing.");
-        if (!context.Items.TryGetValue(McpContextItemKeys.TableWhitelist, out var whitelistValue))
-            throw new UnauthorizedAccessException("MCP table authorization context is missing.");
-        var tableWhitelist = whitelistValue?.ToString();
-        if (string.IsNullOrWhiteSpace(tableWhitelist)) return null;
-        return tableWhitelist.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-    }
+        => McpToolRequestContext.ResolveTableWhitelist(_httpContextAccessor.HttpContext);
 
     private void ValidateToolAccess()
-    {
-        var context = _httpContextAccessor.HttpContext
-            ?? throw new UnauthorizedAccessException("MCP tool authorization context is missing.");
-        if (!context.Items.TryGetValue(McpContextItemKeys.AllowedTools, out var allowedToolsValue))
-            throw new UnauthorizedAccessException("MCP tool authorization context is missing.");
-        var allowedTools = allowedToolsValue?.ToString();
-        if (string.IsNullOrWhiteSpace(allowedTools)) return;
-        if (!allowedTools.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Any(x => string.Equals(x, _name, StringComparison.OrdinalIgnoreCase)))
-            throw new UnauthorizedAccessException($"API key does not have permission to use tool: {_name}");
-    }
+        => McpToolRequestContext.ValidateToolAccess(_httpContextAccessor.HttpContext, _name);
 }
 
 internal interface IDmlApprovalClient

@@ -4,8 +4,10 @@ using Auth.Service.Interfaces;
 using Auth.Service.Models;
 using Auth.Service.Services;
 using HsSqlAgent.Server.Authorization;
+using HsSqlAgent.Server.Extensions;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace HsSqlAgent.Server.Middleware;
 
@@ -31,6 +33,17 @@ public class TokenRevocationMiddleware(RequestDelegate next)
                 context.User = builtInAuthentication.Principal;
         }
 
+        await ValidatePrincipalAsync(context, revocationService, authContext, authRuntimeStateCache);
+    }
+
+    // The controller-scoped filter has already authenticated the explicit
+    // HsSqlAgent scheme. Do not re-authenticate a different scheme here.
+    internal async Task ValidatePrincipalAsync(
+        HttpContext context,
+        ITokenRevocationService revocationService,
+        IAuthContext authContext,
+        IAuthRuntimeStateCache? authRuntimeStateCache)
+    {
         var jti = context.User.FindFirst(JwtRegisteredClaimNames.Jti)?.Value;
 
         if (!string.IsNullOrWhiteSpace(jti) && await revocationService.IsRevokedAsync(jti))
@@ -56,6 +69,12 @@ public class TokenRevocationMiddleware(RequestDelegate next)
             }
 
             var now = DateTime.UtcNow;
+            // The durable session's creation time survives token rotation.
+            // The browser cookie scheme has its own expiry/revocation policy.
+            var cutoff = context.User.Identity?.AuthenticationType == HsSqlAgentAuthenticationSchemes.BrowserSession
+                ? null
+                : (context.RequestServices?.GetService(typeof(IOptions<JwtSettings>)) as IOptions<JwtSettings>)
+                    ?.Value.BearerSessionNotBeforeUtc?.UtcDateTime;
             if (authRuntimeStateCache is not null)
             {
                 var authState = await authRuntimeStateCache.GetOrLoadAsync(
@@ -85,7 +104,8 @@ public class TokenRevocationMiddleware(RequestDelegate next)
                 }
                 if (!authState.ActiveSessions.Any(session =>
                         session.Id == sessionId &&
-                        session.ExpiresAt > now))
+                        session.ExpiresAt > now &&
+                        (!cutoff.HasValue || session.CreatedAt >= cutoff.Value)))
                 {
                     await WriteAuthFailureAsync(context, "session_expired", "This session expired or was revoked.");
                     return;
@@ -103,7 +123,8 @@ public class TokenRevocationMiddleware(RequestDelegate next)
                         SessionIsActive = member.AuthSessions.Any(session =>
                             session.Id == sessionId &&
                             session.RevokedAt == null &&
-                            session.ExpiresAt > now)
+                            session.ExpiresAt > now &&
+                            (!cutoff.HasValue || session.CreatedAt >= cutoff.Value))
                     })
                     .FirstOrDefaultAsync(context.RequestAborted);
 
@@ -129,14 +150,20 @@ public class TokenRevocationMiddleware(RequestDelegate next)
                 }
             }
 
+            var prefix = (context.RequestServices?.GetService(typeof(HsSqlAgentRegistrationState)) as HsSqlAgentRegistrationState)?.MountPrefix ?? string.Empty;
             var passwordChangeRequired = context.User.FindFirst(AuthService.PasswordChangeRequiredClaim)?.Value;
-            var passwordChangePath = context.Request.Path.Equals("/api/auth/account/password", StringComparison.OrdinalIgnoreCase);
+            var passwordChangePath = context.Request.Path.Equals(prefix + "/api/auth/account/password", StringComparison.OrdinalIgnoreCase);
             var accountReadPath = HttpMethods.IsGet(context.Request.Method) &&
-                                  context.Request.Path.Equals("/api/auth/account", StringComparison.OrdinalIgnoreCase);
-            var signOutPath = context.Request.Path.Equals("/api/auth/sign-out", StringComparison.OrdinalIgnoreCase);
-            var mfaPath = context.Request.Path.StartsWithSegments("/api/auth/mfa");
+                                  context.Request.Path.Equals(prefix + "/api/auth/account", StringComparison.OrdinalIgnoreCase);
+            var signOutPath = context.Request.Path.Equals(prefix + "/api/auth/sign-out", StringComparison.OrdinalIgnoreCase);
+            var mfaPath = context.Request.Path.StartsWithSegments(prefix + "/api/auth/mfa");
+            var browserSessionPath = context.User.Identity?.AuthenticationType == HsSqlAgentAuthenticationSchemes.BrowserSession &&
+                ((HttpMethods.IsGet(context.Request.Method) &&
+                  context.Request.Path.Equals(prefix + "/api/auth/browser/session", StringComparison.OrdinalIgnoreCase)) ||
+                 (HttpMethods.IsPost(context.Request.Method) &&
+                  context.Request.Path.Equals(prefix + "/api/auth/browser/sign-out", StringComparison.OrdinalIgnoreCase)));
             if (string.Equals(passwordChangeRequired, "true", StringComparison.OrdinalIgnoreCase) &&
-                !passwordChangePath && !accountReadPath && !mfaPath && !signOutPath)
+                !passwordChangePath && !accountReadPath && !mfaPath && !signOutPath && !browserSessionPath)
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 await context.Response.WriteAsJsonAsync(new
@@ -149,7 +176,7 @@ public class TokenRevocationMiddleware(RequestDelegate next)
 
             var mfaEnrollmentRequired = context.User.FindFirst(AuthService.MfaEnrollmentRequiredClaim)?.Value;
             if (string.Equals(mfaEnrollmentRequired, "true", StringComparison.OrdinalIgnoreCase) &&
-                !mfaPath && !passwordChangePath && !accountReadPath && !signOutPath)
+                !mfaPath && !passwordChangePath && !accountReadPath && !signOutPath && !browserSessionPath)
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 await context.Response.WriteAsJsonAsync(new

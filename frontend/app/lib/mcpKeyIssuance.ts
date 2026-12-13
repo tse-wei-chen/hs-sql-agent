@@ -236,3 +236,16 @@ export function createMcpOnboardingSnippets(
     genericHttp: JSON.stringify(genericServer, null, 2),
   };
 }
+
+// An explicit stale or malformed context must not silently target a different database.
+export function resolveInitialDatabaseSelection(
+  context: unknown,
+  registeredDatabaseIds: readonly number[],
+): number | null {
+  if (context === undefined) {
+    return registeredDatabaseIds.length === 1 ? registeredDatabaseIds[0] ?? null : null;
+  }
+  if (typeof context !== "string" || !/^[1-9][0-9]*$/.test(context)) return null;
+  const id = Number(context);
+  return Number.isSafeInteger(id) && registeredDatabaseIds.includes(id) ? id : null;
+}

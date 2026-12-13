@@ -1,7 +1,9 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Admin.Service.Data;
 using Admin.Service.Data.Entites;
 using Admin.Service.Interfaces;
 using Admin.Service.Models;
@@ -11,6 +13,7 @@ using HsSqlAgent.SqlCore.SqlParsing;
 using HsSqlAgent.Server.Authorization;
 using HsSqlAgent.Server.Models;
 using HsSqlAgent.Server.Services;
+using HsSqlAgent.Server.Tools;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -20,17 +23,43 @@ namespace HsSqlAgent.Server.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class CustomSqlToolController(
-    ICustomSqlToolService toolService,
-    IAuditService auditService,
-    ISqlCompileEvidenceObserver? compileEvidenceObserver = null) : ControllerBase
+public class CustomSqlToolController : ControllerBase
 {
+    private readonly ICustomSqlToolService toolService;
+    private readonly IAuditService auditService;
+    private readonly ISqlCompileEvidenceObserver? compileEvidenceObserver;
+    private readonly TypedDmlRuntime? typedDmlRuntime;
+
+    // Preserve the existing CLR constructor for embedders.
+    public CustomSqlToolController(
+        ICustomSqlToolService toolService,
+        IAuditService auditService,
+        ISqlCompileEvidenceObserver? compileEvidenceObserver)
+        : this(toolService, auditService, compileEvidenceObserver, null)
+    {
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public CustomSqlToolController(
+        ICustomSqlToolService toolService,
+        IAuditService auditService,
+        ISqlCompileEvidenceObserver? compileEvidenceObserver = null,
+        TypedDmlRuntime? typedDmlRuntime = null)
+    {
+        this.toolService = toolService;
+        this.auditService = auditService;
+        this.compileEvidenceObserver = compileEvidenceObserver;
+        this.typedDmlRuntime = typedDmlRuntime;
+    }
+
+    [ManagementApiOperation]
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<CustomSqlTool>), StatusCodes.Status200OK)]
     [HasPermission("/runtime/custom-tools", "view")]
     public async Task<IActionResult> GetAllTools()
         => Ok(await toolService.GetAllToolsAsync());
 
+    [ManagementApiOperation]
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -41,6 +70,209 @@ public class CustomSqlToolController(
         return tool == null ? NotFound() : Ok(tool);
     }
 
+    [ManagementApiOperation]
+    [HttpGet("templates")]
+    [ProducesResponseType(typeof(IReadOnlyList<CustomToolTemplateDefinition>), StatusCodes.Status200OK)]
+    [HasPermission("/runtime/custom-tools", "view")]
+    public IActionResult GetTemplates()
+        => Ok(CustomToolTemplateDefinition.GetCatalog());
+
+    [ManagementApiOperation]
+    [HttpGet("{id:int}/export")]
+    [ProducesResponseType(typeof(PortableCustomToolDefinition), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [HasPermission("/runtime/custom-tools", "view")]
+    public async Task<IActionResult> Export(int id, [FromQuery] int? revisionId, CancellationToken cancellationToken)
+    {
+        var tool = await toolService.GetToolByIdAsync(id);
+        if (tool == null) return NotFound();
+        if (revisionId.HasValue)
+        {
+            var revision = (await toolService.GetRevisionsAsync(id, cancellationToken))
+                .FirstOrDefault(x => x.Id == revisionId.Value);
+            if (revision == null) return NotFound();
+            tool = new CustomSqlTool
+            {
+                Name = revision.Name, Description = revision.Description, Type = revision.Type,
+                SqlTemplate = revision.SqlTemplate, ParametersJson = revision.ParametersJson
+            };
+        }
+
+        try
+        {
+            var definition = PortableCustomToolDefinition.FromTool(tool);
+            Response.Headers.CacheControl = "no-store";
+            return Ok(definition);
+        }
+        catch (Exception error) when (error is InvalidOperationException or JsonException or ArgumentException)
+        {
+            return BadRequest(new { error = "The saved definition cannot be exported in portable format version 1." });
+        }
+    }
+
+    [ManagementApiOperation]
+    [HttpPost("import")]
+    [RequestSizeLimit(2 * 1024 * 1024)]
+    [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [HasPermission("/runtime/custom-tools", "create")]
+    public async Task<IActionResult> Import(
+        [FromBody] ImportCustomToolRequest request,
+        [FromServices] ISecurityPolicyRuntimeState securityPolicyRuntimeState,
+        [FromServices] IDbManagementService dbManagementService,
+        CancellationToken cancellationToken)
+    {
+        if (request.DbManagementId <= 0 || request.Definition == null)
+            return BadRequest(new { error = "A destination database and portable definition are required." });
+        CustomSqlTool draft;
+        try
+        {
+            draft = request.Definition.ToDraft(request.DbManagementId);
+        }
+        catch (Exception error) when (error is InvalidOperationException or JsonException or ArgumentException)
+        {
+            return BadRequest(new { error = "Invalid or unsupported portable tool definition." });
+        }
+        var validationError = await ValidateDefinitionAsync(draft, securityPolicyRuntimeState.GetCurrent(),
+            dbManagementService, compileEvidenceObserver, cancellationToken);
+        if (validationError != null) return BadRequest(validationError);
+
+        // Creating a new draft is the only mutation. No imported IDs, grants,
+        // lifecycle state, execution, or publication are accepted.
+        var created = await toolService.CreateToolAsync(draft);
+        await auditService.WriteLogAsync("tool.custom.imported", created.Id.ToString(), "success",
+            $"Name: {created.Name}; DB: {created.DbManagementId}");
+        return CreatedAtAction(nameof(GetTool), new { id = created.Id }, created);
+    }
+
+    [ManagementApiOperation(ScopedGitOps = true)]
+    [HttpPost("{id:int}/gitops/plan")]
+    [RequestSizeLimit(2 * 1024 * 1024)]
+    [ProducesResponseType(typeof(CustomToolGitOpsPlan), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [HasPermission("/runtime/custom-tools", "view")]
+    public Task<IActionResult> PlanGitOps(
+        int id, [FromBody] CustomToolGitOpsRequest request,
+        [FromServices] IAdminContext context,
+        [FromServices] ISecurityPolicyRuntimeState policy,
+        [FromServices] IDbManagementService databases,
+        CancellationToken cancellationToken)
+        => ReconcileDraftAsync(id, request, context, policy, databases, false, cancellationToken);
+
+    [ManagementApiOperation(ScopedGitOps = true)]
+    [HttpPost("{id:int}/gitops/apply")]
+    [RequestSizeLimit(2 * 1024 * 1024)]
+    [ProducesResponseType(typeof(CustomToolGitOpsPlan), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [HasPermission("/runtime/custom-tools", "edit")]
+    public Task<IActionResult> ApplyGitOps(
+        int id, [FromBody] CustomToolGitOpsRequest request,
+        [FromServices] IAdminContext context,
+        [FromServices] ISecurityPolicyRuntimeState policy,
+        [FromServices] IDbManagementService databases,
+        CancellationToken cancellationToken)
+        => ReconcileDraftAsync(id, request, context, policy, databases, true, cancellationToken);
+
+    private async Task<IActionResult> ReconcileDraftAsync(
+        int id, CustomToolGitOpsRequest request, IAdminContext context,
+        ISecurityPolicyRuntimeState policy, IDbManagementService databases,
+        bool apply, CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (request.DbManagementId <= 0 || request.Definition == null ||
+            (apply && (request.PlanToken == null || request.PlanToken.Length != 64)))
+            return BadRequest(new { error = "An explicit destination, definition and (for apply) reviewed plan token are required." });
+
+        var scoped = HttpContext.Items.TryGetValue(typeof(ValidManagementApiKey), out var authority)
+            ? authority as ValidManagementApiKey : null;
+        if (scoped != null && !scoped.DatabaseIds.Contains(request.DbManagementId))
+            return StatusCode(StatusCodes.Status403Forbidden);
+
+        var query = context.CustomSqlTools.AsNoTracking();
+        if (scoped != null)
+            query = query.Include(x => x.PublishedRevision);
+        var current = await query.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        // Authorize the persisted resource before returning binding mismatch,
+        // draft content, or even the published revision identifier.
+        if (scoped != null &&
+            (current is null || current.DbManagementId is not int currentDbId ||
+             !scoped.DatabaseIds.Contains(currentDbId) ||
+             (current.PublishedRevisionId.HasValue &&
+              (current.PublishedRevision is not { } revision ||
+               revision.CustomSqlToolId != current.Id ||
+               !scoped.DatabaseIds.Contains(revision.DbManagementId)))))
+            return StatusCode(StatusCodes.Status403Forbidden);
+        if (current == null) return NotFound();
+        if (current.DbManagementId != request.DbManagementId ||
+            !string.Equals(current.Name, request.Definition.Name, StringComparison.Ordinal))
+            return Conflict(new { error = "The existing tool name or database binding does not match the manifest." });
+
+        PortableCustomToolDefinition before;
+        PortableCustomToolDefinition desired;
+        CustomSqlTool draft;
+        try
+        {
+            before = PortableCustomToolDefinition.FromTool(current);
+            desired = PortableCustomToolDefinition.FromTool(request.Definition.ToDraft(request.DbManagementId));
+            draft = desired.ToDraft(request.DbManagementId);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or JsonException or ArgumentException)
+        {
+            return BadRequest(new { error = "The current or desired definition is not portable format version 1." });
+        }
+
+        var validationError = await ValidateDefinitionAsync(draft, policy.GetCurrent(), databases,
+            compileEvidenceObserver, cancellationToken);
+        if (validationError != null) return BadRequest(validationError);
+
+        var beforeJson = JsonSerializer.Serialize(before);
+        var desiredJson = JsonSerializer.Serialize(desired);
+        // Include raw persisted fields as well as the desired definition. The
+        // token is an optimistic concurrency fingerprint, not a credential.
+        var token = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            current.Id, current.DbManagementId, current.Name, current.Description, current.Type,
+            current.SqlTemplate, current.ParametersJson, current.Status, current.PublishedRevisionId,
+            current.PublishedIdentity, current.CreatedAt, current.LastModifiedAt, Desired = desiredJson
+        })));
+        var plan = new CustomToolGitOpsPlan(id, request.DbManagementId,
+            beforeJson == desiredJson ? "NoChange" : "UpdateDraft", token, before, desired,
+            current.Status, current.PublishedRevisionId);
+        if (!apply) return Ok(plan);
+        if (!string.Equals(token, request.PlanToken, StringComparison.Ordinal))
+            return Conflict(new { error = "The reviewed plan is stale or the desired definition changed. Plan again." });
+        if (plan.Action == "NoChange") return Ok(plan);
+
+        // A single conditional relational UPDATE closes the read/write gap;
+        // no tracked entity update, revision pointer, grant or lifecycle write.
+        var updated = await context.CustomSqlTools.Where(x =>
+                x.Id == current.Id && x.DbManagementId == current.DbManagementId &&
+                x.Name == current.Name && x.Description == current.Description &&
+                x.Type == current.Type && x.SqlTemplate == current.SqlTemplate &&
+                x.ParametersJson == current.ParametersJson && x.Status == current.Status &&
+                x.PublishedRevisionId == current.PublishedRevisionId &&
+                x.PublishedIdentity == current.PublishedIdentity &&
+                x.CreatedAt == current.CreatedAt && x.LastModifiedAt == current.LastModifiedAt)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(x => x.Description, draft.Description)
+                .SetProperty(x => x.Type, draft.Type)
+                .SetProperty(x => x.SqlTemplate, draft.SqlTemplate)
+                .SetProperty(x => x.ParametersJson, draft.ParametersJson)
+                .SetProperty(x => x.LastModifiedAt, (DateTime?)DateTime.UtcNow), cancellationToken);
+        if (updated != 1)
+            return Conflict(new { error = "The draft changed concurrently. Plan again." });
+
+        await auditService.WriteLogAsync("tool.custom.gitops-applied", id.ToString(), "success",
+            $"Name: {current.Name}; DB: {current.DbManagementId}", cancellationToken);
+        return Ok(plan);
+    }
+
+    [ManagementApiOperation]
     [HttpPost]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -57,6 +289,7 @@ public class CustomSqlToolController(
         return CreatedAtAction(nameof(GetTool), new { id = created.Id }, created);
     }
 
+    [ManagementApiOperation]
     [HttpPut("{id}")]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -76,6 +309,7 @@ public class CustomSqlToolController(
         return Ok(updated);
     }
 
+    [ManagementApiOperation]
     [HttpDelete("{id}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -88,6 +322,7 @@ public class CustomSqlToolController(
         return NoContent();
     }
 
+    [ManagementApiOperation]
     [HttpGet("{id}/revisions")]
     [ProducesResponseType(typeof(IReadOnlyList<CustomSqlToolRevision>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -97,6 +332,7 @@ public class CustomSqlToolController(
             ? NotFound()
             : Ok(await toolService.GetRevisionsAsync(id, cancellationToken));
 
+    [ManagementApiOperation]
     [HttpGet("{id}/impact")]
     [ProducesResponseType(typeof(CustomSqlToolImpact), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -107,6 +343,7 @@ public class CustomSqlToolController(
         return impact == null ? NotFound() : Ok(impact);
     }
 
+    [ManagementApiOperation]
     [HttpPost("{id}/publish")]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -138,7 +375,8 @@ public class CustomSqlToolController(
         }
         catch (InvalidOperationException ex)
         {
-            return Conflict(new { error = ex.Message });
+            return Conflict(new { error = ex.Message == "A database binding is required before publishing."
+                ? "A database binding is required before publishing." : "Tool publication failed. Reload its current state." });
         }
         catch (DbUpdateException)
         {
@@ -146,6 +384,7 @@ public class CustomSqlToolController(
         }
     }
 
+    [ManagementApiOperation]
     [HttpPost("{id}/disable")]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -158,6 +397,7 @@ public class CustomSqlToolController(
         return Ok(disabled);
     }
 
+    [ManagementApiOperation]
     [HttpPost("{id}/rollback/{revisionId}")]
     [ProducesResponseType(typeof(CustomSqlTool), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -194,13 +434,13 @@ public class CustomSqlToolController(
                 $"Source revision: {revisionId}");
             return Ok(rolledBack);
         }
-        catch (KeyNotFoundException ex)
+        catch (KeyNotFoundException)
         {
-            return NotFound(new { error = ex.Message });
+            return NotFound(new { error = "The requested revision does not belong to this tool." });
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
-            return Conflict(new { error = ex.Message });
+            return Conflict(new { error = "Tool rollback failed. Reload its current state." });
         }
         catch (DbUpdateException)
         {
@@ -263,10 +503,21 @@ public class CustomSqlToolController(
             compileEvidenceObserver?.Observe(queryCommand.CompileEvidence);
             return null;
         }
-        catch (Exception ex) when (ex is SqlParseException or ArgumentException or InvalidOperationException or JsonException or NotSupportedException)
+        catch (Exception ex) when (ex is SqlParseException or ArgumentException or InvalidOperationException or JsonException or NotSupportedException or UnauthorizedAccessException)
         {
             compileEvidenceObserver?.Observe(ex);
-            return new { error = "SQL template validation failed.", detail = ex.Message };
+            var classified = McpErrorResponsePolicy.Classify(ex, IsDml(tool) ? McpErrorSurface.Dml : McpErrorSurface.Query);
+            var detail = SqlExplainModelMapper.SafeDiagnosticMessage(classified.Code, classified.Message);
+            // These exact literals are compiler-owned policy diagnostics; no arbitrary exception text is returned.
+            detail = ex.Message switch
+            {
+                "Security policy denies UPDATE without WHERE." => "Security policy denies UPDATE without WHERE.",
+                "Security policy denies DELETE without WHERE." => "Security policy denies DELETE without WHERE.",
+                "Security policy requires a selective mutation predicate; this WHERE expression is provably TRUE for every row. Explicit full-table authorization is required." =>
+                    "Security policy requires a selective mutation predicate; this WHERE expression is provably TRUE for every row. Explicit full-table authorization is required.",
+                _ => detail
+            };
+            return new { error = "SQL template validation failed.", detail, code = classified.Code, stage = classified.Stage };
         }
     }
 
@@ -288,7 +539,7 @@ public class CustomSqlToolController(
         }
         catch (Exception ex) when (ex is InvalidOperationException or JsonException)
         {
-            return new { error = "Parameter schema validation failed.", detail = ex.Message };
+            return new { error = "Parameter schema validation failed.", detail = "Review the parameter names, types and JSON structure." };
         }
     }
 
@@ -357,10 +608,12 @@ public class CustomSqlToolController(
                     StatusCodes.Status429TooManyRequests,
                     new { success = false, error = "Maximum concurrent SQL operations reached." });
 
+            using var leaseCancellation = new SqlExecutionLeaseCancellation(lease, cancellationToken);
+            leaseCancellation.Token.ThrowIfCancellationRequested();
+
             string result;
             if (isQuery)
             {
-                using var leaseCancellation = new SqlExecutionLeaseCancellation(lease, cancellationToken);
                 var execution = await typedQueryRuntime.ExecuteAsync(
                     provider,
                     connectionString,
@@ -374,23 +627,23 @@ public class CustomSqlToolController(
             }
             else
             {
-                var parsedBatch = CoreDmlBatchTextParser.ParseDmlBatch(sql, dbType);
-                foreach (var statement in parsedBatch.Statements)
-                    TypedDmlRuntime.EnsureSupportedStatement(statement.Statement);
-
                 var approvalContext = DmlApprovalExecutionContextResolver.FromAdmin(
                     User,
                     tool.DbManagementId.Value,
                     dbType,
                     dbPwd.Database);
-                var session = await new TypedDmlRuntime().PreviewTransactionAsync(
+                // Use the configured validation dependencies, without enrolling
+                // this diagnostic request in the production approval store.
+                var runtime = typedDmlRuntime ?? new TypedDmlRuntime(compileEvidenceObserver: compileEvidenceObserver);
+                var session = await runtime.PreviewForInspectionAsync(
                     provider,
                     connectionString,
-                    parsedBatch,
+                    sql,
+                    dbType,
                     runtimePolicy,
-                    allowedTables: null,
                     approvalContext,
-                    cancellationToken);
+                    leaseCancellation.Token);
+                leaseCancellation.Token.ThrowIfCancellationRequested();
 
                 if (session.Statements.Length == 1)
                 {
@@ -423,6 +676,7 @@ public class CustomSqlToolController(
                 }
             }
 
+            leaseCancellation.Token.ThrowIfCancellationRequested();
             await auditService.WriteLogAsync(
                 "tool.custom.test-executed",
                 tool.Id.ToString(),
@@ -431,15 +685,20 @@ public class CustomSqlToolController(
                 cancellationToken);
             return Ok(new { success = true, data = result });
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            await auditService.WriteLogAsync(
+            var failure = McpErrorResponsePolicy.Classify(ex, isDml ? McpErrorSurface.Dml : McpErrorSurface.Query);
+            await McpErrorResponsePolicy.TryAuditFailureAsync(() => auditService.WriteLogAsync(
                 "tool.custom.test-executed",
                 tool.Id.ToString(),
                 "failed",
-                $"Type: {tool.Type}; DB: {tool.DbManagementId}; Error: {ex.GetType().Name}",
-                cancellationToken);
-            return Ok(new { success = false, error = ex.Message });
+                $"Type: {tool.Type}; DB: {tool.DbManagementId}; Error: {failure.Code}",
+                cancellationToken));
+            return Ok(new { success = false, error = failure.Message, code = failure.Code, retryable = !isDml && failure.Retryable });
         }
     }
 

@@ -165,10 +165,11 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
+    [InlineData(true, false)] // Fence: UNIQUE(REQUEST_ID, ENTRY_KIND)
+    [InlineData(true, true)] // Fence: UNIQUE(EVIDENCE_FINGERPRINT)
+    [InlineData(false, true)] // Witness: UNIQUE(EVIDENCE_FINGERPRINT)
     public virtual async Task TargetFence_RealProvider_WrongUniqueColumnCannotPassReadiness(
-        bool compositeFenceKey)
+        bool fenceKey, bool fingerprintKey)
     {
         await WithTargetFenceTablesAsync(async (connectionString, table, provider, token) =>
         {
@@ -187,10 +188,11 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
             count.CommandText = "SELECT COUNT(*) FROM HS_SQL_AGENT_DML_WITNESS";
             Assert.Equal(0L, Convert.ToInt64(await count.ExecuteScalarAsync(token)));
             Assert.Equal(0L, await CountTargetFenceRowsAsync(connection, table, token));
-        }, enforceFencePrimaryKey: !compositeFenceKey,
-           enforceWitnessPrimaryKey: compositeFenceKey,
-           compositeFenceUniqueKey: compositeFenceKey,
-           fingerprintWitnessUniqueKey: !compositeFenceKey);
+        }, enforceFencePrimaryKey: !fenceKey,
+           enforceWitnessPrimaryKey: fenceKey,
+           compositeFenceUniqueKey: fenceKey && !fingerprintKey,
+           fingerprintWitnessUniqueKey: !fenceKey,
+           fingerprintFenceUniqueKey: fenceKey && fingerprintKey);
     }
 
     private sealed class ReadinessRejectedWitness : IDmlTargetCommitWitness
@@ -631,7 +633,8 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
         bool enforceFencePrimaryKey = true,
         bool enforceWitnessPrimaryKey = true,
         bool compositeFenceUniqueKey = false,
-        bool fingerprintWitnessUniqueKey = false)
+        bool fingerprintWitnessUniqueKey = false,
+        bool fingerprintFenceUniqueKey = false)
     {
         var provider = Strategy.DbType;
         var token = TestContext.Current.CancellationToken;
@@ -652,7 +655,9 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
         var witnessKey = enforceWitnessPrimaryKey ? " PRIMARY KEY" : string.Empty;
         var fenceExtra = compositeFenceUniqueKey
             ? ", CONSTRAINT UK_FENCE_REQUEST_KIND UNIQUE (REQUEST_ID, ENTRY_KIND)"
-            : string.Empty;
+            : fingerprintFenceUniqueKey
+                ? ", CONSTRAINT UK_FENCE_FINGERPRINT UNIQUE (EVIDENCE_FINGERPRINT)"
+                : string.Empty;
         var witnessExtra = fingerprintWitnessUniqueKey
             ? ", CONSTRAINT UK_WITNESS_FINGERPRINT UNIQUE (EVIDENCE_FINGERPRINT)"
             : string.Empty;

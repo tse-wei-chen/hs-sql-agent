@@ -147,17 +147,13 @@ public sealed class MySqlDdlRuntime(
                 return Deny("ddl.approval_provider_failed",
                     "Independent MySQL DDL approval failed.", preview);
             }
-            if (decision is null
-                || !string.Equals(decision.RequestId, requestId, StringComparison.Ordinal)
-                || !string.Equals(decision.ApprovalFingerprint, fingerprint, StringComparison.Ordinal))
+            var approval = DdlApprovalDecisionPolicy.Evaluate(decision, requestId, fingerprint, actor.PrincipalIdentity);
+            if (approval == DdlApprovalVerdict.Mismatch)
                 return Deny("ddl.approval_mismatch", "DDL approval fingerprint mismatch.", preview);
-            if (decision.State == DdlApprovalState.Pending)
+            if (approval == DdlApprovalVerdict.Pending)
                 return new(DdlRuntimeStatus.Pending, preview,
                     "Pending DDL approval cannot be resumed; request a new preview.");
-            if (decision.State != DdlApprovalState.Approved
-                || string.IsNullOrWhiteSpace(decision.ApproverIdentity)
-                || string.Equals(decision.ApproverIdentity, actor.PrincipalIdentity,
-                    StringComparison.Ordinal))
+            if (approval != DdlApprovalVerdict.Approved)
                 return Deny("ddl.approval_denied", "Independent DDL approval denied.", preview);
             if (_time.GetUtcNow() >= expires || policy != PolicyMaterial())
                 return Deny("ddl.policy_changed", "MySQL approval expired or policy changed.", preview);
@@ -206,6 +202,7 @@ public sealed class MySqlDdlRuntime(
                 return Deny("ddl.schema_drift",
                     "MySQL physical metadata, identity, approval or policy changed.", preview);
 
+            cancellationToken.ThrowIfCancellationRequested();
             beganNative = true;
             await using (var command = Command(connection, plan.Command.Sql))
                 await command.ExecuteNonQueryAsync(cancellationToken);

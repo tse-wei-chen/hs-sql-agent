@@ -157,7 +157,8 @@ public class AuthService(
         var session = await _context.AuthSessions
             .FirstOrDefaultAsync(x => x.Id == sessionId && x.MemberId == memberId, cancellationToken);
         var now = DateTime.UtcNow;
-        if (session is null || session.RevokedAt is not null || session.ExpiresAt <= now)
+        if (session is null || session.RevokedAt is not null || session.ExpiresAt <= now ||
+            (_jwtSettings.BearerSessionNotBeforeUtc is { } cutoff && session.CreatedAt < cutoff.UtcDateTime))
             throw new UnauthorizedAccessException("Session is no longer valid.");
 
         if (!CryptographicOperations.FixedTimeEquals(
@@ -338,7 +339,7 @@ public class AuthService(
         var roleIds = roleInfos.Select(r => r.Id).ToList();
         var roleNames = roleInfos.Select(r => r.Name).ToList();
 
-        var permissions = await GetPermissionGrantsAsync(roleIds, cancellationToken);
+        var permissions = await GetPermissionGrantsAsync(_context, roleIds, cancellationToken);
         var requiresMfaEnrollment = !member.MfaEnabled && roleNames.Any(role =>
             _enterpriseIdentitySettings.RequireMfaForRoles.Contains(role, StringComparer.OrdinalIgnoreCase));
 
@@ -354,11 +355,11 @@ public class AuthService(
         };
     }
 
-    private async Task<IReadOnlyCollection<PermissionGrant>> GetPermissionGrantsAsync(
-        IReadOnlyCollection<int> roleIds,
+    public static async Task<IReadOnlyCollection<PermissionGrant>> GetPermissionGrantsAsync(
+        IAuthContext context, IReadOnlyCollection<int> roleIds,
         CancellationToken cancellationToken)
     {
-        var rows = await _context.PermissionActions
+        var rows = await context.PermissionActions
             .AsNoTracking()
             .Where(x => roleIds.Contains(x.RoleId))
             .Select(x => new PermissionActionGrantRow(

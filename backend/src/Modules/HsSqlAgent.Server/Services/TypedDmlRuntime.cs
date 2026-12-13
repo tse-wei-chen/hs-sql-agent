@@ -110,6 +110,36 @@ public sealed class TypedDmlRuntime(
         return parsed;
     }
 
+    // An inspection is read-only and cannot leave a consumable challenge in
+    // the host's approval store. Reuse the configured proof dependencies and
+    // clock, but keep the existing preview algorithm's challenges local.
+    internal async Task<TypedDmlTransactionApprovalSession> PreviewForInspectionAsync(
+        ISqlProvider provider,
+        string connectionString,
+        string sql,
+        SqlAgentToolType sourceDialect,
+        SecurityPolicyModel policy,
+        DmlApprovalExecutionContext approvalContext,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var inspection = new TypedDmlRuntime(
+            _timeProvider,
+            previewTransactionFactory: _previewTransactionFactory,
+            compileEvidenceObserver: _compileEvidenceObserver,
+            schemaFreshnessVerifier: _schemaFreshnessVerifier,
+            schemaSnapshotSource: _schemaSnapshotSource);
+        var parsedBatch = await inspection.ParseDmlBatchWithVerifiedRuntimeProfileAsync(
+            provider, connectionString, sql, sourceDialect, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        foreach (var statement in parsedBatch.Statements)
+            EnsureSupportedStatement(statement.Statement);
+
+        return await inspection.PreviewTransactionAsync(
+            provider, connectionString, parsedBatch, policy, allowedTables: null,
+            approvalContext, cancellationToken);
+    }
+
     public async Task<TypedDmlApprovalSession> PreviewAsync(
         ISqlProvider provider,
         string connectionString,

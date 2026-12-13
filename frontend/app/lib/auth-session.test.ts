@@ -1,62 +1,25 @@
 import { beforeEach, describe, expect, it } from "vitest"
-import {
-  authSessionRevision,
-  clearAuthSession,
-  persistAuthSession,
-} from "./auth-session"
+import { clearLegacyAuthStorage } from "./auth-session"
 
-describe("auth session storage", () => {
-  beforeEach(() => localStorage.clear())
+describe("legacy authentication cleanup", () => {
+  beforeEach(() => { localStorage.clear(); sessionStorage.clear() })
 
-  it("updates permissions and identity when a refreshed auth result includes them", () => {
-    persistAuthSession({
-      accessToken: "access-2",
-      refreshToken: "refresh-2",
-      permissions: [{ path: "/home", actions: [{ code: "view" }] }],
-      email: "operator@example.com",
-      userName: "operator",
-    })
-
-    expect(localStorage.getItem("accessToken")).toBe("access-2")
-    expect(localStorage.getItem("refreshToken")).toBe("refresh-2")
-    expect(JSON.parse(localStorage.getItem("permissions")!)).toEqual([
-      { path: "/home", actions: [{ code: "view" }] },
-    ])
-    expect(localStorage.getItem("userEmail")).toBe("operator@example.com")
-    expect(localStorage.getItem("userName")).toBe("operator")
+  it("removes all legacy authentication artifacts from both web stores", () => {
+    for (const storage of [localStorage, sessionStorage]) {
+      for (const key of ["accessToken", "refreshToken", "permissions", "userEmail", "userName", "mfaToken"])
+        storage.setItem(key, "legacy")
+      storage.setItem("theme", "dark")
+    }
+    clearLegacyAuthStorage()
+    for (const storage of [localStorage, sessionStorage]) {
+      expect(storage.length).toBe(1)
+      expect(storage.getItem("theme")).toBe("dark")
+    }
   })
 
-  it("does not erase existing optional values when a partial response omits them", () => {
-    localStorage.setItem("permissions", "[{\"path\":\"/home\"}]")
-    localStorage.setItem("userName", "existing")
-
-    persistAuthSession({ accessToken: "access-2", refreshToken: "refresh-2" })
-
-    expect(localStorage.getItem("permissions")).toBe("[{\"path\":\"/home\"}]")
-    expect(localStorage.getItem("userName")).toBe("existing")
-  })
-
-  it("clears every locally stored authentication artifact", () => {
-    persistAuthSession({
-      accessToken: "access",
-      refreshToken: "refresh",
-      permissions: [],
-      email: "operator@example.com",
-      userName: "operator",
-    })
-
-    clearAuthSession()
-
-    expect(localStorage.length).toBe(0)
-  })
-
-  it("notifies reactive permission consumers after persistence and clearing", () => {
-    const initialRevision = authSessionRevision.value
-
-    persistAuthSession({ permissions: [] })
-    expect(authSessionRevision.value).toBe(initialRevision + 1)
-
-    clearAuthSession()
-    expect(authSessionRevision.value).toBe(initialRevision + 2)
+  it("leaves another application's mounted authentication namespace untouched", () => {
+    localStorage.setItem("hs-sql-agent:/other/:accessToken", "other")
+    clearLegacyAuthStorage()
+    expect(localStorage.getItem("hs-sql-agent:/other/:accessToken")).toBe("other")
   })
 })

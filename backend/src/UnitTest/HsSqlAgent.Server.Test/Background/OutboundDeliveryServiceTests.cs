@@ -6,6 +6,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
 using System.Net;
@@ -76,8 +77,10 @@ public class OutboundDeliveryServiceTests
         Assert.StartsWith("sha256=", signature);
     }
 
-    [Fact]
-    public async Task DispatchOneAsync_ShouldMoveExhaustedDeliveryToDeadLetter()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DispatchOneAsync_ShouldMoveExhaustedDeliveryToDeadLetter(bool transportFailure)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync(TestContext.Current.CancellationToken);
@@ -104,13 +107,16 @@ public class OutboundDeliveryServiceTests
         using var provider = services.BuildServiceProvider();
         var factory = new Mock<IHttpClientFactory>();
         factory.Setup(x => x.CreateClient("operability-webhook"))
-            .Returns(new HttpClient(new RecordingHandler(_ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable))));
+            .Returns(new HttpClient(new RecordingHandler(_ => transportFailure
+                ? throw new IOException("fixture-opaque-delivery-secret")
+                : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable))));
         var settings = Options.Create(new OperabilitySettings
         {
             AlertWebhookSecret = "01234567890123456789012345678901",
             DeliveryMaxAttempts = 3
         });
-        var service = new OutboundDeliveryService(provider.GetRequiredService<IServiceScopeFactory>(), factory.Object, settings, NullLogger<OutboundDeliveryService>.Instance);
+        var logger = new Mock<ILogger<OutboundDeliveryService>>();
+        var service = new OutboundDeliveryService(provider.GetRequiredService<IServiceScopeFactory>(), factory.Object, settings, logger.Object);
 
         var dispatched = await service.DispatchOneAsync(1, TestContext.Current.CancellationToken);
 
@@ -119,7 +125,10 @@ public class OutboundDeliveryServiceTests
         var item = await verify.OutboundDeliveries.SingleAsync(TestContext.Current.CancellationToken);
         Assert.Equal("dead-letter", item.Status);
         Assert.Equal(3, item.AttemptCount);
-        Assert.NotNull(item.LastError);
+        Assert.Equal(transportFailure ? "Webhook delivery failed." : "Webhook endpoint returned an unsuccessful HTTP status.", item.LastError);
+        var log = Assert.Single(logger.Invocations, invocation => invocation.Method.Name == "Log");
+        Assert.Null(log.Arguments[3]);
+        Assert.DoesNotContain("fixture-opaque-delivery-secret", log.Arguments[2]?.ToString() ?? string.Empty);
     }
 
     [Fact]

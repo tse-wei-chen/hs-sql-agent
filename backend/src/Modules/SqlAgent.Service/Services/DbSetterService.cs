@@ -19,7 +19,7 @@ namespace SqlAgent.Service.Services
 
             try
             {
-                Common.Services.ConnectionExtraSettings.Validate(request.ExtraSettings);
+                Common.Services.ConnectionExtraSettings.Validate(request.ExtraSettings, request.SqlProvider?.ToString());
                 var provider = request.SqlProvider;
                 if (provider == null)
                     return new TestDbConnectionVM { IsSuccess = false, ErrorMessage = "Provider is null." };

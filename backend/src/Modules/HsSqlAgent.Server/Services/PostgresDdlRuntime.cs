@@ -174,16 +174,13 @@ public sealed partial class PostgresDdlRuntime(
             {
                 return Rejected("ddl.approval_cancelled", "DDL approval was cancelled.", preview);
             }
-            if (decision is null
-                || !string.Equals(decision.RequestId, requestId, StringComparison.Ordinal)
-                || !string.Equals(decision.ApprovalFingerprint, fingerprint, StringComparison.Ordinal))
+            var approval = DdlApprovalDecisionPolicy.Evaluate(decision, requestId, fingerprint, actor.PrincipalIdentity);
+            if (approval == DdlApprovalVerdict.Mismatch)
                 return Rejected("ddl.approval_mismatch", "DDL approval did not bind to the exact live schema evidence.", preview);
-            if (decision.State == DdlApprovalState.Pending)
+            if (approval == DdlApprovalVerdict.Pending)
                 return new DdlRuntimeResult(DdlRuntimeStatus.Pending, preview,
                     "DDL approval pending. This ephemeral request cannot be resumed to execute.");
-            if (decision.State != DdlApprovalState.Approved
-                || string.IsNullOrWhiteSpace(decision.ApproverIdentity)
-                || string.Equals(decision.ApproverIdentity, actor.PrincipalIdentity, StringComparison.Ordinal))
+            if (approval != DdlApprovalVerdict.Approved)
                 return Rejected("ddl.approval_denied", "DDL approval was not independently granted.", preview);
             if (_time.GetUtcNow() >= expiry)
                 return Rejected("ddl.approval_expired", "DDL approval expired. Re-preview required.", preview);
@@ -273,6 +270,7 @@ public sealed partial class PostgresDdlRuntime(
                     return Rejected("ddl.precondition_changed", error, preview);
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 nativeCommandStarted = true;
                 await ExecuteHostSqlAsync(connection, transaction, plan.Command.Sql, cancellationToken);
                 var after = await ReadSnapshotAsync(connection, transaction, schema, table, cancellationToken);
