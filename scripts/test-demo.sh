@@ -8,6 +8,10 @@ fail() { echo "$1" >&2; exit 1; }
 if [[ "${1:-}" == --smoke ]]; then
   cd "$root"
   bash scripts/init-demo.sh
+  sudo -n chown 1654:1654 .demo/data
+  sudo -n chgrp 1654 .demo/sample .demo/sample/demo.db
+  chmod 750 .demo/sample
+  chmod 640 .demo/sample/demo.db
   compose=(docker compose -f docker-compose.demo.yml)
   trap '"${compose[@]}" down --remove-orphans' EXIT
   "${compose[@]}" up -d --build
@@ -20,9 +24,9 @@ if [[ "${1:-}" == --smoke ]]; then
     sleep 2
   done
   [[ "$ready" == true ]] || fail "Demo host did not start"
-  [[ "$(sqlite3 -readonly .demo/data/hsqlagent.db "SELECT count(*) FROM DbManagement WHERE BootstrapId='demo-sales' AND SqlProvider='Sqlite' AND Database='/app/demo/demo.db';")" == 1 ]] || fail "Demo database was not registered"
-  [[ "$(sqlite3 -readonly .demo/data/hsqlagent.db 'SELECT count(*) FROM McpAccessKeys;')" == 0 ]] || fail "Demo must not automatically provision a key"
-  "${compose[@]}" exec -T hs-sql-agent sh -c 'test -r /app/demo/demo.db && ! touch /app/demo/write-probe' || fail "Sample mount is not read-only"
+  [[ "$(sudo -n sqlite3 -readonly .demo/data/hsqlagent.db "SELECT count(*) FROM DbManagement WHERE BootstrapId='demo-sales' AND SqlProvider='Sqlite' AND Database='/app/demo/demo.db';")" == 1 ]] || fail "Demo database was not registered"
+  [[ "$(sudo -n sqlite3 -readonly .demo/data/hsqlagent.db 'SELECT count(*) FROM McpAccessKeys;')" == 0 ]] || fail "Demo must not automatically provision a key"
+  "${compose[@]}" exec -T hs-sql-agent sh -c 'test "$(id -u):$(id -g)" = 1654:1654 && test -r /app/demo/demo.db && ! touch /app/demo/write-probe' || fail "Sample mount is not read-only"
   echo "Demo Host startup, registration and read-only sample mount passed."
   node --experimental-strip-types scripts/test-mcp-playground.mjs
   exit 0

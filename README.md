@@ -110,12 +110,14 @@ For a **fresh standalone Docker installation** of this unreleased develop source
 
 ```bash
 bash scripts/init-env.sh
+# Linux Docker host, fresh data directory only:
+sudo install -d -m 0700 -o 1654 -g 1654 data
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
 Ordinary settings live in the generated `appsettings.json`; the private `.env` contains only five independent secrets. For a compatible released image, set `HSSQLAGENT_IMAGE` to its explicit versioned tag and run `docker compose up -d` without the build overlay. Older published images do not support this named configuration contract.
 
-Back up keys and reuse them across restarts. Initialization refuses to overwrite existing configuration or create secrets over the default persisted Admin Store. **Existing legacy deployments must not rerun initialization or replace their configuration blindly.** See [deployment and migration instructions](deploy/README.md) for legacy Compose compatibility, distributed installation, and secret handling.
+The image runs as UID/GID 1654 by default. Prepare application bind-mount ownership and secret access before startup; see the [non-root migration instructions](deploy/README.md#non-root-runtime-and-existing-data). Back up keys and reuse them across restarts. Initialization refuses to overwrite existing configuration or create secrets over the default persisted Admin Store. **Existing legacy deployments must not rerun initialization or replace their configuration blindly.** See [deployment and migration instructions](deploy/README.md) for legacy Compose compatibility, distributed installation, and secret handling.
 
 Open the Admin UI at <http://localhost:8080>. Follow **Get started** on the dashboard to register a database, configure the MCP endpoint, issue a scoped key and connect your first client. A registered database or authenticated MCP request is not proof of successful SQL execution; test the connection and run a read-only query. For network-exposed or multi-node deployments, configure appropriate access controls, TLS, and protected shared secrets before exposing the service.
 
@@ -126,7 +128,12 @@ For production settings and deployment options, use the [Configuration Reference
 No database server or existing connection required. With Bash, OpenSSL, SQLite CLI (`sqlite3`) and Docker Compose installed, run from the repository root:
 
 ```bash
-bash scripts/init-demo.sh && docker compose -f docker-compose.demo.yml up -d --build
+bash scripts/init-demo.sh
+sudo chown 1654:1654 .demo/data
+sudo chgrp 1654 .demo/sample .demo/sample/demo.db
+chmod 750 .demo/sample
+chmod 640 .demo/sample/demo.db
+docker compose -f docker-compose.demo.yml up -d --build
 ```
 
 Open <http://localhost:8081>, create your local administrator account, and select the pre-registered **Demo Sales** database when issuing an MCP key. Keep the four default read-only tools selected. Copy the generated client configuration and ask your AI client to list the tables or summarize paid orders. The fictional dataset has customers, products, orders and order items.
