@@ -124,6 +124,19 @@ public sealed class ManagementApiKeyFilterTests
         machine.Verify(m => m.ValidateAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    [Theory]
+    [InlineData("create")]
+    [InlineData("edit")]
+    public async Task LegacyGlobalMachineKey_CannotDelegateMcpCredentials(string action)
+    {
+        var (context, human, _) = await Invoke("/runtime/mcp-keys", action,
+            "hsa_mgmt_" + new string('A', 43),
+            new ValidManagementApiKey(1, "legacy", ["/runtime/mcp-keys." + action]) { GlobalAccess = true });
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<StatusCodeResult>(context.Result).StatusCode);
+        human.Verify(x => x.AuthorizeAsync(It.IsAny<HttpContext>(),
+            It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     private static async Task<(AuthorizationFilterContext Context,
         Mock<IHsSqlAgentPermissionAuthorizer> Human, Mock<IManagementApiKeyService> Machine)> Invoke(
         string path, string action, string token, ValidManagementApiKey? valid, bool humanAllowed = false,
