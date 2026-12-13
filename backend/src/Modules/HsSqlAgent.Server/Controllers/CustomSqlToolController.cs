@@ -23,11 +23,35 @@ namespace HsSqlAgent.Server.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class CustomSqlToolController(
-    ICustomSqlToolService toolService,
-    IAuditService auditService,
-    ISqlCompileEvidenceObserver? compileEvidenceObserver = null) : ControllerBase
+public class CustomSqlToolController : ControllerBase
 {
+    private readonly ICustomSqlToolService toolService;
+    private readonly IAuditService auditService;
+    private readonly ISqlCompileEvidenceObserver? compileEvidenceObserver;
+    private readonly TypedDmlRuntime? typedDmlRuntime;
+
+    // Preserve the existing CLR constructor for embedders.
+    public CustomSqlToolController(
+        ICustomSqlToolService toolService,
+        IAuditService auditService,
+        ISqlCompileEvidenceObserver? compileEvidenceObserver)
+        : this(toolService, auditService, compileEvidenceObserver, null)
+    {
+    }
+
+    [ActivatorUtilitiesConstructor]
+    public CustomSqlToolController(
+        ICustomSqlToolService toolService,
+        IAuditService auditService,
+        ISqlCompileEvidenceObserver? compileEvidenceObserver = null,
+        TypedDmlRuntime? typedDmlRuntime = null)
+    {
+        this.toolService = toolService;
+        this.auditService = auditService;
+        this.compileEvidenceObserver = compileEvidenceObserver;
+        this.typedDmlRuntime = typedDmlRuntime;
+    }
+
     [ManagementApiOperation]
     [HttpGet]
     [ProducesResponseType(typeof(IReadOnlyList<CustomSqlTool>), StatusCodes.Status200OK)]
@@ -584,10 +608,12 @@ public class CustomSqlToolController(
                     StatusCodes.Status429TooManyRequests,
                     new { success = false, error = "Maximum concurrent SQL operations reached." });
 
+            using var leaseCancellation = new SqlExecutionLeaseCancellation(lease, cancellationToken);
+            leaseCancellation.Token.ThrowIfCancellationRequested();
+
             string result;
             if (isQuery)
             {
-                using var leaseCancellation = new SqlExecutionLeaseCancellation(lease, cancellationToken);
                 var execution = await typedQueryRuntime.ExecuteAsync(
                     provider,
                     connectionString,
@@ -601,23 +627,23 @@ public class CustomSqlToolController(
             }
             else
             {
-                var parsedBatch = CoreDmlBatchTextParser.ParseDmlBatch(sql, dbType);
-                foreach (var statement in parsedBatch.Statements)
-                    TypedDmlRuntime.EnsureSupportedStatement(statement.Statement);
-
                 var approvalContext = DmlApprovalExecutionContextResolver.FromAdmin(
                     User,
                     tool.DbManagementId.Value,
                     dbType,
                     dbPwd.Database);
-                var session = await new TypedDmlRuntime().PreviewTransactionAsync(
+                // Use the configured validation dependencies, without enrolling
+                // this diagnostic request in the production approval store.
+                var runtime = typedDmlRuntime ?? new TypedDmlRuntime(compileEvidenceObserver: compileEvidenceObserver);
+                var session = await runtime.PreviewForInspectionAsync(
                     provider,
                     connectionString,
-                    parsedBatch,
+                    sql,
+                    dbType,
                     runtimePolicy,
-                    allowedTables: null,
                     approvalContext,
-                    cancellationToken);
+                    leaseCancellation.Token);
+                leaseCancellation.Token.ThrowIfCancellationRequested();
 
                 if (session.Statements.Length == 1)
                 {
@@ -650,6 +676,7 @@ public class CustomSqlToolController(
                 }
             }
 
+            leaseCancellation.Token.ThrowIfCancellationRequested();
             await auditService.WriteLogAsync(
                 "tool.custom.test-executed",
                 tool.Id.ToString(),
