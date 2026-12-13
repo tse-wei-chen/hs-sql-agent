@@ -65,13 +65,16 @@ public sealed class SqlAgentToolDdlSecurityTests
     [InlineData("execute_ddl_sql_extra")]
     public async Task MissingExplicitDdlGrant_DeniedBeforeProviderOrDatabase(string? allowedTools)
     {
-        var (tool, factory, limiter, _) = Build(allowedTools);
+        var (tool, factory, limiter, audit) = Build(allowedTools);
         var result = await tool.ExecuteDdlSql(
             "CREATE TABLE app.widgets (id INTEGER)",
             previewOnly: false, TestContext.Current.CancellationToken);
         Assert.Equal("rejected", result.Status);
         Assert.False(result.CommitConfirmed);
         Assert.Equal("ddl.permission_denied", result.Error?.Code);
+        audit.Verify(x => x.WriteEventAsync("mcp.ddl.attempted", It.IsAny<string>(),
+            "rejected", It.Is<AuditEventContext>(eventContext => eventContext.ErrorCategory == "ddl.permission_denied"),
+            result.Message, CancellationToken.None), Times.Once);
         factory.VerifyNoOtherCalls();
         limiter.VerifyNoOtherCalls();
     }
@@ -79,13 +82,16 @@ public sealed class SqlAgentToolDdlSecurityTests
     [Fact]
     public async Task HostAuditUnavailable_FailsBeforeRequestingAnyDdlConnection()
     {
-        var (tool, factory, limiter, _) = Build("execute_ddl_sql", auditAvailable: false);
+        var (tool, factory, limiter, audit) = Build("execute_ddl_sql", auditAvailable: false);
         var result = await tool.ExecuteDdlSql(
             "CREATE TABLE app.widgets (id INTEGER)",
             previewOnly: false, TestContext.Current.CancellationToken);
         Assert.Equal("failed", result.Status);
         Assert.False(result.CommitConfirmed);
         Assert.Equal("ddl.host_failed", result.Error?.Code);
+        audit.Verify(x => x.WriteEventAsync("mcp.ddl.attempted", It.IsAny<string>(),
+            "failed", It.Is<AuditEventContext>(eventContext => eventContext.ErrorCategory == "ddl.host_failed"),
+            result.Message, CancellationToken.None), Times.Once);
         factory.VerifyNoOtherCalls();
         limiter.VerifyNoOtherCalls();
     }
@@ -102,7 +108,7 @@ public sealed class SqlAgentToolDdlSecurityTests
     public async Task RevokedAdmissionBeforeRuntime_DeniesBothPreviewAndExecution(
         bool previewOnly)
     {
-        var (tool, factory, limiter, _) = Build("execute_ddl_sql");
+        var (tool, factory, limiter, audit) = Build("execute_ddl_sql");
         using var revoked = new CancellationTokenSource();
         // The Redis lease was revoked after admission, independently of the
         // client. The Host must never try the physical preview or native DDL.
@@ -120,12 +126,15 @@ public sealed class SqlAgentToolDdlSecurityTests
         Assert.Equal("rejected", result.Status);
         Assert.False(result.CommitConfirmed);
         Assert.Equal("ddl.lease_revoked_before_execute", result.Error?.Code);
+        audit.Verify(x => x.WriteEventAsync("mcp.ddl.attempted", It.IsAny<string>(),
+            "rejected", It.Is<AuditEventContext>(eventContext => eventContext.ErrorCategory == "ddl.lease_revoked_before_execute"),
+            result.Message, CancellationToken.None), Times.Once);
     }
 
     [Fact]
     public async Task CallerCancellationAfterAdmission_IsNotMisreportedAsLeaseRevocation()
     {
-        var (tool, factory, limiter, _) = Build("execute_ddl_sql");
+        var (tool, factory, limiter, audit) = Build("execute_ddl_sql");
         using var caller = new CancellationTokenSource();
         factory.Setup(x => x.GetProvider(SqlAgentToolType.Postgres))
             .Returns(Mock.Of<ISqlProvider>());
@@ -144,6 +153,9 @@ public sealed class SqlAgentToolDdlSecurityTests
         Assert.Equal("rejected", result.Status);
         Assert.False(result.CommitConfirmed);
         Assert.Equal("ddl.cancelled", result.Error?.Code);
+        audit.Verify(x => x.WriteEventAsync("mcp.ddl.attempted", It.IsAny<string>(),
+            "rejected", It.Is<AuditEventContext>(eventContext => eventContext.ErrorCategory == "ddl.cancelled"),
+            result.Message, CancellationToken.None), Times.Once);
     }
 
     [Fact]
