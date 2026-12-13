@@ -10,6 +10,7 @@ public class PasswordResetTokenConfig : IEntityTypeConfiguration<PasswordResetTo
     {
         builder.HasKey(x => x.Id);
         builder.Property(x => x.TokenHash).IsRequired().HasMaxLength(64);
+        builder.Property(x => x.UsedAt).IsConcurrencyToken();
         builder.HasIndex(x => x.TokenHash).IsUnique();
         builder.HasIndex(x => x.ExpiresAt);
         builder.HasOne(x => x.Member).WithMany().HasForeignKey(x => x.MemberId).OnDelete(DeleteBehavior.Cascade);

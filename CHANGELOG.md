@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Credential lifecycle
+
+- Password reset tokens use optimistic concurrency on redemption. Concurrent reuse rolls back the losing password and session changes in the same transaction and returns the existing invalid-token error; no database schema change is required.
+
 ### Authentication Data Protection
 
 - With `EnterpriseIdentity:DataProtectionKeyPath`, built-in Cookie, OIDC state/nonce and new MFA secrets use one isolated persistent provider. `DataProtectionApplicationName` defaults to the existing `HsSqlAgent` discriminator; choose a distinct name/ring per deployment, stable across replicas. Host-owned Data Protection remains unchanged. Existing OIDC nonce challenges may need a new login after upgrade.

@@ -331,6 +331,7 @@ namespace HsSqlAgent.SqliteMigrations.Auth
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime?>("UsedAt")
+                        .IsConcurrencyToken()
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
