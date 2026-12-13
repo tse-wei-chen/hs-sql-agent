@@ -2,11 +2,13 @@ name: Develop release candidate (read-only)
 
 # This is a pre-publication candidate signal. It NEVER promotes to main,
 # creates tags, closes issues, publishes NuGet or uploads Docker images.
-# On develop push, Tests runs for the same
-# SHA; this gate waits a bounded time for their exact commit evidence.
+# Code pushes require complete Tests evidence for the same SHA.
+# Documentation-only pushes skip the expensive gate; manual dispatch can
+# validate the current head after a full manual Tests run.
 on:
   push:
     branches: [develop]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,7 +19,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - id: paths
+        name: Route changed paths (fail open to full testing)
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before) || '' }}
+        run: bash scripts/ci-paths.sh "$GITHUB_EVENT_NAME" "$BASE_SHA" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
   release-candidate:
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'false'
     name: release-candidate
     runs-on: ubuntu-latest
     timeout-minutes: 35
