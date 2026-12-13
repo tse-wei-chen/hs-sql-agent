@@ -6,6 +6,8 @@ using Admin.Service.Interfaces;
 using Admin.Service.Models;
 using Admin.Service.Services;
 using Common.Interfaces;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Moq;
 using Moq.EntityFrameworkCore;
@@ -594,6 +596,109 @@ public class McpAccessKeyServiceTests
     }
 
     #endregion
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 15)]
+    [InlineData(true, 15)]
+    public async Task RotateKeyAsync_StaleRedemptionCannotPersistAnotherReplacement(bool revokeWinner, int graceMinutes)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var winner = new AdminContext(options);
+        await winner.Database.EnsureCreatedAsync(ct);
+        McpAccessKeyService Service(AdminContext db) => new(db, _settingsMock.Object,
+            _cryptoServiceMock.Object, _cacheMock.Object, _securityPolicyRuntimeStateMock.Object);
+        var first = Service(winner);
+        // Earlier expiry than grace: rotation must mutate the predecessor even when expiry is unchanged.
+        var issued = await first.IssueKeyAsync(new IssueMcpAccessKeyModel
+        {
+            Name = "race", ExpiresAt = DateTime.UtcNow.AddMinutes(5)
+        }, "setup", ct);
+        await using var loser = new AdminContext(options);
+        await loser.McpAccessKeys.SingleAsync(x => x.Id == issued.Id, ct);
+        var second = Service(loser);
+        if (revokeWinner)
+            Assert.True(await first.RevokeKeyAsync(issued.Id, "winner", ct));
+        else
+            Assert.NotNull(await first.RotateKeyAsync(issued.Id,
+                new RotateMcpAccessKeyRequest { GracePeriodMinutes = graceMinutes }, "winner", ct));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => second.RotateKeyAsync(issued.Id,
+            new RotateMcpAccessKeyRequest { GracePeriodMinutes = graceMinutes }, "loser", ct));
+        await using var verified = new AdminContext(options);
+        Assert.Equal(revokeWinner ? 1 : 2, await verified.McpAccessKeys.CountAsync(ct));
+    }
+
+    [Fact]
+    public async Task RotateKeyAsync_GracePredecessorCannotRotateAgainOrExtendItsGrant()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var context = new AdminContext(options);
+        await context.Database.EnsureCreatedAsync(ct);
+        var service = new McpAccessKeyService(context, _settingsMock.Object, _cryptoServiceMock.Object,
+            _cacheMock.Object, _securityPolicyRuntimeStateMock.Object);
+        var original = await service.IssueKeyAsync(new IssueMcpAccessKeyModel { Name = "grace" }, "setup", ct);
+        var replacement = Assert.IsType<McpAccessKeyIssueResult>(await service.RotateKeyAsync(original.Id,
+            new RotateMcpAccessKeyRequest { GracePeriodMinutes = 15 }, "admin", ct));
+        Assert.True((await service.ValidateAsync(original.PlaintextKey, ct)).IsValid);
+        Assert.True((await service.ValidateAsync(replacement.PlaintextKey, ct)).IsValid);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RotateKeyAsync(original.Id,
+            new RotateMcpAccessKeyRequest { GracePeriodMinutes = 30 }, "admin", ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateKeyAsync(original.Id,
+            new UpdateMcpAccessKeyRequest { Name = "extended", ExpiresAt = DateTime.UtcNow.AddDays(1) }, "admin", ct));
+        Assert.True(await service.RevokeKeyAsync(original.Id, "admin", ct));
+        Assert.False((await service.ValidateAsync(original.PlaintextKey, ct)).IsValid);
+        Assert.True((await service.ValidateAsync(replacement.PlaintextKey, ct)).IsValid);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_UsesCommittedGrantAndBoundDestinationAndRejectsMissingDatabase()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var writer = new AdminContext(options);
+        await writer.Database.EnsureCreatedAsync(ct);
+        var database = new DbManagement { Name = "target", SqlProvider = "Postgres", Host = "old.example.test" };
+        writer.DbManagement.Add(database);
+        await writer.SaveChangesAsync(ct);
+        McpAccessKeyService Service(AdminContext db) => new(db, _settingsMock.Object,
+            _cryptoServiceMock.Object, _cacheMock.Object, _securityPolicyRuntimeStateMock.Object);
+        var service = Service(writer);
+        var key = await service.IssueKeyAsync(new IssueMcpAccessKeyModel
+        {
+            Name = "bound", DbManagementId = database.Id, AllowedTools = "get_tables,execute_dml_sql"
+        }, "setup", ct);
+        await using var reader = new AdminContext(options);
+        var validator = Service(reader);
+        var initial = await validator.ValidateAsync(key.PlaintextKey, ct);
+        Assert.True(initial.IsValid);
+        Assert.Contains("execute_dml_sql", initial.AllowedTools);
+        Assert.Equal("old.example.test", initial.DatabaseConfiguration?.Host);
+
+        await service.UpdateKeyAsync(key.Id, new UpdateMcpAccessKeyRequest
+        {
+            Name = "bound", DbManagementId = database.Id, AllowedTools = "get_tables"
+        }, "admin", ct);
+        database.Host = "new.example.test";
+        await writer.SaveChangesAsync(ct);
+        var current = await validator.ValidateAsync(key.PlaintextKey, ct);
+        Assert.True(current.IsValid);
+        Assert.Equal("get_tables", current.AllowedTools);
+        Assert.Equal("new.example.test", current.DatabaseConfiguration?.Host);
+
+        // Model a missing destination from a concurrent delete or imported store.
+        writer.DbManagement.Remove(database);
+        await writer.SaveChangesAsync(ct);
+        Assert.False((await validator.ValidateAsync(key.PlaintextKey, ct)).IsValid);
+    }
 
     #region ValidateAsync Tests
 

@@ -1,9 +1,13 @@
+using Admin.Service.Data;
 using Admin.Service.Interfaces;
+using Admin.Service.Services;
 using Admin.Service.Models;
 using Common.Interfaces;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging;
 using Moq;
 using SqlAgent.Service.Interfaces;
 using HsSqlAgent.Server.Background;
@@ -14,25 +18,11 @@ namespace HsSqlAgent.Server.Test.Middleware;
 
 public class McpAccessKeyAuthMiddlewareTests
 {
-    [Theory]
-    [InlineData(int.MinValue)]
-    [InlineData(-1)]
-    [InlineData(0)]
-    [InlineData(int.MaxValue)]
-    public void GetStripedLockIndex_AlwaysReturnsValidIndex(int hashCode)
-    {
-        var index = McpAccessKeyAuthMiddleware.GetStripedLockIndex(hashCode, 64);
-
-        Assert.InRange(index, 0, 63);
-    }
-
     private readonly Mock<IMcpAccessKeyService> _keyServiceMock;
     private readonly Mock<IAuditService> _auditServiceMock;
     private readonly Mock<IMcpAccessKeyLastUsedQueue> _lastUsedQueueMock;
     private readonly Mock<IDbSetterService> _dbSetterServiceMock;
     private readonly Mock<ICryptoService> _cryptoServiceMock;
-    private readonly Mock<ICacheService> _cacheMock;
-    private readonly IOptions<McpKeySettings> _settings;
     private readonly Mock<ILogger<McpAccessKeyAuthMiddleware>> _loggerMock;
     private readonly McpAccessKeyAuthMiddleware _middleware;
 
@@ -41,23 +31,19 @@ public class McpAccessKeyAuthMiddlewareTests
         _keyServiceMock = new Mock<IMcpAccessKeyService>();
         _auditServiceMock = new Mock<IAuditService>();
         _lastUsedQueueMock = new Mock<IMcpAccessKeyLastUsedQueue>();
-        _cacheMock = new Mock<ICacheService>();
         _dbSetterServiceMock = new Mock<IDbSetterService>();
         _cryptoServiceMock = new Mock<ICryptoService>();
         _cryptoServiceMock
             .Setup(c => c.DecryptText("encrypted-password", It.IsAny<string>()))
             .Returns("decrypted");
-        _settings = Options.Create(new McpKeySettings { HmacSecretKey = "test-secret-key-at-least-32-bytes-long!" });
         _loggerMock = new Mock<ILogger<McpAccessKeyAuthMiddleware>>();
 
         _middleware = new McpAccessKeyAuthMiddleware(
             _keyServiceMock.Object,
             _auditServiceMock.Object,
             _lastUsedQueueMock.Object,
-            _cacheMock.Object,
             _dbSetterServiceMock.Object,
             _cryptoServiceMock.Object,
-            _settings,
             _loggerMock.Object
         );
     }
@@ -227,119 +213,103 @@ public class McpAccessKeyAuthMiddlewareTests
     }
 
     [Fact]
-    public async Task InvokeAsync_ShouldReturn401_WhenCachedKeyHasExpired()
+    public async Task InvokeAsync_RejectsExpiredAuthoritativeIdentity()
     {
         var context = new DefaultHttpContext();
-        context.Request.Path = "/mcp";
-        context.Request.Headers.Authorization = "Bearer cached-expired-key";
+        context.Request.Headers.Authorization = "Bearer expired-key";
         context.Response.Body = new MemoryStream();
-
-        _cacheMock.Setup(c => c.GetAsync<McpAccessKeyValidationResult>(
-                It.IsAny<string>(), It.IsAny<CancellationToken>()))
+        _keyServiceMock.Setup(k => k.ValidateAsync("expired-key", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new McpAccessKeyValidationResult
             {
-                IsValid = true,
-                KeyId = 1,
-                ExpiresAt = DateTime.UtcNow.AddSeconds(-1)
+                IsValid = true, KeyId = 1, ExpiresAt = DateTime.UtcNow.AddSeconds(-1)
             });
-
-        await _middleware.InvokeAsync(context, _ => Task.CompletedTask);
-
+        var admitted = false;
+        await _middleware.InvokeAsync(context, _ => { admitted = true; return Task.CompletedTask; });
+        Assert.False(admitted);
         Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
-        _keyServiceMock.Verify(
-            k => k.ValidateAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
-            Times.Never);
     }
 
     [Fact]
-    public async Task InvokeAsync_ShouldReturn401_WhenValidationCacheContainsRevocationTombstone()
+    public async Task InvokeAsync_RevalidatesGrantOnEveryRequest()
+    {
+        _keyServiceMock.SetupSequence(k => k.ValidateAsync("key", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new McpAccessKeyValidationResult { IsValid = true, KeyId = 42, AllowedTools = "get_tables,execute_dml_sql" })
+            .ReturnsAsync(new McpAccessKeyValidationResult { IsValid = true, KeyId = 42, AllowedTools = "get_tables" });
+        foreach (var expected in new[] { "get_tables,execute_dml_sql", "get_tables" })
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Headers.Authorization = "Bearer key";
+            context.Response.Body = new MemoryStream();
+            await _middleware.InvokeAsync(context, _ => Task.CompletedTask);
+            Assert.Equal(expected, context.Items[Common.Models.McpContextItemKeys.AllowedTools]);
+        }
+        _keyServiceMock.Verify(k => k.ValidateAsync("key", It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvokeAsync_PreviousPositiveAdmissionCannotAuthorizeRevokedKey(bool publishedConstructor)
     {
         var context = new DefaultHttpContext();
-        context.Request.Path = "/mcp";
-        context.Request.Headers.Authorization = "Bearer cached-revoked-key";
+        context.Request.Headers.Authorization = "Bearer revoked-key";
         context.Response.Body = new MemoryStream();
-
-        _cacheMock.Setup(c => c.GetAsync<McpAccessKeyValidationResult>(
-                It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new McpAccessKeyValidationResult
-            {
-                IsValid = false,
-                Reason = "Key revoked."
-            });
-
-        await _middleware.InvokeAsync(context, _ => Task.CompletedTask);
-
+        var middleware = publishedConstructor
+            ? new McpAccessKeyAuthMiddleware(_keyServiceMock.Object, _auditServiceMock.Object,
+                _lastUsedQueueMock.Object, new Mock<ICacheService>(MockBehavior.Strict).Object,
+                _dbSetterServiceMock.Object, _cryptoServiceMock.Object,
+                Options.Create(new McpKeySettings { HmacSecretKey = new string('s', 32) }),
+                _loggerMock.Object)
+            : _middleware;
+        _keyServiceMock.SetupSequence(k => k.ValidateAsync("revoked-key", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new McpAccessKeyValidationResult { IsValid = true, KeyId = 42 })
+            .ReturnsAsync(new McpAccessKeyValidationResult { IsValid = false, Reason = "Key revoked." });
+        var prior = new DefaultHttpContext();
+        prior.Request.Headers.Authorization = "Bearer revoked-key";
+        prior.Response.Body = new MemoryStream();
+        await middleware.InvokeAsync(prior, _ => Task.CompletedTask);
+        Assert.Equal(StatusCodes.Status200OK, prior.Response.StatusCode);
+        var admitted = false;
+        await middleware.InvokeAsync(context, _ => { admitted = true; return Task.CompletedTask; });
+        Assert.False(admitted);
         Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
-        _cacheMock.Verify(c => c.GetAsync<McpAccessKeyValidationResult>(
-            It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
-        _cacheMock.Verify(c => c.GetAsync<bool>(
-            It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
-        _keyServiceMock.Verify(
-            k => k.ValidateAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
-            Times.Never);
     }
+
 
     [Fact]
-    public async Task InvokeAsync_ShouldUseValidCachedIdentity_WithSingleCacheLookup()
+    public async Task InvokeAsync_CommittedRevocationDeniesNextAdmissionAgainstRealStore()
     {
-        var context = new DefaultHttpContext();
-        context.Request.Path = "/mcp";
-        context.Request.Headers["X-MCP-Server-Key"] = "cached-key";
-        context.Response.Body = new MemoryStream();
-        _cacheMock.Setup(c => c.GetAsync<McpAccessKeyValidationResult>(
-                It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new McpAccessKeyValidationResult
-            {
-                IsValid = true,
-                KeyId = 42,
-                AllowedTools = "get_tables"
-            });
-        _lastUsedQueueMock.Setup(q => q.TryEnqueue(42)).Returns(true);
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(ct);
+        var options = new DbContextOptionsBuilder<AdminContext>().UseSqlite(connection).Options;
+        await using var writer = new AdminContext(options);
+        await writer.Database.EnsureCreatedAsync(ct);
+        var signing = Options.Create(new McpKeySettings { HmacSecretKey = new string('s', 32) });
+        var cache = new Mock<ICacheService>();
+        var policy = new Mock<ISecurityPolicyRuntimeState>();
+        McpAccessKeyService Service(AdminContext db) => new(db, signing, _cryptoServiceMock.Object,
+            cache.Object, policy.Object);
+        var issuer = Service(writer);
+        var issued = await issuer.IssueKeyAsync(new IssueMcpAccessKeyModel { Name = "admission" }, "setup", ct);
+        await using var reader = new AdminContext(options);
+        var middleware = new McpAccessKeyAuthMiddleware(Service(reader), _auditServiceMock.Object,
+            _lastUsedQueueMock.Object, _dbSetterServiceMock.Object, _cryptoServiceMock.Object, _loggerMock.Object);
 
-        await _middleware.InvokeAsync(context, _ => Task.CompletedTask);
+        async Task<(int Status, bool Admitted)> AdmitAsync()
+        {
+            var context = new DefaultHttpContext();
+            context.Request.Headers.Authorization = "Bearer " + issued.PlaintextKey;
+            context.Response.Body = new MemoryStream();
+            context.RequestAborted = ct;
+            var admitted = false;
+            await middleware.InvokeAsync(context, _ => { admitted = true; return Task.CompletedTask; });
+            return (context.Response.StatusCode, admitted);
+        }
 
-        Assert.Equal("get_tables", context.Items[Common.Models.McpContextItemKeys.AllowedTools]);
-        _cacheMock.Verify(c => c.GetAsync<McpAccessKeyValidationResult>(
-            It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
-        _cacheMock.Verify(c => c.GetAsync<bool>(
-            It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
-        _keyServiceMock.Verify(
-            k => k.ValidateAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()),
-            Times.Never);
+        Assert.Equal((StatusCodes.Status200OK, true), await AdmitAsync());
+        Assert.True(await issuer.RevokeKeyAsync(issued.Id, "admin", ct));
+        Assert.Equal((StatusCodes.Status401Unauthorized, false), await AdmitAsync());
     }
 
-    [Fact]
-    public async Task InvokeAsync_ShouldNotCacheValidKeyBeyondItsExpiration()
-    {
-        var context = new DefaultHttpContext();
-        context.Request.Path = "/mcp";
-        context.Request.Headers.Authorization = "Bearer short-lived-key";
-        context.Response.Body = new MemoryStream();
-        var expiresAt = DateTime.UtcNow.AddSeconds(30);
-        TimeSpan? capturedCacheExpiry = null;
-
-        _keyServiceMock.Setup(k => k.ValidateAsync("short-lived-key", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new McpAccessKeyValidationResult
-            {
-                IsValid = true,
-                KeyId = 1,
-                ExpiresAt = expiresAt
-            });
-        _cacheMock.Setup(c => c.SetAsync(
-                It.IsAny<string>(),
-                It.IsAny<McpAccessKeyValidationResult>(),
-                It.IsAny<TimeSpan?>(),
-                It.IsAny<CancellationToken>()))
-            .Callback<string, McpAccessKeyValidationResult, TimeSpan?, CancellationToken>(
-                (_, _, expiry, _) => capturedCacheExpiry = expiry)
-            .Returns(Task.CompletedTask);
-        _lastUsedQueueMock.Setup(q => q.TryEnqueue(1)).Returns(true);
-
-        await _middleware.InvokeAsync(context, _ => Task.CompletedTask);
-
-        Assert.NotNull(capturedCacheExpiry);
-        Assert.True(capturedCacheExpiry > TimeSpan.Zero);
-        Assert.True(DateTime.UtcNow + capturedCacheExpiry <= expiresAt.AddMilliseconds(100));
-        Assert.True(capturedCacheExpiry < TimeSpan.FromMinutes(5));
-    }
 }

@@ -671,14 +671,17 @@ namespace HsSqlAgent.SqliteMigrations.Admin
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("AllowedTools")
+                        .IsConcurrencyToken()
                         .HasMaxLength(2048)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("BootstrapId")
+                        .IsConcurrencyToken()
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("CorsAllowedOrigins")
+                        .IsConcurrencyToken()
                         .HasMaxLength(4000)
                         .HasColumnType("TEXT");
 
@@ -690,15 +693,19 @@ namespace HsSqlAgent.SqliteMigrations.Admin
                         .HasColumnType("TEXT");
 
                     b.Property<int?>("DbManagementId")
+                        .IsConcurrencyToken()
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime?>("ExpiresAt")
+                        .IsConcurrencyToken()
                         .HasColumnType("TEXT");
 
                     b.Property<bool>("IsActive")
+                        .IsConcurrencyToken()
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("KeyHash")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("TEXT");
@@ -712,14 +719,17 @@ namespace HsSqlAgent.SqliteMigrations.Admin
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Name")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("TEXT");
 
                     b.Property<int?>("PermitLimitOverride")
+                        .IsConcurrencyToken()
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("RateLimitMode")
+                        .IsConcurrencyToken()
                         .IsRequired()
                         .ValueGeneratedOnAdd()
                         .HasMaxLength(16)
@@ -727,20 +737,28 @@ namespace HsSqlAgent.SqliteMigrations.Admin
                         .HasDefaultValue("Inherit");
 
                     b.Property<DateTime?>("RevokedAt")
+                        .IsConcurrencyToken()
                         .HasColumnType("TEXT");
 
                     b.Property<string>("RevokedBy")
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("RotatedAt")
+                        .IsConcurrencyToken()
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("SqlProvider")
+                        .IsConcurrencyToken()
                         .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("TableWhitelist")
+                        .IsConcurrencyToken()
                         .HasColumnType("TEXT");
 
                     b.Property<int?>("WindowSecondsOverride")
+                        .IsConcurrencyToken()
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
