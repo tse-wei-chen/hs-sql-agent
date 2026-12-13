@@ -127,13 +127,11 @@ internal static class RuntimeDoctorAnalyzer
             .ToArray();
         try
         {
-            var signingSecrets = new[] { configuration["McpKeySettings:HmacSecretKey"], configuration["JwtSettings:SecretKey"] };
-            if (keys.Any(key => signingSecrets.Any(secret => secret is not null &&
-                    (key.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(secret)) ||
-                     string.Equals(Convert.ToBase64String(key), secret.Trim(), StringComparison.Ordinal)))))
+            var secretConflict = SigningSecretPolicy.FindConflict(settings,
+                configuration["JwtSettings:SecretKey"], configuration["McpKeySettings:HmacSecretKey"]);
+            if (secretConflict is not null)
             {
-                checks.Add(Error(id, "Security", title,
-                    "A protection key is reused as an MCP HMAC or JWT signing secret.", action));
+                checks.Add(Error(id, "Security", title, secretConflict, action));
                 return;
             }
             if (keys.Any(key => Encoding.UTF8.GetString(key).StartsWith("sample-", StringComparison.Ordinal)))
