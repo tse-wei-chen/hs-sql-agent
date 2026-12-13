@@ -80,6 +80,11 @@ preflight remains a rejected capability on a repeated unconfigured call; a corre
 configuration can be applied before registration succeeds. This is not a rollback
 guarantee for exceptions thrown by third-party service registration.
 
+The Redis request limiter owns a private keyed singleton connection, resolved
+explicitly by its DI factory. It does not register or consume the host's unkeyed
+`IConnectionMultiplexer`; the container disposes the agent-owned connection.
+The existing public limiter constructor remains available for explicit composition.
+
 ## 3. MCP execution paths
 
 The following maps start at the MCP handler, after transport processing.

@@ -95,7 +95,7 @@ public static class ServerIntegrationOwnership
             Require("ProviderTcpPartitionTestcontainersTests", job, $"FullyQualifiedName~ProviderTcpPartitionTestcontainersTests.{provider}_", 1);
             Require("QueryNativeFunctionLiveTests", job, $"FullyQualifiedName~QueryNativeFunctionLiveTests.{provider}_", count);
         }
-        Require("RedisIndependentPrimariesTestcontainersTests", "server-test", "FullyQualifiedName~RedisIndependentPrimariesTestcontainersTests", 1);
+        Require("RedisIndependentPrimariesTestcontainersTests", "server-test", "FullyQualifiedName~RedisIndependentPrimariesTestcontainersTests", 2);
         foreach (var suite in new[] { "PostgresPhysicalHostInjectionTests", "SqlitePhysicalHostInjectionTests" })
             Require(suite, "server-test", $"FullyQualifiedName~{suite}", 11);
         Console.WriteLine($"Server integration ownership passed: {assignments.Select(item => item.Suite).Distinct().Count()} suites, {assignments.Length} assignments");
