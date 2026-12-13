@@ -85,6 +85,26 @@ guarantee for exceptions thrown by third-party service registration.
 The following maps start at the MCP handler, after transport processing.
 They do not replace a full authentication/middleware or Admin API audit.
 
+### Transport authentication and per-call authorization
+
+- [McpAccessKeyAuthMiddleware](../backend/src/Modules/HsSqlAgent.Server/Middleware/McpAccessKeyAuthMiddleware.cs)
+  validates the key through IMcpAccessKeyService on each authenticated request,
+  builds the current database configuration and publishes request-local context.
+  Its compatibility constructor does not use a cached authorization snapshot.
+  CORS preflight is not an authenticated tool invocation.
+- [MCP registration](../backend/src/Modules/HsSqlAgent.Server/Extensions/HsSqlAgentMcpServiceExtensions.cs)
+  filters session tool discovery; discovery is not execution authorization.
+  Published tools are selected for the bound database.
+- [McpToolRequestContext](../backend/src/Modules/HsSqlAgent.Server/Tools/McpToolRequestContext.cs)
+  is the shared reader for built-in and published tool grants, table whitelist,
+  database configuration and identity. Missing authorization context fails
+  closed; explicitly empty lists retain the existing unrestricted semantics
+  where permitted. Built-in DML requires an explicit grant and DDL retains
+  its independent grant and identity gate. No values are cached between calls.
+- CustomToolProxy checks the current grant and reloads the published definition
+  for the bound database on invocation, not only at session discovery.
+  Compiler policy, runtime admission and physical target checks remain independent.
+
 ### Built-in Query and published Custom Query
 
 | Stage | Source and responsibility |
