@@ -5,7 +5,6 @@ using Admin.Service.Models;
 using Common.Interfaces;
 using Common.Models;
 using HsSqlAgent.Server.Background;
-using Microsoft.Extensions.Options;
 using SqlAgent.Service.Interfaces;
 
 namespace HsSqlAgent.Server.Middleware;
@@ -14,16 +13,10 @@ public class McpAccessKeyAuthMiddleware(
     IMcpAccessKeyService keyService,
     IAuditService auditService,
     IMcpAccessKeyLastUsedQueue lastUsedQueue,
-    ICacheService cache,
     IDbSetterService dbSetterService,
     ICryptoService cryptoService,
-    IOptions<McpKeySettings> mcpKeySettings,
     ILogger<McpAccessKeyAuthMiddleware> logger) : IMiddleware
 {
-    private const int StripedLockCount = 64;
-    private static readonly SemaphoreSlim[] StripedLocks = [.. Enumerable.Range(0, StripedLockCount).Select(_ => new SemaphoreSlim(1, 1))];
-    private static readonly TimeSpan CacheExpiry = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan NegativeCacheExpiry = TimeSpan.FromMinutes(1);
     private static readonly byte[] UnauthorizedResponseBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = "Invalid MCP access key." }));
     private static readonly byte[] MissingKeyResponseBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = "Missing MCP access key." }));
     private static readonly byte[] ForbiddenResponseBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = "Origin not allowed." }));
@@ -39,10 +32,8 @@ public class McpAccessKeyAuthMiddleware(
     private readonly IMcpAccessKeyService _keyService = keyService;
     private readonly IAuditService _auditService = auditService;
     private readonly IMcpAccessKeyLastUsedQueue _lastUsedQueue = lastUsedQueue;
-    private readonly ICacheService _cache = cache;
     private readonly IDbSetterService _dbSetterService = dbSetterService;
     private readonly ICryptoService _cryptoService = cryptoService;
-    private readonly byte[] _hmacSecret = Encoding.UTF8.GetBytes(mcpKeySettings.Value.HmacSecretKey);
 
     private readonly ILogger<McpAccessKeyAuthMiddleware> _logger = logger;
 
@@ -60,7 +51,8 @@ public class McpAccessKeyAuthMiddleware(
             return;
         }
 
-        var validation = await GetOrValidateKeyAsync(rawKey, context.RequestAborted);
+        // Never trust an authorization snapshot cached before a committed mutation.
+        var validation = RejectIfExpired(await _keyService.ValidateAsync(rawKey, context.RequestAborted));
         if (!validation.IsValid || validation.KeyId is null)
         {
             await WriteUnauthorizedAsync(context, UnauthorizedResponseBytes);
@@ -310,58 +302,6 @@ public class McpAccessKeyAuthMiddleware(
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
         context.Response.ContentType = "application/json";
         await context.Response.Body.WriteAsync(responseBytes);
-    }
-
-    private async Task<McpAccessKeyValidationResult> GetOrValidateKeyAsync(string rawKey, CancellationToken ct)
-    {
-        var cacheKey = McpAccessKeyCacheKeys.ForRawKey(rawKey, _hmacSecret);
-
-        var cached = await _cache.GetAsync<McpAccessKeyValidationResult>(cacheKey, ct);
-        if (cached is not null)
-        {
-            return RejectIfExpired(cached);
-        }
-
-        var lockIndex = GetStripedLockIndex(cacheKey.GetHashCode(), StripedLocks.Length);
-        var semaphore = StripedLocks[lockIndex];
-
-        await semaphore.WaitAsync(ct);
-        try
-        {
-            cached = await _cache.GetAsync<McpAccessKeyValidationResult>(cacheKey, ct);
-            if (cached is not null)
-            {
-                return RejectIfExpired(cached);
-            }
-
-            var result = RejectIfExpired(await _keyService.ValidateAsync(rawKey, ct));
-
-            var expiry = GetCacheExpiry(result);
-            await _cache.SetAsync(cacheKey, result, expiry, ct);
-
-            return result;
-        }
-        finally
-        {
-            semaphore.Release();
-        }
-    }
-
-    internal static int GetStripedLockIndex(int hashCode, int lockCount)
-        => (int)((uint)hashCode % (uint)lockCount);
-
-    private static TimeSpan GetCacheExpiry(McpAccessKeyValidationResult result)
-    {
-        var expiry = result.IsValid ? CacheExpiry : NegativeCacheExpiry;
-        if (!result.ExpiresAt.HasValue)
-        {
-            return expiry;
-        }
-
-        var remainingLifetime = result.ExpiresAt.Value - DateTime.UtcNow;
-        return remainingLifetime > TimeSpan.Zero && remainingLifetime < expiry
-            ? remainingLifetime
-            : expiry;
     }
 
     private static McpAccessKeyValidationResult RejectIfExpired(McpAccessKeyValidationResult result)

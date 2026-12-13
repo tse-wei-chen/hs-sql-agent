@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Credential lifecycle
 
+- MCP access keys persist a rotation marker and use optimistic concurrency on credential grants and lifecycle state; losing stale rotation inserts roll back. Grace predecessors cannot rotate or be edited. MCP authentication reads the authoritative key and bound database in one indexed query, without positive validation cache reuse. Coordinated upgrade required; no cancellation of already-admitted SQL.
+
 - Built-in JWT and MCP HMAC signing secrets must be independent of each other and all active/retained database/DML protection keys. Both registration orders reject reuse, matching Runtime Doctor; deployment documentation explains coordinated signing rotation and recovery limits.
 
 - Password reset tokens use optimistic concurrency on redemption. Concurrent reuse rolls back the losing password and session changes in the same transaction and returns the existing invalid-token error; no database schema change is required.

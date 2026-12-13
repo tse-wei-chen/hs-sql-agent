@@ -127,6 +127,8 @@ public class McpAccessKeyService(
         if (entity is null)
             return null;
         EnsureNotBootstrapManaged(entity);
+        if (entity.RotatedAt.HasValue)
+            throw new InvalidOperationException("A rotated predecessor cannot be updated. Revoke it or use its replacement.");
         await ValidateAllowedToolsAsync(request.AllowedTools, request.DbManagementId, cancellationToken);
 
         entity.Name = request.Name.Trim();
@@ -182,7 +184,7 @@ public class McpAccessKeyService(
         if (oldKey is null)
             return null;
         EnsureNotBootstrapManaged(oldKey);
-        if (!oldKey.IsActive || oldKey.RevokedAt.HasValue ||
+        if (!oldKey.IsActive || oldKey.RevokedAt.HasValue || oldKey.RotatedAt.HasValue ||
             (oldKey.ExpiresAt.HasValue && oldKey.ExpiresAt <= DateTime.UtcNow))
             throw new InvalidOperationException("Only an active key can be rotated.");
 
@@ -200,6 +202,7 @@ public class McpAccessKeyService(
             WindowSecondsOverride = oldKey.WindowSecondsOverride
         }, plaintext, actorId, preserveLegacyUnrestrictedGrant: true);
         _context.McpAccessKeys.Add(replacement);
+        oldKey.RotatedAt = DateTime.UtcNow;
 
         if (request.GracePeriodMinutes == 0)
         {
@@ -279,55 +282,40 @@ public class McpAccessKeyService(
         }
 
         var key = rawKey.Trim();
-        var prefixLength = Math.Min(KeyPrefixLength, key.Length);
-        var prefix = key[..prefixLength];
+        var hash = HashKey(key, _hmacSecret);
+        // One authoritative statement reads the credential and its current bound destination.
+        var row = await (
+            from candidate in _context.McpAccessKeys.AsNoTracking()
+            join db in _context.DbManagement.AsNoTracking()
+                on candidate.DbManagementId equals (int?)db.Id into databases
+            from database in databases.DefaultIfEmpty()
+            where candidate.KeyHash == hash && candidate.IsActive && candidate.RevokedAt == null
+            select new { Key = candidate, Database = database })
+            .FirstOrDefaultAsync(cancellationToken);
 
-        var candidates = await _context.McpAccessKeys
-            .AsNoTracking()
-            .Where(x => x.KeyPrefix == prefix && x.IsActive && !x.RevokedAt.HasValue)
-            .ToListAsync(cancellationToken);
-
-        if (candidates.Count == 0)
-        {
+        if (row is null || !VerifyKey(key, row.Key.KeyHash, _hmacSecret))
             return new McpAccessKeyValidationResult { IsValid = false, Reason = "Key not found." };
-        }
 
-        var entity = candidates.FirstOrDefault(x => VerifyKey(key, x.KeyHash, _hmacSecret));
-
-        if (entity is null)
-        {
-            return new McpAccessKeyValidationResult { IsValid = false, Reason = "Key not found." };
-        }
-
-        if (!entity.IsActive || entity.RevokedAt.HasValue)
-        {
-            return new McpAccessKeyValidationResult { IsValid = false, Reason = "Key revoked." };
-        }
-
+        var entity = row.Key;
         if (entity.ExpiresAt.HasValue && entity.ExpiresAt.Value <= DateTime.UtcNow)
-        {
             return new McpAccessKeyValidationResult { IsValid = false, Reason = "Key expired." };
-        }
 
-        McpRuntimeDatabaseConfiguration? databaseConfiguration = null;
-        if (entity.DbManagementId.HasValue)
-        {
-            databaseConfiguration = await _context.DbManagement
-                .AsNoTracking()
-                .Where(db => db.Id == entity.DbManagementId.Value)
-                .Select(db => new McpRuntimeDatabaseConfiguration
-                {
-                    SqlProvider = db.SqlProvider ?? string.Empty,
-                    Host = db.Host ?? string.Empty,
-                    Port = db.Port ?? string.Empty,
-                    Username = db.Username ?? string.Empty,
-                    SecretBindingId = db.SecretBindingId,
-                    PasswordHash = db.PasswordHash ?? string.Empty,
-                    Database = db.Database ?? string.Empty,
-                    ExtraSettings = db.ExtraSettings
-                })
-                .FirstOrDefaultAsync(cancellationToken);
-        }
+        if (entity.DbManagementId.HasValue && row.Database is null)
+            return new McpAccessKeyValidationResult { IsValid = false, Reason = "Bound database is unavailable." };
+
+        var databaseConfiguration = row.Database is { } dbConfig
+            ? new McpRuntimeDatabaseConfiguration
+            {
+                SqlProvider = dbConfig.SqlProvider ?? string.Empty,
+                Host = dbConfig.Host ?? string.Empty,
+                Port = dbConfig.Port ?? string.Empty,
+                Username = dbConfig.Username ?? string.Empty,
+                SecretBindingId = dbConfig.SecretBindingId,
+                PasswordHash = dbConfig.PasswordHash ?? string.Empty,
+                Database = dbConfig.Database ?? string.Empty,
+                ExtraSettings = dbConfig.ExtraSettings
+            }
+            : null;
 
         return new McpAccessKeyValidationResult
         {
@@ -484,20 +472,14 @@ public class McpAccessKeyService(
         {
             await _context.SaveChangesAsync(cancellationToken);
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            // A stale writer must not remove another writer's denial marker.
+            throw new InvalidOperationException("MCP key changed concurrently. Reload its current state.");
+        }
         catch
         {
-            try
-            {
-                await _cache.RemoveAsync(cacheKey, CancellationToken.None);
-                await _cache.RemoveAsync(
-                    McpAccessKeyCacheKeys.ForChangedKeyId(entity.Id),
-                    CancellationToken.None);
-            }
-            catch
-            {
-                // Preserve the persistence exception; the barrier remains fail-closed if cleanup also fails.
-            }
-
+            // Legacy markers expire; do not clear another writer's marker on failure.
             throw;
         }
 
@@ -526,20 +508,14 @@ public class McpAccessKeyService(
         {
             await _context.SaveChangesAsync(cancellationToken);
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            // A stale writer must not remove another writer's denial marker.
+            throw new InvalidOperationException("MCP key changed concurrently. Reload its current state.");
+        }
         catch
         {
-            try
-            {
-                await _cache.RemoveAsync(cacheKey, CancellationToken.None);
-                await _cache.RemoveAsync(
-                    McpAccessKeyCacheKeys.ForRevokedKeyId(entity.Id),
-                    CancellationToken.None);
-            }
-            catch
-            {
-                // Preserve the persistence exception.
-            }
-
+            // Legacy markers expire; do not clear another writer's marker on failure.
             throw;
         }
     }
