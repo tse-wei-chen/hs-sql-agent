@@ -81,7 +81,7 @@ public class SqlAgentToolExecutionTests
     [InlineData(false, true)]
     [InlineData(true, true)]
     [InlineData(false, false)]
-    public async Task ExecuteQuerySql_ProviderFailure_RetainsAuditDetailsButSanitizesMcpResponse(
+    public async Task ExecuteQuerySql_ProviderFailure_SanitizesAuditAndMcpResponse(
         bool auditUnavailable, bool supportsFacts)
     {
         const string secret = "Password=super-secret; SQL=SELECT * FROM private.payments";
@@ -145,7 +145,7 @@ public class SqlAgentToolExecutionTests
         Assert.DoesNotContain("payments", result.Error.Message);
         audit.Verify(x => x.WriteEventAsync(
             "mcp.query.executed", supportsFacts ? "query" : "public.users", "failed",
-            It.IsAny<AuditEventContext>(), secret, It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<AuditEventContext>(), "Query execution failed. Check server diagnostics.", It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
@@ -288,7 +288,7 @@ public class SqlAgentToolExecutionTests
             "query",
             "failed",
             It.IsAny<AuditEventContext>(),
-            "table denied",
+            "Access denied by MCP authorization policy.",
             It.IsAny<CancellationToken>()), Times.Once);
     }
 

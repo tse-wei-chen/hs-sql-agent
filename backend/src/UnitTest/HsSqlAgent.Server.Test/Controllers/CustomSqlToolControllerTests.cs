@@ -421,8 +421,10 @@ public class CustomSqlToolControllerTests
             Times.Never);
     }
 
-    [Fact]
-    public async Task TestExecute_Query_UsesTypedRuntime()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TestExecute_Query_UsesTypedRuntime(bool providerFailure)
     {
         var controller = CreateController();
         var tool = new CustomSqlTool
@@ -446,15 +448,18 @@ public class CustomSqlToolControllerTests
         policy.Setup(x => x.GetCurrent()).Returns(runtimePolicy);
         var limiter = CreateLimiter();
         var typedQueryRuntime = new Mock<ITypedQueryRuntime>();
-        typedQueryRuntime.Setup(x => x.ExecuteAsync(
+        var execution = typedQueryRuntime.Setup(x => x.ExecuteAsync(
                 It.Is<ISqlProvider>(provider => provider.Type == SqlAgentToolType.Postgres),
                 "connection",
                 It.Is<string>(sql => sql.Contains("users", StringComparison.OrdinalIgnoreCase)),
                 SqlAgentToolType.Postgres,
                 runtimePolicy,
                 null,
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new QueryExecutionResult(
+                It.IsAny<CancellationToken>()));
+        if (providerFailure)
+            execution.ThrowsAsync(new IOException("fixture-opaque-provider-secret"));
+        else
+            execution.ReturnsAsync(new QueryExecutionResult(
                 [new Dictionary<string, object?> { ["id"] = 1 }],
                 1,
                 TimeSpan.Zero,
@@ -472,7 +477,17 @@ public class CustomSqlToolControllerTests
             typedQueryRuntime.Object,
             TestContext.Current.CancellationToken);
 
-        Assert.IsType<OkObjectResult>(result);
+        var response = Assert.IsType<OkObjectResult>(result);
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(response.Value));
+        Assert.Equal(!providerFailure, json.RootElement.GetProperty("success").GetBoolean());
+        if (providerFailure)
+        {
+            Assert.Equal("Query execution failed. Check server diagnostics.", json.RootElement.GetProperty("error").GetString());
+            Assert.DoesNotContain("fixture-opaque-provider-secret", json.RootElement.GetRawText());
+            _auditServiceMock.Verify(x => x.WriteLogAsync("tool.custom.test-executed", "10", "failed",
+                It.Is<string?>(detail => detail != null && !detail.Contains("fixture-opaque-provider-secret")),
+                It.IsAny<CancellationToken>()), Times.Once);
+        }
         typedQueryRuntime.VerifyAll();
     }
 
