@@ -48,8 +48,13 @@ public sealed class DurableDmlReconciliationController(
             var result = await witnessInspection.InspectAsync(requestId, cancellationToken);
             return result is null ? NotFound() : Ok(result);
         }
-        catch (ArgumentException ex) { return BadRequest(new { error = ex.Message }); }
-        catch (InvalidOperationException ex) { return Conflict(new { error = ex.Message }); }
+        catch (ArgumentException) { return BadRequest(new { error = "Approval witness inspection request is invalid." }); }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { error = ex.Message == "Only uncertain consumed approvals support independent witness inspection."
+                ? "Only uncertain consumed approvals support independent witness inspection."
+                : "Witness inspection could not be completed. Reload the approval state." });
+        }
     }
 
     [HttpPost("{requestId}/resolve")]
@@ -77,8 +82,33 @@ public sealed class DurableDmlReconciliationController(
             Response.Headers.CacheControl = "no-store";
             return Ok(result);
         }
-        catch (ArgumentException ex) { return BadRequest(new { error = ex.Message }); }
+        catch (ArgumentException ex)
+        {
+            var message = ex.Message switch
+            {
+                "An evidence reference (up to 256 characters) and a note (up to 700 characters) are required." => "An evidence reference (up to 256 characters) and a note (up to 700 characters) are required.",
+                "ExpectedUpdatedAt is required." => "ExpectedUpdatedAt is required.",
+                "ExpectedUpdatedAt must carry an explicit UTC marker or offset, not a timezone-ambiguous local timestamp." => "ExpectedUpdatedAt must carry an explicit UTC marker or offset, not a timezone-ambiguous local timestamp.",
+                "Only terminal uncertain approvals can be resolved. Executing requires independently proven worker quiescence." => "Only terminal uncertain approvals can be resolved. Executing requires independently proven worker quiescence.",
+                "Resolution must be committed, not_committed or indeterminate." => "Resolution must be committed, not_committed or indeterminate.",
+                "The reconciliation attestation is too long." => "The reconciliation attestation is too long.",
+                _ => "Approval reconciliation request is invalid."
+            };
+            return BadRequest(new { error = message });
+        }
         catch (DbUpdateConcurrencyException) { return Conflict(new { error = "Approval was changed by another operation. Reload and review before retrying reconciliation." }); }
-        catch (InvalidOperationException ex) { return Conflict(new { error = ex.Message }); }
+        catch (InvalidOperationException ex)
+        {
+            var message = ex.Message switch
+            {
+                "Approval state changed since inspection; reload before reconciling." => "Approval state changed since inspection; reload before reconciling.",
+                "Only terminal uncertain approvals can be reconciled; Executing requires a separate worker-fencing proof." => "Only terminal uncertain approvals can be reconciled; Executing requires a separate worker-fencing proof.",
+                "The target database COMMIT is already confirmed. This approval cannot be attested as not committed or indeterminate." => "The target database COMMIT is already confirmed. This approval cannot be attested as not committed or indeterminate.",
+                "An independently matching target COMMIT witness exists. This approval cannot be attested as not committed or indeterminate." => "An independently matching target COMMIT witness exists. This approval cannot be attested as not committed or indeterminate.",
+                "Approval state changed during witness inspection. Reload before reconciling." => "Approval state changed during witness inspection. Reload before reconciling.",
+                _ => "Approval reconciliation could not be completed. Reload and review the approval before retrying reconciliation."
+            };
+            return Conflict(new { error = message });
+        }
     }
 }

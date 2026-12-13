@@ -99,8 +99,7 @@ public class DbHealthMonitorService(
             db.SqlProvider ?? "unknown",
             DateTime.UtcNow,
             stopwatch.ElapsedMilliseconds,
-            result.IsSuccess,
-            result.ErrorMessage);
+            result.IsSuccess);
     }
 
     private async Task PersistResultsAsync(
@@ -150,9 +149,7 @@ public class DbHealthMonitorService(
                     state.OutageStartedAt = probe.CheckedAt;
                 state.ConsecutiveFailures++;
                 state.Status = state.ConsecutiveFailures >= 3 ? "unhealthy" : "degraded";
-                state.LastError = probe.ErrorMessage?.Length > 2000
-                    ? probe.ErrorMessage[..2000]
-                    : probe.ErrorMessage;
+                state.LastError = "DB_CONNECTION_FAILED: Unable to connect to the database.";
             }
 
             persisted.Add((probe, state));
@@ -204,6 +201,5 @@ public class DbHealthMonitorService(
         string Provider,
         DateTime CheckedAt,
         long LatencyMs,
-        bool IsSuccess,
-        string? ErrorMessage);
+        bool IsSuccess);
 }

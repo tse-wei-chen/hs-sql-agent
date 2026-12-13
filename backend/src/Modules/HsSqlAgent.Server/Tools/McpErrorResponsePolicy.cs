@@ -14,13 +14,13 @@ internal enum McpErrorSurface
 /// <summary>
 /// The MCP client is an untrusted error sink. Provider exception messages may
 /// contain connection data, SQL text, identifiers and parameter values. Keep
-/// the raw exception in restricted Audit/diagnostics, not client responses.
+/// raw exception content out of both client responses and application audit detail.
 /// </summary>
 internal static class McpErrorResponsePolicy
 {
     // A secondary Audit write must not turn a classified MCP failure into an
-    // unhandled provider/Audit exception. The original error remains in the
-    // best-effort Audit request; transport responses stay policy-classified.
+    // unhandled provider/Audit exception. Audit detail and transport responses
+    // stay policy-classified.
     internal static async Task TryAuditFailureAsync(Func<Task> writeAudit)
     {
         try

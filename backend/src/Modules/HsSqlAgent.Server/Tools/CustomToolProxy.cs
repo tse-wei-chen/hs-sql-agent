@@ -218,7 +218,7 @@ public class CustomToolProxy(
                                     : null,
                                 Definition = DescribeDml(parsedDml, auditApprovalRequestId)
                             },
-                            outcomeUnknown ? dmlExecution.Result : $"Type: {tool.Type}",
+                            outcomeUnknown ? McpErrorResponsePolicy.SafeDmlUnknownOutcomeMessage : $"Type: {tool.Type}",
                             CancellationToken.None));
                 }
 
@@ -243,7 +243,12 @@ public class CustomToolProxy(
                             ApprovalStatus = approvalStatus,
                             Definition = DescribeDml(parsedDml, auditApprovalRequestId)
                         },
-                        result,
+                        dmlExecution.ApprovalDecision switch
+                        {
+                            DmlApprovalDecision.Pending => "DML approval is pending external review.",
+                            DmlApprovalDecision.Rejected => "DML execution cancelled by approval provider.",
+                            _ => McpErrorResponsePolicy.ForDmlFlowFailure(dmlExecution.ErrorCode, dmlExecution.ErrorStage, dmlExecution.Retryable).Message
+                        },
                         cancellationToken);
                     if (dmlExecution.ApprovalDecision is DmlApprovalDecision.Pending or DmlApprovalDecision.Rejected)
                         return result;
@@ -286,6 +291,9 @@ public class CustomToolProxy(
         catch (Exception ex)
         {
             auditQueryFacts ??= SqlCoreInspection.TryGetQueryFactsFromException(ex);
+            var surface = string.Equals(tool?.Type, "DML", StringComparison.OrdinalIgnoreCase)
+                ? McpErrorSurface.Dml : McpErrorSurface.Query;
+            var external = McpErrorResponsePolicy.Classify(ex, surface);
             await McpErrorResponsePolicy.TryAuditFailureAsync(() => _auditService.WriteEventAsync(
                 $"mcp.{_name}.executed",
                 _name,
@@ -306,11 +314,8 @@ public class CustomToolProxy(
                         ? DescribeQuery(renderedSql, auditQueryDialect.Value, auditQueryFacts)
                         : auditDml == null ? null : DescribeDml(auditDml, auditApprovalRequestId)
                 },
-                ex.Message,
+                external.Message,
                 cancellationToken));
-            var surface = string.Equals(tool?.Type, "DML", StringComparison.OrdinalIgnoreCase)
-                ? McpErrorSurface.Dml : McpErrorSurface.Query;
-            var external = McpErrorResponsePolicy.Classify(ex, surface);
             // Never suggest replaying a Custom DML operation just because the
             // secondary MCP call observed an error. Reconcile approval/audit first.
             return $"Error: {external.Code} ({external.Stage}): {external.Message}";

@@ -16,8 +16,10 @@ namespace HsSqlAgent.Server.Test.Background;
 
 public class DbHealthMonitorServiceTests
 {
-    [Fact]
-    public async Task ProbeAllAsync_ShouldBoundProbeConcurrencyAndPersistHealthOnce()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProbeAllAsync_ShouldBoundProbeConcurrencyAndPersistHealthOnce(bool failed)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
         await connection.OpenAsync(TestContext.Current.CancellationToken);
@@ -57,7 +59,7 @@ public class DbHealthMonitorServiceTests
         {
             HmacSecretKey = "test-hmac-key-that-is-at-least-32-bytes"
         }));
-        services.AddScoped<IDbSetterService>(_ => new TrackingDbSetterService(concurrency));
+        services.AddScoped<IDbSetterService>(_ => new TrackingDbSetterService(concurrency, failed));
         using var provider = services.BuildServiceProvider();
 
         var settings = Options.Create(new OperabilitySettings
@@ -83,11 +85,12 @@ public class DbHealthMonitorServiceTests
         Assert.Equal(4, states.Count);
         Assert.All(states, state =>
         {
-            Assert.Equal("healthy", state.Status);
-            Assert.Equal(0, state.ConsecutiveFailures);
+            Assert.Equal(failed ? "degraded" : "healthy", state.Status);
+            Assert.Equal(failed ? 1 : 0, state.ConsecutiveFailures);
             Assert.NotNull(state.LastCheckedAt);
-            Assert.NotNull(state.LastSuccessAt);
+            Assert.Equal(!failed, state.LastSuccessAt.HasValue);
             Assert.NotNull(state.LatencyMs);
+            Assert.Equal(failed ? "DB_CONNECTION_FAILED: Unable to connect to the database." : null, state.LastError);
         });
     }
 
@@ -131,7 +134,7 @@ public class DbHealthMonitorServiceTests
         public void Exit() => Interlocked.Decrement(ref _active);
     }
 
-    private sealed class TrackingDbSetterService(ProbeConcurrencyTracker tracker) : IDbSetterService
+    private sealed class TrackingDbSetterService(ProbeConcurrencyTracker tracker, bool failed) : IDbSetterService
     {
         public async Task<TestDbConnectionVM> TestDbConnectionAsync(
             TestDbConnectionBase request,
@@ -141,7 +144,11 @@ public class DbHealthMonitorServiceTests
             try
             {
                 await Task.Delay(50, cancellationToken);
-                return new TestDbConnectionVM { IsSuccess = true };
+                return new TestDbConnectionVM
+                {
+                    IsSuccess = !failed,
+                    ErrorMessage = failed ? "fixture-opaque-health-secret" : null
+                };
             }
             finally
             {

@@ -39,7 +39,21 @@ public sealed class ManagementApiKeysController(
             Response.Headers.CacheControl = "no-store";
             return Ok(result);
         }
-        catch (ArgumentException ex) { return BadRequest(new { error = ex.Message }); }
+        catch (ArgumentException ex)
+        {
+            var message = ex.Message switch
+            {
+                "Key name must have between 1 and 100 characters." => "Key name must have between 1 and 100 characters.",
+                "Every selected database must exist." => "Every selected database must exist.",
+                "Expiry must be in the future and within 365 days." => "Expiry must be in the future and within 365 days.",
+                "At least one permission is required." => "At least one permission is required.",
+                "Permissions must be explicitly selected from the Management API catalog." => "Permissions must be explicitly selected from the Management API catalog.",
+                "Select either explicit global access or 1–100 database IDs, never both." => "Select either explicit global access or 1–100 database IDs, never both.",
+                "Database-scoped keys support database and semantic reads and Custom Tool GitOps plan/apply permissions." => "Database-scoped keys support database and semantic reads and Custom Tool GitOps plan/apply permissions.",
+                _ => "Management key request is invalid."
+            };
+            return BadRequest(new { error = message });
+        }
     }
 
     [HttpPost("{id:int}/rotate")]
@@ -58,7 +72,17 @@ public sealed class ManagementApiKeysController(
             Response.Headers.CacheControl = "no-store";
             return Ok(result);
         }
-        catch (InvalidOperationException ex) { return Conflict(new { error = ex.Message }); }
+        catch (InvalidOperationException ex)
+        {
+            var message = ex.Message switch
+            {
+                "Only active keys can be rotated." => "Only active keys can be rotated.",
+                "Management key requires explicit reissue with a valid resource scope." => "Management key requires explicit reissue with a valid resource scope.",
+                "Management key changed concurrently. Reload its current state." => "Management key changed concurrently. Reload its current state.",
+                _ => "Management key could not be rotated. Reload its current state."
+            };
+            return Conflict(new { error = message });
+        }
     }
 
     [HttpPost("{id:int}/revoke")]
@@ -75,7 +99,10 @@ public sealed class ManagementApiKeysController(
                 cancellationToken: cancellationToken);
             return NoContent();
         }
-        catch (InvalidOperationException ex) { return Conflict(new { error = ex.Message }); }
+        catch (InvalidOperationException)
+        {
+            return Conflict(new { error = "Management key could not be revoked. Reload its current state." });
+        }
     }
 
     private string? Actor() => User.FindFirstValue(JwtRegisteredClaimNames.Sub)

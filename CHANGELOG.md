@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Application error egress
+
+- Custom Tool publish/rollback/validation/test, Management key and DML reconciliation explicit failure responses use fixed messages; SQL Explain failures retain code, stage and spans without raw exception text. Known full-table SQL policy diagnostics remain actionable. Successful SQL Explain, authorized query results and explicit approval-provider references remain intentional data surfaces. MCP query/custom/metadata/DML audit error details use existing safe classifications instead of raw exceptions or untrusted flow failure text; uncertain outcomes remain non-retryable. Database health and outbound delivery persist only fixed failure messages; operational read models also suppress arbitrary historical error text. Delivery logger retains numeric HTTP status and correlation fields without exception objects. Existing audit records are not rewritten. Host/provider-specific logging, historic audit records and caller-supplied audit fields still require deployment review.
+
 ### Authentication error egress
 
 - Member and Role management explicit error handlers no longer pass raw exception objects or messages to HTTP responses, audit details or application logs. Exact known business messages (missing member, duplicate name/email, invalid roles, SuperUser guards) remain allowed as code-owned literals; unexpected errors use fixed operation messages. Role removal errors no longer include the exception's member count; review existing dependencies endpoint instead. HTTP status and audit action/result remain unchanged.

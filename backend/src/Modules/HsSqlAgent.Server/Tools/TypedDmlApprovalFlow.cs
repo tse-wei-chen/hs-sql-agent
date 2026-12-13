@@ -116,12 +116,12 @@ internal sealed class TypedDmlApprovalFlow(
             commit = await runtime.CommitAsync(
                 provider, connectionString, session, currentPolicy, currentAllowedTables, approvalContext, cancellationToken);
         }
-        catch (DmlCommitOutcomeUnknownException ex)
+        catch (DmlCommitOutcomeUnknownException)
         {
             // Keep approval correlation for reconciliation. The original
             // challenge has already been consumed and cannot be replayed.
             return new TypedDmlExecutionTiming(
-                ex.Message,
+                McpErrorResponsePolicy.SafeDmlUnknownOutcomeMessage,
                 approvalWaitDurationMs,
                 null,
                 false,
@@ -131,12 +131,12 @@ internal sealed class TypedDmlApprovalFlow(
                 ErrorStage: "Commit",
                 Retryable: false);
         }
-        catch (DmlRollbackOutcomeUnknownException ex)
+        catch (DmlRollbackOutcomeUnknownException)
         {
             // A failed rollback does not prove the transaction was undone.
             // The approval was consumed and must never be replayed.
             return new TypedDmlExecutionTiming(
-                ex.Message,
+                McpErrorResponsePolicy.SafeDmlUnknownOutcomeMessage,
                 approvalWaitDurationMs,
                 null,
                 false,
