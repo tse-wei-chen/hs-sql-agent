@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Frontend dependency security
+
+- Resolve patched glob 14.0.6, minimatch 11.0.8 and terser 5.51.3 through targeted pnpm overrides and a registry-generated lockfile. Scope includes older glob 10/minimatch 9 paths; validate lint, tests, static generation and packaged UI because glob/minimatch cross major versions.
+
 ### Deployment hardening
 
 - The container image defaults to non-root UID/GID 1654 with root-owned application files and a private application data directory. Compose requires explicitly prepared bind mounts. Existing deployments must review and transfer only application-owned data/secret access before upgrade; no automatic recursive ownership repair, key regeneration or PostgreSQL/Redis identity change. Real default-image, Compose and persisted-store cutover checks cover the contract.
