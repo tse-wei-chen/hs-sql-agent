@@ -54,6 +54,7 @@ for entry in \
   'Dockerfile:deployment security' \
   '.github/workflows/ci-integration.yml:backend integration' \
   'backend/src/Modules/Auth.Service/Service.cs:backend integration package deployment security' \
+  'backend/src/UnitTest/SqlAgent.Provider.Integration.Test/Strategies/OracleStrategyTests.cs:backend integration' \
   'backend/src/Modules/HsSqlAgent.SqlCore/Ast.fs:backend sqlcore integration package deployment security' \
   'backend/src/Common/Common.cs:backend sqlcore integration frontend package deployment security' \
   'CHANGELOG.md:'; do

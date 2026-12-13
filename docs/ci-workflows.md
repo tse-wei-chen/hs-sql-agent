@@ -35,3 +35,7 @@ A selective success cannot satisfy the release job inventory; a full manual run 
 ## Integration build reuse
 
 The repeated Server, PostgreSQL/MySQL, SQL Server, Firebird and Oracle shards build their test projects and governance CLI once per job, on the exact checked-out SHA. Subsequent filtered tests use `--no-build`, including the opt-in `physical-tests ... --no-build` gate, which still verifies each declared target framework and exact case count. Existing isolated provider service containers, selectors, timeout boundaries and sequential framework loops are unchanged. Single-pass Redis and remaining-SqlAgent jobs are unchanged. No compiled outputs are restored from another commit or shared between runners. Local governance invocations retain the default build behavior.
+
+## Provider integration project boundary
+
+`SqlAgent.Provider.Integration.Test` owns the six physical provider strategy suites and five native driver transport suites, including their existing fixture/harness and coverage contract. `sqlagent-test-rest` runs the remaining original project and the new project once per TFM, on the same runner sequentially. The 23-job release inventory remains unchanged. The new project has its own solution entry and does not reference the original test assembly. A physical project split alone does not guarantee faster CI; compare the combined per-framework test counts and elapsed time against the prior 482-case-per-TFM rest shard before claiming a speedup.
