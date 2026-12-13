@@ -102,7 +102,7 @@ public static class ReleaseEvidence
             || jobs.Count != RequiredJobs.Length || !jobs.Select(job => Text(job, "name")).Order(StringComparer.Ordinal)
                 .SequenceEqual(RequiredJobs.Order(StringComparer.Ordinal))
             || jobs.Any(job => Text(job, "status") != "completed" || Text(job, "conclusion") != "success"))
-            throw new GovernanceException("Release requires all exact named Tests jobs, completed successfully");
+            throw new GovernanceException("Release requires all exact named Tests jobs, completed successfully. Complete full Tests via workflow_dispatch on the current branch HEAD; selective success is not release evidence.");
     }
 
     private static long VerifyBranch(ReleaseIdentity identity, IGitHubEvidence github, string branch, bool pendingAllowed)
@@ -124,8 +124,9 @@ public static class ReleaseEvidence
         try
         {
             var runs = github.Get($"repos/{identity.Repository}/actions/workflows/test.yml/runs?head_sha={identity.Sha}&branch={branch}&per_page=100");
-            // A manual full run can supply exact-head evidence for documentation
-            // pushes, but must never hide a failed or pending branch push.
+            // A successful selective push is a daily CI signal, not full evidence.
+            // A manual full run may supply missing exact-head jobs but must
+            // never hide a failed or pending branch push.
             RequireSuccessful(LatestRun(runs, identity.Sha, branch));
             run = LatestRun(runs, identity.Sha, branch, includeDispatch: true);
         }
@@ -145,7 +146,7 @@ public static class ReleaseEvidence
 
     public static JsonObject DevelopCandidate(string root, string output, string branchRef, ReleaseIdentity identity, IGitHubEvidence github)
     {
-        if (branchRef != "refs/heads/develop") throw new GovernanceException("Only a develop push is eligible");
+        if (branchRef != "refs/heads/develop") throw new GovernanceException("Only the current develop HEAD is eligible");
         var version = ReleaseMetadata.Read(root, "VersionPrefix");
         if (!File.ReadAllLines(Path.Combine(root, "CHANGELOG.md")).Contains($"## [{version}] - Unreleased"))
             throw new GovernanceException("Matching unreleased changelog entry is missing");
