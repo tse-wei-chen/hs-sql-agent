@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Admin.Service.Data;
 using Admin.Service.Data.Entites;
+using Admin.Service.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace HsSqlAgent.Server.Services;
@@ -41,6 +42,7 @@ public sealed record ManagementApiKeyRequest(string Name, DateTime ExpiresAt, st
 {
     public bool GlobalAccess { get; init; }
     public int[]? DatabaseIds { get; init; }
+    public McpKeyDelegationGrant? McpDelegation { get; init; }
 }
 public sealed record ManagementApiKeyView(int Id, string Name, string KeyPrefix,
     string[] Permissions, DateTime CreatedAt, DateTime ExpiresAt,
@@ -49,12 +51,15 @@ public sealed record ManagementApiKeyView(int Id, string Name, string KeyPrefix,
     public bool GlobalAccess { get; init; }
     public int[] DatabaseIds { get; init; } = [];
     public bool RequiresReissue { get; init; }
+    public McpKeyDelegationGrant? McpDelegation { get; init; }
 }
 public sealed record IssuedManagementApiKey(ManagementApiKeyView Key, string PlaintextKey);
 public sealed record ValidManagementApiKey(int Id, string Name, string[] Permissions)
 {
     public bool GlobalAccess { get; init; }
     public int[] DatabaseIds { get; init; } = [];
+    public DateTime ExpiresAt { get; init; }
+    public McpKeyDelegationGrant? McpDelegation { get; init; }
 }
 
 public interface IManagementApiKeyService
@@ -82,7 +87,7 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
         if (request is null) throw new ArgumentNullException(nameof(request));
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 100)
             throw new ArgumentException("Key name must have between 1 and 100 characters.");
-        var grants = ValidateScope(request.Permissions, request.GlobalAccess, request.DatabaseIds);
+        var grants = ValidateScope(request.Permissions, request.GlobalAccess, request.DatabaseIds, request.McpDelegation);
         if (!grants.GlobalAccess &&
             await context.DbManagement.CountAsync(db => grants.DatabaseIds.Contains(db.Id), cancellationToken) != grants.DatabaseIds.Length)
             throw new ArgumentException("Every selected database must exist.");
@@ -169,7 +174,9 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
             return new(item.Id, item.Name, grants.Permissions)
             {
                 GlobalAccess = grants.GlobalAccess,
-                DatabaseIds = grants.DatabaseIds
+                DatabaseIds = grants.DatabaseIds,
+                ExpiresAt = item.ExpiresAt,
+                McpDelegation = grants.McpDelegation
             };
         }
         return null;
@@ -195,28 +202,43 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
 
     // Use the existing bounded PermissionsJson column as a versioned grant.
     // Legacy arrays have no resource authority and must be explicitly reissued.
-    private sealed record ManagementGrant(int Version, string[] Permissions, bool GlobalAccess, int[] DatabaseIds);
+    private sealed record ManagementGrant(int Version, string[] Permissions, bool GlobalAccess, int[] DatabaseIds,
+        McpKeyDelegationGrant? McpDelegation = null);
 
-    private static ManagementGrant ValidateScope(IEnumerable<string>? permissions, bool globalAccess, int[]? databaseIds)
+    private static ManagementGrant ValidateScope(IEnumerable<string>? permissions, bool globalAccess, int[]? databaseIds,
+        McpKeyDelegationGrant? delegation = null)
     {
         var grants = ManagementApiKeyPermissions.Validate(permissions);
         var ids = databaseIds ?? [];
         if (ids.Length > 100 || ids.Any(id => id <= 0) || globalAccess == (ids.Length > 0))
             throw new ArgumentException("Select either explicit global access or 1–100 database IDs, never both.");
+        var hasDelegationPermission = grants.Any(IsMcpDelegationPermission);
+        if (delegation is not null && (globalAccess || !hasDelegationPermission || !delegation.IsValid()))
+            throw new ArgumentException("MCP delegation requires an explicit bounded grant.");
         if (!globalAccess && grants.Any(grant => grant != "/runtime/db-management.view" &&
                 grant != "/runtime/db-management/semantic.view" &&
-                grant != "/runtime/custom-tools.view" && grant != "/runtime/custom-tools.edit"))
-            throw new ArgumentException("Database-scoped keys support database and semantic reads and Custom Tool GitOps plan/apply permissions.");
-        return new(1, grants, globalAccess, ids.Distinct().Order().ToArray());
+                grant != "/runtime/custom-tools.view" && grant != "/runtime/custom-tools.edit" &&
+                !(delegation is not null && IsMcpDelegationPermission(grant))))
+            throw new ArgumentException("Database-scoped permission is not supported by this grant.");
+        var result = new ManagementGrant(delegation is null ? 1 : 2, grants, globalAccess,
+            ids.Distinct().Order().ToArray(), delegation);
+        if (JsonSerializer.Serialize(result).Length > 4000)
+            throw new ArgumentException("Management grant exceeds its storage limit.");
+        return result;
     }
+
+    internal static bool IsMcpDelegationPermission(string permission)
+        => permission is "/runtime/mcp-keys.create" or "/runtime/mcp-keys.edit";
 
     private static ManagementGrant? ReadScope(string json)
     {
         try
         {
             var grant = JsonSerializer.Deserialize<ManagementGrant>(json);
-            if (grant is not { Version: 1, DatabaseIds: not null }) return null;
-            return ValidateScope(grant.Permissions, grant.GlobalAccess, grant.DatabaseIds);
+            if (grant is not { DatabaseIds: not null } ||
+                (grant.Version == 1 ? grant.McpDelegation is not null :
+                    grant.Version != 2 || grant.McpDelegation is null)) return null;
+            return ValidateScope(grant.Permissions, grant.GlobalAccess, grant.DatabaseIds, grant.McpDelegation);
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException) { return null; }
     }
@@ -235,6 +257,7 @@ public sealed class ManagementApiKeyService(IAdminContext context) : IManagement
         {
             GlobalAccess = grant?.GlobalAccess == true,
             DatabaseIds = grant?.DatabaseIds ?? [],
+            McpDelegation = grant?.McpDelegation,
             RequiresReissue = grant is null
         };
     }

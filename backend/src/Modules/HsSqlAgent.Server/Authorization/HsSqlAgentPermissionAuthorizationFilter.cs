@@ -44,11 +44,18 @@ internal sealed class HsSqlAgentPermissionAuthorizationFilter(
                 context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
                 return;
             }
+            var operation = httpContext.GetEndpoint()?.Metadata.GetMetadata<ManagementApiOperationAttribute>();
+            var delegationOperation = permissions.Any(ManagementApiKeyService.IsMcpDelegationPermission);
+            if (delegationOperation && (operation?.ScopedMcpDelegation != true || valid.GlobalAccess ||
+                valid.DatabaseIds.Length == 0 || valid.McpDelegation?.IsValid() != true || valid.ExpiresAt <= DateTime.UtcNow))
+            {
+                context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
+                return;
+            }
             if (!valid.GlobalAccess)
             {
-                var operation = httpContext.GetEndpoint()?.Metadata.GetMetadata<ManagementApiOperationAttribute>();
                 if (valid.DatabaseIds.Length == 0 || operation is null ||
-                    !(operation.ScopedGitOps
+                    !(delegationOperation ? (HttpMethods.IsPost(httpContext.Request.Method) || HttpMethods.IsPut(httpContext.Request.Method)) : operation.ScopedGitOps
                         ? HttpMethods.IsPost(httpContext.Request.Method)
                         : HttpMethods.IsGet(httpContext.Request.Method) &&
                           (operation.DatabaseCollection ||

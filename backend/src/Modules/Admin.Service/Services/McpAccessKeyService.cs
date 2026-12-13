@@ -28,10 +28,24 @@ public class McpAccessKeyService(
     private readonly ICacheService _cache = cache;
     private readonly ISecurityPolicyRuntimeState _securityPolicyRuntimeState = securityPolicyRuntimeState;
 
-    public async Task<McpAccessKeyIssueResult> IssueKeyAsync(
+    public Task<McpAccessKeyIssueResult> IssueKeyAsync(
         IssueMcpAccessKeyModel request,
         string? actorId,
         CancellationToken cancellationToken = default)
+        => IssueKeyCoreAsync(request, actorId, null, cancellationToken);
+
+    public Task<McpAccessKeyIssueResult> IssueDelegatedKeyAsync(
+        IssueMcpAccessKeyModel request,
+        string? actorId,
+        McpKeyDelegationAuthority authority,
+        CancellationToken cancellationToken = default)
+        => IssueKeyCoreAsync(request, actorId, authority ?? throw new ArgumentNullException(nameof(authority)), cancellationToken);
+
+    private async Task<McpAccessKeyIssueResult> IssueKeyCoreAsync(
+        IssueMcpAccessKeyModel request,
+        string? actorId,
+        McpKeyDelegationAuthority? authority,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Name))
         {
@@ -39,6 +53,11 @@ public class McpAccessKeyService(
         }
         NormalizeAndValidateRateLimit(request);
         await ValidateAllowedToolsAsync(request.AllowedTools, request.DbManagementId, cancellationToken);
+
+        if (authority is not null)
+            await RequireDelegatedTargetAsync(authority, request.DbManagementId, request.AllowedTools,
+                request.TableWhitelist, request.ExpiresAt, request.RateLimitMode,
+                request.PermitLimitOverride, request.WindowSecondsOverride, cancellationToken);
 
         var plaintext = GenerateRawKey();
         var entity = CreateEntity(request, plaintext, actorId);
@@ -113,17 +132,42 @@ public class McpAccessKeyService(
         return items;
     }
 
-    public async Task<McpAccessKeyListItem?> UpdateKeyAsync(
+    public Task<McpAccessKeyListItem?> UpdateKeyAsync(
         int id,
         UpdateMcpAccessKeyRequest request,
         string? actorId,
         CancellationToken cancellationToken = default)
+        => UpdateKeyCoreAsync(id, request, actorId, null, cancellationToken);
+
+    public Task<McpAccessKeyListItem?> UpdateDelegatedKeyAsync(
+        int id,
+        UpdateMcpAccessKeyRequest request,
+        string? actorId,
+        McpKeyDelegationAuthority authority,
+        CancellationToken cancellationToken = default)
+        => UpdateKeyCoreAsync(id, request, actorId, authority ?? throw new ArgumentNullException(nameof(authority)), cancellationToken);
+
+    private async Task<McpAccessKeyListItem?> UpdateKeyCoreAsync(
+        int id,
+        UpdateMcpAccessKeyRequest request,
+        string? actorId,
+        McpKeyDelegationAuthority? authority,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Name))
             throw new ArgumentException("Key name is required.", nameof(request.Name));
         NormalizeAndValidateRateLimit(request);
 
         var entity = await _context.McpAccessKeys.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        if (authority is not null)
+        {
+            RequireDelegatedSource(authority, entity);
+            if (entity!.DbManagementId != request.DbManagementId)
+                throw new UnauthorizedAccessException("Delegated database rebinding is not permitted.");
+            await RequireDelegatedTargetAsync(authority, request.DbManagementId, request.AllowedTools,
+                request.TableWhitelist, request.ExpiresAt, request.RateLimitMode,
+                request.PermitLimitOverride, request.WindowSecondsOverride, cancellationToken);
+        }
         if (entity is null)
             return null;
         EnsureNotBootstrapManaged(entity);
@@ -171,16 +215,41 @@ public class McpAccessKeyService(
         return result;
     }
 
-    public async Task<McpAccessKeyIssueResult?> RotateKeyAsync(
+    public Task<McpAccessKeyIssueResult?> RotateKeyAsync(
         int id,
         RotateMcpAccessKeyRequest request,
         string? actorId,
         CancellationToken cancellationToken = default)
+        => RotateKeyCoreAsync(id, request, actorId, null, cancellationToken);
+
+    public Task<McpAccessKeyIssueResult?> RotateDelegatedKeyAsync(
+        int id,
+        RotateMcpAccessKeyRequest request,
+        string? actorId,
+        McpKeyDelegationAuthority authority,
+        CancellationToken cancellationToken = default)
+        => RotateKeyCoreAsync(id, request, actorId, authority ?? throw new ArgumentNullException(nameof(authority)), cancellationToken);
+
+    private async Task<McpAccessKeyIssueResult?> RotateKeyCoreAsync(
+        int id,
+        RotateMcpAccessKeyRequest request,
+        string? actorId,
+        McpKeyDelegationAuthority? authority,
+        CancellationToken cancellationToken)
     {
         if (request.GracePeriodMinutes is < 0 or > 1440)
             throw new ArgumentException("GracePeriodMinutes must be between 0 and 1440.");
 
         var oldKey = await _context.McpAccessKeys.FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
+        if (authority is not null)
+        {
+            RequireDelegatedSource(authority, oldKey);
+            if (request.GracePeriodMinutes != 0)
+                throw new UnauthorizedAccessException("Delegated rotation requires immediate revocation.");
+            await RequireDelegatedTargetAsync(authority, oldKey!.DbManagementId, oldKey.AllowedTools,
+                oldKey.TableWhitelist, request.ExpiresAt, oldKey.RateLimitMode,
+                oldKey.PermitLimitOverride, oldKey.WindowSecondsOverride, cancellationToken);
+        }
         if (oldKey is null)
             return null;
         EnsureNotBootstrapManaged(oldKey);
@@ -523,6 +592,26 @@ public class McpAccessKeyService(
             true,
             RevocationTombstoneExpiry,
             CancellationToken.None);
+
+    private static void RequireDelegatedSource(McpKeyDelegationAuthority authority, McpAccessKey? source)
+    {
+        // Missing, retired, bootstrap-managed and legacy unbounded rows are indistinguishable
+        // to a delegated caller. The tracked row is also the optimistic concurrency predicate.
+        if (source is null || !source.IsActive || source.RevokedAt.HasValue ||
+            source.RotatedAt.HasValue || source.BootstrapId is not null ||
+            !authority.Allows(source.DbManagementId, source.AllowedTools, source.TableWhitelist,
+                source.ExpiresAt, source.RateLimitMode, source.PermitLimitOverride, source.WindowSecondsOverride))
+            throw new UnauthorizedAccessException("MCP delegation denied.");
+    }
+
+    private async Task RequireDelegatedTargetAsync(McpKeyDelegationAuthority authority, int? databaseId,
+        string? tools, string? tables, DateTime? expiry, McpKeyRateLimitMode mode, int? permits,
+        int? window, CancellationToken cancellationToken)
+    {
+        if (!authority.Allows(databaseId, tools, tables, expiry, mode, permits, window) ||
+            !await _context.DbManagement.AsNoTracking().AnyAsync(db => db.Id == databaseId, cancellationToken))
+            throw new UnauthorizedAccessException("MCP delegation denied.");
+    }
 
     private static void EnsureNotBootstrapManaged(McpAccessKey entity)
     {

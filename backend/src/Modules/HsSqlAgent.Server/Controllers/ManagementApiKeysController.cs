@@ -50,6 +50,9 @@ public sealed class ManagementApiKeysController(
                 "Permissions must be explicitly selected from the Management API catalog." => "Permissions must be explicitly selected from the Management API catalog.",
                 "Select either explicit global access or 1–100 database IDs, never both." => "Select either explicit global access or 1–100 database IDs, never both.",
                 "Database-scoped keys support database and semantic reads and Custom Tool GitOps plan/apply permissions." => "Database-scoped keys support database and semantic reads and Custom Tool GitOps plan/apply permissions.",
+                "MCP delegation requires an explicit bounded grant." => "MCP delegation requires an explicit bounded grant.",
+                "Database-scoped permission is not supported by this grant." => "Database-scoped permission is not supported by this grant.",
+                "Management grant exceeds its storage limit." => "Management grant exceeds its storage limit.",
                 _ => "Management key request is invalid."
             };
             return BadRequest(new { error = message });
