@@ -23,67 +23,6 @@ type ParsedDmlBatch private (statements: ParsedStatement array) =
 [<AbstractClass; Sealed>]
 type CoreDmlBatchTextParser private () =
 
-    static member private ValidateSourceProfile(
-        sourceDialect: SqlAgentToolType,
-        sourceProfile: SqlProviderCapabilityProfile | null) =
-        match sourceProfile with
-        | null -> ()
-        | profile ->
-            match SqlProviderCapabilityProfileRules.ValidationIssue(profile, sourceDialect) with
-            | SqlProviderCapabilityProfileValidationIssue.None -> ()
-            | SqlProviderCapabilityProfileValidationIssue.ProviderMismatch ->
-                raise (ArgumentException(
-                    "Source capability profile declares provider "
-                    + string profile.Provider
-                    + ", but parser source dialect is "
-                    + string sourceDialect
-                    + ".",
-                    "sourceProfile"))
-            | SqlProviderCapabilityProfileValidationIssue.NegativeCompatibilityLevel ->
-                raise (ArgumentOutOfRangeException(
-                    "sourceProfile",
-                    profile.CompatibilityLevel,
-                    "Provider compatibility level must be non-negative."))
-            | value ->
-                raise (InvalidOperationException(
-                    "Unsupported source capability profile validation issue '" + string value + "'."))
-
-    static member private LexicalSemantics(
-        sourceDialect: SqlAgentToolType,
-        sourceProfile: SqlProviderCapabilityProfile | null) =
-        let grammar = SqlSourceDialectGrammarRules.For(sourceDialect)
-        let delimiter feature =
-            if grammar.SupportsLexicalFeature(feature) then
-                IdentifierDelimiterSemantics.AllowIdentifierDelimiter
-            else
-                IdentifierDelimiterSemantics.RejectIdentifierDelimiter
-        let doubleQuote =
-            if grammar.SupportsLexicalFeature(SqlSourceLexicalFeatures.DoubleQuotedIdentifierRequiresAnsiMode)
-               && not (SqlSourceDialectGrammarRules.UsesMySqlAnsiQuotedIdentifiers(sourceDialect, sourceProfile)) then
-                DoubleQuoteSemantics.RejectMySqlDoubleQuoteAmbiguity
-            else
-                DoubleQuoteSemantics.AllowDoubleQuotedIdentifier
-        let backslash =
-            if grammar.SupportsLexicalFeature(SqlSourceLexicalFeatures.BackslashSensitiveQuotedText)
-               && not (SqlSourceDialectGrammarRules.UsesMySqlNoBackslashEscapes(sourceDialect, sourceProfile)) then
-                BackslashSemantics.RejectMySqlBackslashAmbiguity
-            else
-                BackslashSemantics.BackslashIsLiteral
-        { DoubleQuote = doubleQuote
-          Backtick = delimiter SqlSourceLexicalFeatures.BacktickQuotedIdentifier
-          Bracket = delimiter SqlSourceLexicalFeatures.BracketQuotedIdentifier
-          Backslash = backslash
-          HashLineComment = grammar.SupportsLexicalFeature(SqlSourceLexicalFeatures.HashLineComment)
-          DashDashCommentRequiresSeparator =
-            grammar.SupportsLexicalFeature(SqlSourceLexicalFeatures.DashDashCommentRequiresSeparator)
-          PostgresEscapeString = grammar.SupportsLexicalFeature(SqlSourceLexicalFeatures.PostgresEscapeString)
-          PostgresDollarQuotedString = grammar.SupportsLexicalFeature(SqlSourceLexicalFeatures.PostgresDollarQuotedString)
-          OracleQuotedString = grammar.SupportsLexicalFeature(SqlSourceLexicalFeatures.OracleQuotedString)
-          HashPrefixedIdentifier = grammar.SupportsLexicalFeature(SqlSourceLexicalFeatures.HashPrefixedIdentifier)
-          ScriptMySqlAccountSeparator = false
-          ScriptDeferUnclosedGrouping = false
-          PostgresExactNumeric = sourceDialect = SqlAgentToolType.Postgres }
-
     static member ParseDmlBatch(sql: string, sourceDialect: SqlAgentToolType) =
         CoreDmlBatchTextParser.ParseDmlBatch(sql, sourceDialect, null)
 
@@ -95,9 +34,9 @@ type CoreDmlBatchTextParser private () =
         if String.IsNullOrWhiteSpace(sql) then
             raise (SqlParseException("DML SQL text cannot be empty."))
 
-        CoreDmlBatchTextParser.ValidateSourceProfile(sourceDialect, sourceProfile)
+        CoreSqlTextParser.ValidateSourceProfile(sourceDialect, sourceProfile)
         RewriteResourceBudget.withCompilation (fun () ->
-            let lexical = CoreDmlBatchTextParser.LexicalSemantics(sourceDialect, sourceProfile)
+            let lexical = RewriteFacadeAdapter.sourceLexicalSemantics sourceDialect sourceProfile
             let tokens =
                 RewriteResourceBudget.withStage "Parsing" SqlDiagnosticStage.Parse (fun () ->
                     RewriteLexer.tokenizeWith lexical sql)
