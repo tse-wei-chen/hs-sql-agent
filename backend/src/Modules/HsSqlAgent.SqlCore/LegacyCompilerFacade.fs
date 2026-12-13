@@ -8,52 +8,39 @@ open HsSqlAgent.SqlCore.Rewrite
 
 module private LegacyCompilerProfile =
 
-    let validateSource (parsed: ParsedStatement) =
-        match parsed.SourceProfile with
+    let private validateProfile provider (profile: SqlProviderCapabilityProfile | null) mismatchMessage =
+        match profile with
         | null -> ()
-        | profile when profile.Provider <> parsed.SourceDialect ->
-            raise (SqlCompilationException(
-                "Source capability profile declares provider "
-                + string profile.Provider
-                + ", but parsed SQL declares source dialect "
-                + string parsed.SourceDialect
-                + "."))
-        | profile when profile.CompatibilityLevel.HasValue && profile.CompatibilityLevel.Value < 0 ->
-            raise (SqlCompilationException("Provider compatibility level must be non-negative."))
-        | _ -> ()
+        | profile ->
+            match SqlProviderCapabilityProfileRules.ValidationIssue(profile, provider) with
+            | SqlProviderCapabilityProfileValidationIssue.None -> ()
+            | SqlProviderCapabilityProfileValidationIssue.ProviderMismatch ->
+                raise (SqlCompilationException(mismatchMessage profile))
+            | SqlProviderCapabilityProfileValidationIssue.NegativeCompatibilityLevel ->
+                raise (SqlCompilationException("Provider compatibility level must be non-negative."))
+            | value -> invalidOp ("Unsupported capability profile validation issue '" + string value + "'.")
+
+    let validateSource (parsed: ParsedStatement) =
+        validateProfile parsed.SourceDialect parsed.SourceProfile (fun profile ->
+            "Source capability profile declares provider " + string profile.Provider
+            + ", but parsed SQL declares source dialect " + string parsed.SourceDialect + ".")
 
     let validateTarget targetProvider (targetProfile: SqlProviderCapabilityProfile | null) =
-        match targetProfile with
-        | null -> ()
-        | profile when profile.Provider <> targetProvider ->
-            raise (SqlCompilationException(
-                "Target capability profile declares provider "
-                + string profile.Provider
-                + ", but compilation targets "
-                + string targetProvider
-                + "."))
-        | profile when profile.CompatibilityLevel.HasValue && profile.CompatibilityLevel.Value < 0 ->
-            raise (SqlCompilationException("Provider compatibility level must be non-negative."))
-        | _ -> ()
+        validateProfile targetProvider targetProfile (fun profile ->
+            "Target capability profile declares provider " + string profile.Provider
+            + ", but compilation targets " + string targetProvider + ".")
 
 [<Sealed>]
 type CoreSqlCompiler private () =
 
     static member CreateDefault() = CoreSqlCompiler()
 
-    member _.Compile(
+    member this.Compile(
         parsed: ParsedStatement,
         targetProvider: SqlAgentToolType,
         validationContext: SqlPlanValidationContext,
         executionPolicy: SqlExecutionPlanPolicy) : CompiledSqlCommand =
-        ArgumentNullException.ThrowIfNull(parsed)
-        LegacyCompilerProfile.validateSource parsed
-        RewriteFacadeAdapter.compileQueryParsedValidated
-            parsed
-            targetProvider
-            null
-            validationContext
-            executionPolicy
+        this.Compile(parsed, targetProvider, validationContext, executionPolicy, null)
 
     member _.Compile(
         parsed: ParsedStatement,

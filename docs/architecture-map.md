@@ -189,6 +189,12 @@ The public CLR single-statement and batch parsers share source-profile validatio
 Batch splitting uses the same base lexical semantics as the core facade; script-only
 lexical overrides remain separate. Public parser and AST compatibility contracts remain.
 
+Compiler entry points share `SqlProviderCapabilityProfileRules.ValidationIssue` for
+profile classification. Legacy compilers and `SqlCoreFacade` keep their distinct
+exception contracts and validation order; shorter parsed-statement overloads delegate
+to their own full overloads. Compatibility constructors and explicit legacy DML
+compiler selection remain supported.
+
 ## 5. Existing observability and verification
 
 [SqlCompileEvidenceObserver.cs](../backend/src/Modules/HsSqlAgent.Server/Services/SqlCompileEvidenceObserver.cs)
