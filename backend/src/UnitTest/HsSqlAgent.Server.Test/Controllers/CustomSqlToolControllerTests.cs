@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Moq;
 using SqlAgent.Service.Factories;
+using SqlAgent.Service.Core.Execution;
 using Xunit;
 
 namespace HsSqlAgent.Server.Test.Controllers;
@@ -20,9 +21,10 @@ public class CustomSqlToolControllerTests
     private readonly Mock<ICustomSqlToolService> _toolServiceMock = new();
     private readonly Mock<IAuditService> _auditServiceMock = new();
 
-    private CustomSqlToolController CreateController()
+    private CustomSqlToolController CreateController(TypedDmlRuntime? typedDmlRuntime = null)
     {
-        var controller = new CustomSqlToolController(_toolServiceMock.Object, _auditServiceMock.Object)
+        var controller = new CustomSqlToolController(
+            _toolServiceMock.Object, _auditServiceMock.Object, typedDmlRuntime: typedDmlRuntime)
         {
             ControllerContext = new ControllerContext
             {
@@ -476,10 +478,19 @@ public class CustomSqlToolControllerTests
         typedQueryRuntime.VerifyAll();
     }
 
-    [Fact]
-    public async Task TestExecute_InsertValues_ReturnsTypedPreviewWithoutCommit()
+    [Theory]
+    [InlineData(0)] // successful read-only inspection
+    [InlineData(1)] // lease already revoked
+    [InlineData(2)] // driver returns after revocation during profile discovery
+    [InlineData(3)] // driver returns after revocation during preview
+    public async Task TestExecute_InsertValues_RespectsInspectionAdmission(int revokeAt)
     {
-        var controller = CreateController();
+        var productionStore = new Mock<IDmlApprovalChallengeStore>(MockBehavior.Strict);
+        var evidenceObserver = new Mock<ISqlCompileEvidenceObserver>();
+        var controller = CreateController(new TypedDmlRuntime(
+            challengeStore: productionStore.Object, compileEvidenceObserver: evidenceObserver.Object));
+        using var revocation = new CancellationTokenSource();
+        if (revokeAt == 1) revocation.Cancel();
         controller.ControllerContext.HttpContext.User =
             new System.Security.Claims.ClaimsPrincipal(
                 new System.Security.Claims.ClaimsIdentity(
@@ -504,7 +515,16 @@ public class CustomSqlToolControllerTests
         var verificationConnection = new Mock<DbConnection>();
         verificationConnection.SetupGet(x => x.State).Returns(System.Data.ConnectionState.Open);
         verificationConnection.SetupGet(x => x.ServerVersion).Returns("17.5");
-        verificationConnection.Setup(x => x.OpenAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
+        var opens = 0;
+        CancellationToken lastOpenToken = default;
+        verificationConnection.Setup(x => x.OpenAsync(It.IsAny<CancellationToken>()))
+            .Returns<CancellationToken>(token =>
+            {
+                lastOpenToken = token;
+                opens++;
+                if (revokeAt == opens + 1) revocation.Cancel();
+                return Task.CompletedTask; // deliberately ignores cancellation
+            });
         var connections = new Mock<IDbConnectionFactory>(MockBehavior.Strict);
         connections.Setup(x => x.Create("connection")).Returns(verificationConnection.Object);
         var provider = new Mock<ISqlProvider>();
@@ -519,6 +539,8 @@ public class CustomSqlToolControllerTests
         var policy = new Mock<ISecurityPolicyRuntimeState>();
         policy.Setup(x => x.GetCurrent()).Returns(new SecurityPolicyModel { DmlMaxAffectedRows = 1 });
         var limiter = CreateLimiter();
+        limiter.Setup(x => x.TryAcquireAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RevocableInspectionLease(revocation.Token));
         var typedQueryRuntime = new Mock<ITypedQueryRuntime>(MockBehavior.Strict);
 
         var result = await controller.TestExecute(
@@ -535,14 +557,33 @@ public class CustomSqlToolControllerTests
 
         var ok = Assert.IsType<OkObjectResult>(result);
         using var outer = JsonDocument.Parse(JsonSerializer.Serialize(ok.Value));
-        Assert.True(outer.RootElement.GetProperty("success").GetBoolean());
-        var data = outer.RootElement.GetProperty("data").GetString();
-        Assert.NotNull(data);
-        using var preview = JsonDocument.Parse(data!);
-        Assert.Equal("Insert", preview.RootElement.GetProperty("operation").GetString());
-        Assert.Equal(1, preview.RootElement.GetProperty("affectedRows").GetInt32());
-        Assert.False(preview.RootElement.GetProperty("committed").GetBoolean());
-        connections.Verify(x => x.Create("connection"), Times.Once);
+        Assert.Equal(revokeAt == 0, outer.RootElement.GetProperty("success").GetBoolean());
+        if (revokeAt == 0)
+        {
+            var data = outer.RootElement.GetProperty("data").GetString();
+            Assert.NotNull(data);
+            using var preview = JsonDocument.Parse(data!);
+            Assert.Equal("Insert", preview.RootElement.GetProperty("operation").GetString());
+            Assert.Equal(1, preview.RootElement.GetProperty("affectedRows").GetInt32());
+            Assert.False(preview.RootElement.GetProperty("committed").GetBoolean());
+            evidenceObserver.Verify(x => x.Observe(It.Is<SqlCompileEvidence?>(e => e != null)), Times.Once());
+        }
+        else
+        {
+            Assert.False(outer.RootElement.TryGetProperty("data", out _));
+            _auditServiceMock.Verify(x => x.WriteLogAsync(
+                "tool.custom.test-executed", tool.Id.ToString(), "success",
+                It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+            if (revokeAt > 1) Assert.True(lastOpenToken.IsCancellationRequested);
+        }
+
+        connections.Verify(x => x.Create("connection"), Times.Exactly(revokeAt switch
+        {
+            1 => 0,
+            2 => 1,
+            _ => 2
+        }));
+        productionStore.VerifyNoOtherCalls();
         metadata.VerifyNoOtherCalls();
         typedQueryRuntime.VerifyNoOtherCalls();
     }
@@ -648,6 +689,12 @@ public class CustomSqlToolControllerTests
                 SqlAgentToolType.Postgres,
                 It.IsAny<BuildDbConnectionModelBase>()))
             .Returns("connection");
+    }
+
+    private sealed class RevocableInspectionLease(CancellationToken revoked) : IRevocableSqlExecutionLease
+    {
+        public CancellationToken RevocationToken => revoked;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private static Mock<ISqlExecutionConcurrencyLimiter> CreateLimiter()

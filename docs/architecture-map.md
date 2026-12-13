@@ -190,6 +190,19 @@ belong to HsSqlAgent.Server.Test. Use [the CI workflow](../.github/workflows/tes
 for the full verification matrix. Syntax corpus counts are not line coverage
 or physical database execution proof.
 
+### Admin custom-tool test execution
+
+[CustomSqlToolController.TestExecute](../backend/src/Modules/HsSqlAgent.Server/Controllers/CustomSqlToolController.cs)
+validates the definition, renders the supplied parameters and acquires SQL
+admission. Query uses the configured query runtime. DML uses
+TypedDmlRuntime.PreviewForInspectionAsync: verified-profile parsing, configured
+compile/schema-proof dependencies and the same preview logic, under the same
+lease-linked cancellation token. Its temporary challenge store is independent
+of the production approval store; no approval or commit is returned to Admin.
+Definition validation remains a separate conservative compiler check and does
+not imply that execution is supported. A manually constructed legacy controller
+without an injected DML runtime retains local defaults and its supplied observer.
+
 ## 6. Convergence backlog (review candidates, not proven defects)
 
 | Candidate | Evidence at baseline | Acceptance condition |
@@ -199,7 +212,7 @@ or physical database execution proof.
 | Server composition | 16 direct project references | Separate required composition edges from genuine responsibility overlap; no assembly churn for its own sake |
 | SqlCore file ownership | RewriteScriptAnalyzer.fs, RewriteStages.fs, RewriteParser.fs and RewriteRenderer.fs are about 725 KB combined | Identify cohesive responsibilities and dependency/order constraints before any move; preserve supported grammar and failure boundaries |
 | Compatibility surface | Legacy/Compatibility adapters still appear in project compilation order | Establish real callers, package contract and removal policy first |
-| Remaining call maps | Admin draft/test execution, authentication, durable callback/resume and physical provider internals are not fully traced here | Trace each from actual entry point to decision/execution boundary before changing it; Admin DML preview needs separate review of lease revocation and runtime composition |
+| Remaining call maps | Authentication, durable callback/resume and physical provider internals are not fully traced here | Trace each from actual entry point to decision/execution boundary before changing it |
 
 For every subsequent convergence PR: identify the behavior owner, demonstrate
 the current overlap or ambiguity, preserve security/compatibility contracts,
