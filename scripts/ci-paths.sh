@@ -33,6 +33,8 @@ classify() {
       enable frontend ;;
     backend/src/UnitTest/SqlAgent.Test/*)
       enable backend sqlcore integration ;;
+    backend/src/UnitTest/SqlAgent.Provider.Integration.Test/*)
+      enable backend integration ;;
     backend/src/UnitTest/HsSqlAgent.Server.Test/*)
       enable backend integration ;;
     backend/src/UnitTest/Common.Test/*|backend/src/UnitTest/Auth.Test/*|backend/src/UnitTest/Admin.Test/*|backend/src/UnitTest/Infrastructure.Test/*|backend/src/Tools/HsSqlAgent.ApiSpec/*)
