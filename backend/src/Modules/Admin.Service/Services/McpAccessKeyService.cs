@@ -52,12 +52,11 @@ public class McpAccessKeyService(
             throw new ArgumentException("Key name is required.", nameof(request.Name));
         }
         NormalizeAndValidateRateLimit(request);
-        await ValidateAllowedToolsAsync(request.AllowedTools, request.DbManagementId, cancellationToken);
-
         if (authority is not null)
             await RequireDelegatedTargetAsync(authority, request.DbManagementId, request.AllowedTools,
                 request.TableWhitelist, request.ExpiresAt, request.RateLimitMode,
                 request.PermitLimitOverride, request.WindowSecondsOverride, cancellationToken);
+        await ValidateAllowedToolsAsync(request.AllowedTools, request.DbManagementId, cancellationToken);
 
         var plaintext = GenerateRawKey();
         var entity = CreateEntity(request, plaintext, actorId);
@@ -600,7 +599,8 @@ public class McpAccessKeyService(
         if (source is null || !source.IsActive || source.RevokedAt.HasValue ||
             source.RotatedAt.HasValue || source.BootstrapId is not null ||
             !authority.Allows(source.DbManagementId, source.AllowedTools, source.TableWhitelist,
-                source.ExpiresAt, source.RateLimitMode, source.PermitLimitOverride, source.WindowSecondsOverride))
+                source.ExpiresAt is { } expiry ? DateTime.SpecifyKind(expiry, DateTimeKind.Utc) : null,
+                source.RateLimitMode, source.PermitLimitOverride, source.WindowSecondsOverride))
             throw new UnauthorizedAccessException("MCP delegation denied.");
     }
 

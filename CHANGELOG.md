@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [3.2.0] - Unreleased
 
+### Resource scope and delegation
+
+- Management API keys require an explicit version-2 bounded delegation grant to issue, edit or immediately rotate read-only MCP credentials. Legacy global operation permissions do not imply delegation authority. Child database, explicit tools and tables, expiry and per-key custom rate limit are checked; machine clone, rebind, grace rotation and unsupported custom/DDL/DML delegation fail closed. Human provisioning remains separate.
+
 ### Credential lifecycle
 
 - MCP access keys persist a rotation marker and use optimistic concurrency on credential grants and lifecycle state; losing stale rotation inserts roll back. Grace predecessors cannot rotate or be edited. MCP authentication reads the authoritative key and bound database in one indexed query, without positive validation cache reuse. Coordinated upgrade required; no cancellation of already-admitted SQL.

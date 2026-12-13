@@ -1,5 +1,12 @@
 import { xiorInstanceSession } from "./xiorInstance";
 
+export interface McpKeyDelegation {
+  tools: string[];
+  tables: string[];
+  permitLimit: number;
+  windowSeconds: number;
+}
+
 export interface ManagementApiKey {
   id: number;
   name: string;
@@ -8,6 +15,7 @@ export interface ManagementApiKey {
   globalAccess: boolean;
   databaseIds: number[];
   requiresReissue: boolean;
+  mcpDelegation?: McpKeyDelegation | null;
   createdAt: string;
   expiresAt: string;
   lastUsedAt: string | null;
@@ -28,7 +36,7 @@ export const listManagementKeyPermissions = async () =>
 
 export const issueManagementApiKey = async (payload: {
   name: string; expiresAt: string; permissions: string[];
-  globalAccess: boolean; databaseIds?: number[];
+  globalAccess: boolean; databaseIds?: number[]; mcpDelegation?: McpKeyDelegation;
 }) => (await xiorInstanceSession.post<IssuedManagementApiKey>("/runtime/management-api-keys", payload)).data;
 
 export const rotateManagementApiKey = async (id: number) =>
