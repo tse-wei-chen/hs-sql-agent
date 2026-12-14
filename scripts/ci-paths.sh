@@ -39,7 +39,7 @@ classify() {
       enable backend integration ;;
     backend/src/UnitTest/Common.Test/*|backend/src/UnitTest/Auth.Test/*|backend/src/UnitTest/Admin.Test/*|backend/src/UnitTest/Infrastructure.Test/*|backend/src/Tools/HsSqlAgent.ApiSpec/*)
       enable backend ;;
-    backend/src/Modules/HsSqlAgent.SqlCore/*|backend/src/Modules/HsSqlAgent.Provider.*/*|backend/src/Modules/SqlAgent.Service/*)
+    backend/src/Modules/HsSqlAgent.Provider.*/*|backend/src/Modules/SqlAgent.Service/*)
       enable backend sqlcore integration package deployment security ;;
     backend/src/Modules/Admin.Service/*|backend/src/Modules/Auth.Service/*|backend/src/Modules/HsSqlAgent.Approvals.*/*|backend/src/Modules/HsSqlAgent.PostgresMigrations/*|backend/src/Modules/HsSqlAgent.SqliteMigrations/*)
       enable backend integration package deployment security ;;

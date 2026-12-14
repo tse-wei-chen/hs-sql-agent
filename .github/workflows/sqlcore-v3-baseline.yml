@@ -4,7 +4,6 @@ on:
   pull_request:
     branches: [develop]
     paths:
-      - 'backend/src/Modules/HsSqlAgent.SqlCore/**'
       - 'backend/src/UnitTest/SqlAgent.Test/Services/SqlCore/**'
       - 'backend/tools/HsSqlAgent.SqlCore.Benchmarks/**'
       - 'backend/tools/HsSqlAgent.TestGovernance/**'
