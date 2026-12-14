@@ -30,11 +30,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          project=backend/src/Modules/HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj
-          test -f "$project"
-          grep -Fq '<PackageId>HsSqlAgent.SqlCore</PackageId>' "$project"
-          grep -Fq '<AssemblyName>HsSqlAgent.SqlCore</AssemblyName>' "$project"
-          grep -Fq 'COPY backend/src/Modules/HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj ./backend/src/Modules/HsSqlAgent.SqlCore/' Dockerfile
+          grep -Fq 'PackageVersion Include="HsSqlCore.Compiler"' backend/Directory.Packages.props
+          grep -Fq '<PackageReference Include="HsSqlCore.Compiler" />' backend/src/Modules/HsSqlAgent.Server/HsSqlAgent.Server.csproj
+          if grep -n 'HsSqlAgent.SqlCore.fsproj' Dockerfile; then
+            echo "Dockerfile still copies the embedded SqlCore project." >&2
+            exit 1
+          fi
           stale_identity='HsSqlAgent.SqlCore''.FSharp'
           if grep -RIn \
               --exclude-dir=.git \
@@ -53,7 +54,6 @@ jobs:
         run: |
           set -euo pipefail
           projects=(
-            backend/src/Modules/HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj
             backend/src/Modules/HsSqlAgent.Provider.Abstractions/HsSqlAgent.Provider.Abstractions.csproj
             backend/src/Modules/HsSqlAgent.Provider.PostgreSql/HsSqlAgent.Provider.PostgreSql.csproj
             backend/src/Modules/HsSqlAgent.Provider.MySql/HsSqlAgent.Provider.MySql.csproj

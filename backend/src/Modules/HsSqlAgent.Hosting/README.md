@@ -185,14 +185,14 @@ Unknown provider names fail at startup. Standard hosting intentionally owns this
 
 ## SqlCore compiler versus Host execution
 
-`HsSqlAgent.SqlCore` is a driver-free compiler, not an authenticated SQL
+`HsSqlCore.Compiler` is a driver-free compiler, not an authenticated SQL
 execution service. Use `ParseScript`/`AnalyzeScript` for static inspection,
 and `CompileQuery`/`CompileDml`/`CompileDdl` only within their supported
 domain policies. A parsed TCL envelope is never an approval to run a transaction;
 the standard Host owns atomic DML batches and independent DDL approval.
 
 For upgrading a published 3.1.0 consumer, refer to the
-[SqlCore release ABI and migration guide](../HsSqlAgent.SqlCore/RELEASE-COMPATIBILITY.md)
+[SqlCore release ABI and migration guide](https://github.com/tse-wei-chen/hs-sql-core/blob/main/src/HsSqlCore.Compiler/RELEASE-COMPATIBILITY.md)
 before using any develop-only analysis fields.
 
 ## Embed in an existing ASP.NET Core application (develop)

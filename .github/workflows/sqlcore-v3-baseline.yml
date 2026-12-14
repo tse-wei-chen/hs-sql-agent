@@ -4,7 +4,6 @@ on:
   pull_request:
     branches: [develop]
     paths:
-      - 'backend/src/Modules/HsSqlAgent.SqlCore/**'
       - 'backend/src/UnitTest/SqlAgent.Test/Services/SqlCore/**'
       - 'backend/tools/HsSqlAgent.SqlCore.Benchmarks/**'
       - 'backend/tools/HsSqlAgent.TestGovernance/**'
@@ -97,13 +96,14 @@ jobs:
           for framework in net8.0 net10.0; do
             (cd candidate && dotnet test backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj               --framework "$framework" --filter 'FullyQualifiedName~SqlCoreV3BaselineContractsTests')
           done
-      - name: Build NuGet packages from exact source revisions
+      - name: Locate the compiler package restored by the candidate benchmark
         shell: bash
         run: |
           set -euo pipefail
-          for side in baseline candidate; do
-            (cd "$side" && dotnet pack -c Release backend/src/Modules/HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj               --output "$GITHUB_WORKSPACE/artifacts/v3-$side-packages")
-          done
+          assets=candidate/backend/tools/HsSqlAgent.SqlCore.Benchmarks/obj/project.assets.json
+          package=$(jq -er '.libraries | to_entries[] | select(.key | startswith("HsSqlCore.Compiler/")) | .value.path' "$assets")
+          mkdir -p artifacts/v3-candidate-packages
+          cp "${NUGET_PACKAGES:-$HOME/.nuget/packages}/$package/"*.nupkg artifacts/v3-candidate-packages/
       - name: Verify published v3.1.0 NuGet CLR compatibility (net8.0 and net10.0)
         shell: bash
         run: |
@@ -113,8 +113,8 @@ jobs:
             "https://api.nuget.org/v3-flatcontainer/hssqlagent.sqlcore/3.1.0/hssqlagent.sqlcore.3.1.0.nupkg" \
             --output "$published"
           sha256sum "$published" | tee artifacts/v3-published-package-sha256.txt
-          candidate="$(find artifacts/v3-candidate-packages -maxdepth 1 -type f -name 'HsSqlAgent.SqlCore.*.nupkg' -print -quit)"
-          count="$(find artifacts/v3-candidate-packages -maxdepth 1 -type f -name 'HsSqlAgent.SqlCore.*.nupkg' | wc -l)"
+          candidate="$(find artifacts/v3-candidate-packages -maxdepth 1 -type f -iname 'HsSqlCore.Compiler.*.nupkg' -print -quit)"
+          count="$(find artifacts/v3-candidate-packages -maxdepth 1 -type f -iname 'HsSqlCore.Compiler.*.nupkg' | wc -l)"
           if [ "$count" -ne 1 ]; then
             echo "::error::Expected exactly one PR-head SqlCore nupkg, found $count"
             exit 1

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Reflection;
 using System.Xml.Linq;
 
@@ -32,8 +33,26 @@ public static class PackageConsumerSmoke
             .Where(path => !path.EndsWith(".symbols.nupkg", StringComparison.Ordinal)).ToArray();
         if (packages.Length != 1) throw new GovernanceException("Expected one unambiguous Server package");
         var version = Path.GetFileName(packages[0])["HsSqlAgent.Server.".Length..^".nupkg".Length];
-        if (!int.TryParse(version.Split('.')[0], out var major) || major < 2)
-            throw new GovernanceException($"The F# SqlCore rewrite requires a package major of at least 2: {version}");
+        using (var archive = ZipFile.OpenRead(packages[0]))
+        {
+            var nuspec = archive.Entries.Single(entry => entry.FullName.EndsWith(".nuspec", StringComparison.Ordinal));
+            using var stream = nuspec.Open();
+            var document = XDocument.Load(stream);
+            var ns = document.Root!.Name.Namespace;
+            var coreVersion = XDocument.Load(Path.Combine(root, "backend", "Directory.Packages.props"))
+                .Descendants().Single(element => element.Name.LocalName == "PackageVersion"
+                    && (string?)element.Attribute("Include") == "HsSqlCore.Compiler")
+                .Attribute("Version")?.Value;
+            foreach (var framework in new[] { "net8.0", "net10.0" })
+            {
+                var group = document.Descendants(ns + "dependencies").Elements(ns + "group")
+                    .SingleOrDefault(element => (string?)element.Attribute("targetFramework") == framework);
+                var dependency = group?.Elements(ns + "dependency")
+                    .SingleOrDefault(element => (string?)element.Attribute("id") == "HsSqlCore.Compiler");
+                if (string.IsNullOrWhiteSpace(coreVersion) || (string?)dependency?.Attribute("version") != coreVersion)
+                    throw new GovernanceException($"Server package must pin HsSqlCore.Compiler to {coreVersion} for {framework}");
+            }
+        }
         var temporary = Directory.CreateTempSubdirectory("hssqlagent-consumer-");
         try
         {

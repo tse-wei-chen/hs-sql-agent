@@ -54,7 +54,7 @@ jobs:
             package_version="$RELEASE_TAG"
           else
             # Manual prereleases still use the shared VersionPrefix; a suffix is no bypass.
-            package_version="$(dotnet msbuild backend/src/Modules/HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj -getProperty:VersionPrefix -nologo)"
+            package_version="$(dotnet msbuild backend/src/ToolBox/ToolBox.csproj -getProperty:VersionPrefix -nologo)"
           fi
           dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- release-security "$package_version"
 
@@ -74,7 +74,6 @@ jobs:
         run: |
           set -euo pipefail
           projects=(
-            backend/src/Modules/HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj
             backend/src/Modules/HsSqlAgent.Approvals.Abstractions/HsSqlAgent.Approvals.Abstractions.csproj
             backend/src/Modules/HsSqlAgent.Approvals.Webhook/HsSqlAgent.Approvals.Webhook.csproj
             backend/src/Modules/HsSqlAgent.Provider.Abstractions/HsSqlAgent.Provider.Abstractions.csproj
