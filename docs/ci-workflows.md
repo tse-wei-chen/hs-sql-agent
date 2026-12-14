@@ -7,7 +7,7 @@
 | Change | Selected families | Actual Tests runner jobs (excluding Trivy and ABI baseline) |
 | --- | --- | ---: |
 | Root README, CONTRIBUTING, CHANGELOG or frontend README only | Native trigger skip | 0 |
-| Other docs Markdown only | Route + gate | 2 |
+| Other docs Markdown or backend test ownership README only | Route + gate | 2 |
 | Frontend app or public assets | Frontend | 4 |
 | Frontend dependencies/build settings | Frontend, package, deployment, security | 8 |
 | SqlCore / provider / SQL service | Backend, compiler, integration, package, deployment, security | 21 |
@@ -19,7 +19,7 @@
 
 Counts are configured runner jobs, not elapsed-time measurements; GitHub may also display skipped checks. Frontend source-only changes exercise unit tests, lint and static generation; packaging and mounted-browser checks are deferred to full release validation unless build/dependency settings also change. Common infrastructure and unclassified changes deliberately run all families.
 
-Native `paths-ignore` deliberately lists only four exact Markdown paths. Do not expand it to a broad glob: GitHub's native changed-file list is bounded. The always-triggered Trivy workflow still independently checks the exact push/PR diff, even when Tests does not trigger. The router diffs exact event SHAs, includes deleted and renamed paths and runs all families if the comparison cannot be trusted. Documentation-only Trivy runs still scan secrets under a separate SARIF category; code changes retain the full scan and Kubernetes policy. CodeQL stays scheduled and the benchmark stays manual. SQL Core ABI baseline remains separately path-filtered.
+Native `paths-ignore` deliberately lists only four exact Markdown paths. Do not expand it to a broad glob: GitHub's native changed-file list is bounded. The always-triggered Trivy workflow still independently checks the exact push/PR diff, even when Tests does not trigger. The router diffs exact event SHAs, includes deleted and renamed paths and runs all families if the comparison cannot be trusted. The exact path `backend/src/UnitTest/README.md` is documentation in this router, not a native trigger exemption; adding ownership notes to a scoped test change therefore does not broaden the selected families. Unknown sibling files (including shared build props) still select all families. Documentation-only Trivy runs still scan secrets under a separate SARIF category; code changes retain the full scan and Kubernetes policy. CodeQL stays scheduled and the benchmark stays manual. SQL Core ABI baseline remains separately path-filtered.
 
 ## Full validation before release
 

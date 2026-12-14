@@ -21,7 +21,7 @@ full() {
 classify() {
   local path=$1
   case "$path" in
-    README.md|CONTRIBUTING.md|CHANGELOG.md|frontend/README.md|docs/*.md) return ;;
+    README.md|CONTRIBUTING.md|CHANGELOG.md|frontend/README.md|backend/src/UnitTest/README.md|docs/*.md) return ;;
   esac
   docs_only=false
   case "$path" in
