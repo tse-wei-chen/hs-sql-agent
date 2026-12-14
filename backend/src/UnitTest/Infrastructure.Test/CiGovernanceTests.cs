@@ -268,6 +268,29 @@ public sealed class CiGovernanceTests
         if (accepted) Assert.Null(error); else Assert.IsType<GovernanceException>(error);
     }
 
+    [Theory]
+    [InlineData("valid", true)]
+    [InlineData("missing-postgres", false)]
+    [InlineData("missing-redis", false)]
+    [InlineData("wrong-count", false)]
+    public void NetworkFaultOwnership_RequiresBothCasesInOneExactCountGate(string scenario, bool accepted)
+    {
+        const string postgres = "FullyQualifiedName~NetworkFaultTestcontainersTests.Postgres_QueryNativeSocketCut";
+        const string redis = "FullyQualifiedName~NetworkFaultTestcontainersTests.Redis_TcpPartition";
+        var workflow = Workflow;
+        var step = WorkflowContracts.Step(WorkflowContracts.Job(workflow, "server-test"), postgres);
+        var changed = scenario switch
+        {
+            "missing-postgres" => step.Replace(postgres + "|", "", StringComparison.Ordinal),
+            "missing-redis" => step.Replace("|" + redis, "", StringComparison.Ordinal),
+            "wrong-count" => step.Replace("physical-tests 2", "physical-tests 1", StringComparison.Ordinal),
+            _ => step
+        };
+        var error = Record.Exception(() => ServerIntegrationOwnership.Audit(
+            Manifest, workflow.Replace(step, changed, StringComparison.Ordinal), TestRoot));
+        if (accepted) Assert.Null(error); else Assert.IsType<GovernanceException>(error);
+    }
+
     [Fact]
     public void DefaultFilter_ExcludesEveryOwnedIntegrationSuiteInManifestOrder()
     {

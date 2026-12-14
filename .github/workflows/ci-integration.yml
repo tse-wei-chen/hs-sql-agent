@@ -99,17 +99,13 @@ jobs:
       - name: Prepull dedicated TCP-fault proxy image
         run: timeout --signal=INT --kill-after=10s 90s docker pull ghcr.io/shopify/toxiproxy:2.12.0
 
-      - name: Verify actual PostgreSQL Query TCP cut through a proxy
+      # Both methods restore their own proxy route in finally and run serially
+      # in the same class. Reuse its PostgreSQL/Redis/Toxiproxy fixture per TFM.
+      - name: Require actual PostgreSQL TCP cut and Redis TCP partition (2 cases, no skips)
         run: |
-          timeout --signal=INT --kill-after=10s 90s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance --no-build -- physical-tests 1 \
+          timeout --signal=INT --kill-after=10s 180s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance --no-build -- physical-tests 2 \
             backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
-            'FullyQualifiedName~NetworkFaultTestcontainersTests.Postgres_QueryNativeSocketCut' --no-build
-
-      - name: Verify Redis lease revocation under real TCP partition
-        run: |
-          timeout --signal=INT --kill-after=10s 90s dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance --no-build -- physical-tests 1 \
-            backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj \
-            'FullyQualifiedName~NetworkFaultTestcontainersTests.Redis_TcpPartition' --no-build
+            'FullyQualifiedName~NetworkFaultTestcontainersTests.Postgres_QueryNativeSocketCut|FullyQualifiedName~NetworkFaultTestcontainersTests.Redis_TcpPartition' --no-build
 
       - name: Show physical fixture stage and Docker status on failure
         if: failure()
