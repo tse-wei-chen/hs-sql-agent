@@ -11,8 +11,8 @@ namespace HsSqlAgent.Server.Test.Services;
 /// PG16 live RED: the independently approved single-row conflict-skip may
 /// disclose only its physically proven key, and only after a confirmed commit.
 /// </summary>
+[Collection(nameof(PostgresDdlLiveCollection))]
 public sealed class TypedDmlPostgresDoNothingReturningTests(PostgresDdlLiveFixture fixture)
-    : IClassFixture<PostgresDdlLiveFixture>
 {
     private static readonly SecurityPolicyModel Policy = new() { DmlMaxAffectedRows = 1 };
     private static readonly DmlApprovalExecutionContext Context =
