@@ -73,7 +73,7 @@ and their csproj copy/embed rules are unchanged.
 
 ## SqlAgent.Provider.Integration.Test
 
-The six strategy implementations and their shared harness/coverage guard, plus five physical driver transport suites, are now an independent project. Their existing `SqlAgent.Test.Strategies` and `SqlAgent.Test.Providers` namespaces remain unchanged. All 14 C# files are moved byte-for-byte. The original `SqlAgent.Test` no longer compiles these suites. Test-only global aliases and certificate generation are linked as source, not as a dependency on the old test assembly. The existing `sqlagent-test-rest` runner executes both projects for both TFMs sequentially; no extra Oracle concurrency or runner is introduced. Other compiler/live and Server integration tests remain in their current projects.
+The six strategy implementations and their shared harness/coverage guard, plus five physical driver transport suites, are now an independent project. Their existing `SqlAgent.Test.Strategies` and `SqlAgent.Test.Providers` namespaces remain unchanged. All 14 C# files are moved byte-for-byte. The original `SqlAgent.Test` no longer compiles these suites. Test-only global aliases and certificate generation are linked as source, not as a dependency on the old test assembly. The existing `sqlagent-test-rest` runner executes only the independent provider integration project for both TFMs sequentially. The remaining offline SqlAgent.Test shard runs in `sqlagent-syntax-matrix` using its already-built assemblies; no extra Oracle concurrency or runner is introduced. Other compiler/live and Server integration tests remain in their current projects.
 
 ## HsSqlAgent.Server.Test/Services/
 
