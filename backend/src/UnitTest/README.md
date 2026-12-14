@@ -134,3 +134,7 @@ commands alone are not a replacement for the full CI matrix.
   disposal, concurrency, xUnit collections, namespaces, or test behavior.
 
 Provider-specific live proofs belong to their concrete provider test class, not an inherited `[Fact]` that returns without asserting on other engines. The Oracle DDL-lock proof runs once per TFM in `OracleStrategyTests`, retaining its physical contender lock, rollback and zero-row assertions; the five prior non-Oracle early returns were not executed proof. Do not count them as coverage.
+
+### Shared PostgreSQL 16 DDL/DML fixture lifetime
+
+The ten consumers of `PostgresDdlLiveFixture` use `PostgresDdlLiveCollection`, an xUnit collection fixture. One container is initialized and disposed per test process (one for each TFM in CI), rather than one per test class. The existing GUID-named schemas and `finally` cleanup isolate each scenario, and collection members run serially. Separate migration, TLS, fault injection and other incompatible fixtures retain their own instances. No test body, physical SQL assertion, provider image or filter changes. Compare the existing default Server shard case count and actual container logs before judging elapsed-time improvement.

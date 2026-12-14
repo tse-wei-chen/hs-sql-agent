@@ -13,8 +13,9 @@ namespace HsSqlAgent.Server.Test.Services;
 /// plain integer literal. PostgreSQL quoted identifiers must not alias
 /// different row-fingerprint identities through case-insensitive lookups.
 /// </summary>
+[Collection(nameof(PostgresDdlLiveCollection))]
 public sealed class TypedDmlPostgresIntegerTokenAndCaseFoldTests(
-    PostgresDdlLiveFixture fixture) : IClassFixture<PostgresDdlLiveFixture>
+    PostgresDdlLiveFixture fixture)
 {
     private static readonly SecurityPolicyModel Policy = new() { DmlMaxAffectedRows = 1 };
     private static readonly DmlApprovalExecutionContext Context =

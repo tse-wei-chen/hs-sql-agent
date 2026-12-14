@@ -11,8 +11,8 @@ namespace HsSqlAgent.Server.Test.Services;
 /// Real PostgreSQL 16 (Testcontainers) Host approval proof. No mocked driver:
 /// physical UNIQUE inventory, target schema, locks and affected-row outcome are real.
 /// </summary>
+[Collection(nameof(PostgresDdlLiveCollection))]
 public sealed class TypedDmlPostgresDoNothingApprovalTests(PostgresDdlLiveFixture fixture)
-    : IClassFixture<PostgresDdlLiveFixture>
 {
     private static readonly SecurityPolicyModel Policy = new() { DmlMaxAffectedRows = 1 };
 

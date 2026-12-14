@@ -12,8 +12,8 @@ namespace HsSqlAgent.Server.Test.Services;
 /// must bind BOTH the old physical row and the proposed new value; it must
 /// never silently downgrade to INSERT-only payload approval.
 /// </summary>
+[Collection(nameof(PostgresDdlLiveCollection))]
 public sealed class TypedDmlPostgresConflictUpdateApprovalTests(PostgresDdlLiveFixture fixture)
-    : IClassFixture<PostgresDdlLiveFixture>
 {
     private static readonly SecurityPolicyModel Policy = new() { DmlMaxAffectedRows = 1 };
     private static readonly DmlApprovalExecutionContext Context =

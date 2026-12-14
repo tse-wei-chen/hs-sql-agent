@@ -13,8 +13,8 @@ namespace HsSqlAgent.Server.Test.Services;
 /// G6/S16 PostgreSQL 16 live proof: 2–4 independent CREATE TABLEs must be
 /// approved as one immutable unit and committed in one database transaction.
 /// </summary>
+[Collection(nameof(PostgresDdlLiveCollection))]
 public sealed class PostgresDdlBatchLiveTests(PostgresDdlLiveFixture fixture)
-    : IClassFixture<PostgresDdlLiveFixture>
 {
     private sealed class Connections : IDbConnectionFactory
     {

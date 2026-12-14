@@ -31,8 +31,14 @@ public sealed class PostgresDdlLiveFixture : IAsyncLifetime
         await _container.DisposeAsync();
 }
 
+// All consumers use unique schemas and dispose them in finally blocks.
+// The collection owns one server per test process; classes run serially
+// within the collection while unrelated collections remain independent.
+[CollectionDefinition(nameof(PostgresDdlLiveCollection))]
+public sealed class PostgresDdlLiveCollection : ICollectionFixture<PostgresDdlLiveFixture> { }
+
+[Collection(nameof(PostgresDdlLiveCollection))]
 public sealed class PostgresDdlLiveTests(PostgresDdlLiveFixture fixture)
-    : IClassFixture<PostgresDdlLiveFixture>
 {
     private sealed class Connections : IDbConnectionFactory
     {

@@ -12,8 +12,9 @@ namespace HsSqlAgent.Server.Test.Services;
 /// set of direct, physically attested target columns. The returned result
 /// must belong to the committed mutation, never a preview substitution.
 /// </summary>
+[Collection(nameof(PostgresDdlLiveCollection))]
 public sealed class TypedDmlPostgresConflictUpdateReturningTests(
-    PostgresDdlLiveFixture fixture) : IClassFixture<PostgresDdlLiveFixture>
+    PostgresDdlLiveFixture fixture)
 {
     private static readonly SecurityPolicyModel Policy = new() { DmlMaxAffectedRows = 1 };
     private static readonly DmlApprovalExecutionContext Context =
