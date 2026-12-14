@@ -107,6 +107,13 @@ public static class ServerIntegrationOwnership
             Require("ProviderTcpPartitionTestcontainersTests", job, $"FullyQualifiedName~ProviderTcpPartitionTestcontainersTests.{provider}_", 1);
             Require("QueryNativeFunctionLiveTests", job, $"FullyQualifiedName~QueryNativeFunctionLiveTests.{provider}_", count);
         }
+        Require("NetworkFaultTestcontainersTests", "server-test", "FullyQualifiedName~NetworkFaultTestcontainersTests", 2);
+        const string networkFaultFilter =
+            "FullyQualifiedName~NetworkFaultTestcontainersTests.Postgres_QueryNativeSocketCut|" +
+            "FullyQualifiedName~NetworkFaultTestcontainersTests.Redis_TcpPartition";
+        var networkFaultStep = WorkflowContracts.Step(WorkflowContracts.Job(workflow, "server-test"), "FullyQualifiedName~NetworkFaultTestcontainersTests");
+        if (!networkFaultStep.Contains("'" + networkFaultFilter + "'", StringComparison.Ordinal))
+            throw new GovernanceException("Both physical TCP fault cases must execute in the same exact two-case gate per framework");
         Require("RedisIndependentPrimariesTestcontainersTests", "server-test", "FullyQualifiedName~RedisIndependentPrimariesTestcontainersTests", 2);
         foreach (var suite in new[] { "PostgresPhysicalHostInjectionTests", "SqlitePhysicalHostInjectionTests" })
             Require(suite, "server-test", $"FullyQualifiedName~{suite}", 11);
