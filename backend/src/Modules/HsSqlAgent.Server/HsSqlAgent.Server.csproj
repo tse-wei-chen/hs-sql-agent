@@ -72,7 +72,7 @@
 		<ProjectReference Include="..\Auth.Service\Auth.Service.csproj" PrivateAssets="All" />
 		<ProjectReference Include="..\HsSqlAgent.PostgresMigrations\HsSqlAgent.PostgresMigrations.csproj" PrivateAssets="All" />
 		<ProjectReference Include="..\HsSqlAgent.SqliteMigrations\HsSqlAgent.SqliteMigrations.csproj" PrivateAssets="All" />
-		<ProjectReference Include="..\HsSqlAgent.SqlCore\HsSqlAgent.SqlCore.fsproj" />
+		<PackageReference Include="HsSqlCore.Compiler" />
 		<ProjectReference Include="..\HsSqlAgent.Approvals.Abstractions\HsSqlAgent.Approvals.Abstractions.csproj" />
 		<ProjectReference Include="..\HsSqlAgent.Provider.Abstractions\HsSqlAgent.Provider.Abstractions.csproj" />
 		<ProjectReference Include="..\HsSqlAgent.Provider.PostgreSql\HsSqlAgent.Provider.PostgreSql.csproj" />

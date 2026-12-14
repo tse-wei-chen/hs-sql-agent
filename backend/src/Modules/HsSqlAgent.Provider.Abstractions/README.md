@@ -1,7 +1,7 @@
 # HsSqlAgent.Provider.Abstractions
 
 Contracts and shared runtime building blocks for HsSqlAgent database providers. It depends on
-`HsSqlAgent.SqlCore` but does not include an ADO.NET database driver.
+`HsSqlCore.Compiler` but does not include an ADO.NET database driver.
 
 ## Install
 

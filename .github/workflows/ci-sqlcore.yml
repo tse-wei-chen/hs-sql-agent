@@ -378,8 +378,8 @@ jobs:
             10.0.x
       - name: Build differential parity runner
         run: dotnet build backend/tools/HsSqlAgent.TestGovernance --configuration Release
-      - name: Build PR SqlCore
-        run: dotnet build backend/src/Modules/HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj --framework net10.0 --configuration Release --output artifacts/parity/head
+      - name: Build the PR compiler consumer
+        run: dotnet build backend/tools/HsSqlAgent.SqlCore.Benchmarks --framework net10.0 -c Release --output artifacts/parity/head
       - name: Capture PR syntax behavior
         run: >
           dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance
@@ -484,7 +484,7 @@ jobs:
           fi
           git fetch origin "$BASE_SHA" --depth=1
           git worktree add --detach /tmp/hs-sql-agent-main "$BASE_SHA"
-          dotnet build /tmp/hs-sql-agent-main/backend/src/Modules/HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj \
+          dotnet build /tmp/hs-sql-agent-main/backend/tools/HsSqlAgent.SqlCore.Benchmarks \
             --framework net10.0 \
             --configuration Release \
             -p:TreatWarningsAsErrors=false \

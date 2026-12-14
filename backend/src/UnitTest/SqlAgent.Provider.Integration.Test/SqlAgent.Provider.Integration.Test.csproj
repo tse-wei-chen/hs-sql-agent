@@ -35,7 +35,7 @@
 
 
 	<ItemGroup>
-<ProjectReference Include="..\..\Modules\HsSqlAgent.SqlCore\HsSqlAgent.SqlCore.fsproj" />
+<PackageReference Include="HsSqlCore.Compiler" />
 		<ProjectReference Include="..\..\Modules\HsSqlAgent.Provider.Abstractions\HsSqlAgent.Provider.Abstractions.csproj" />
 		<ProjectReference Include="..\..\Modules\HsSqlAgent.Provider.PostgreSql\HsSqlAgent.Provider.PostgreSql.csproj" />
 		<ProjectReference Include="..\..\Modules\HsSqlAgent.Provider.MySql\HsSqlAgent.Provider.MySql.csproj" />

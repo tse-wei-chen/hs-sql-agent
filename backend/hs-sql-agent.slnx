@@ -4,7 +4,6 @@
     <Project Path="src/Infrastructure/Infrastructure.csproj" />
     <Project Path="src/Modules/Admin.Service/Admin.Service.csproj" />
     <Project Path="src/Modules/Auth.Service/Auth.Service.csproj" /> 
-    <Project Path="src/Modules/HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj" />
     <Project Path="src/Modules/HsSqlAgent.Approvals.Abstractions/HsSqlAgent.Approvals.Abstractions.csproj" />
     <Project Path="src/Modules/HsSqlAgent.Approvals.Webhook/HsSqlAgent.Approvals.Webhook.csproj" />
     <Project Path="src/Modules/HsSqlAgent.Hosting/HsSqlAgent.Hosting.csproj" />

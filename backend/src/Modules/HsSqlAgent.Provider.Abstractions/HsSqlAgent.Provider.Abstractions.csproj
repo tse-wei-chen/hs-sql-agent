@@ -32,7 +32,7 @@
   </ItemGroup>
 
   <ItemGroup>
-<ProjectReference Include="../HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj" />
+<PackageReference Include="HsSqlCore.Compiler" />
   </ItemGroup>
 
   <ItemGroup>
