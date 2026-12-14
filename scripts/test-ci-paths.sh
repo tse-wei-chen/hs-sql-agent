@@ -33,6 +33,29 @@ commit_path README.md
 doc_head="$(git rev-parse HEAD)"
 assert_route "$(bash "$script" pull_request "$base" "$doc_head")" true ""
 assert_route "$(bash "$script" push "$base" "$doc_head")" true ""
+# Test ownership documentation must not broaden scoped test changes to full CI.
+git switch --detach -q "$base"
+commit_path backend/src/UnitTest/README.md
+test_doc_head="$(git rev-parse HEAD)"
+for event in pull_request push; do
+  assert_route "$(bash "$script" "$event" "$base" "$test_doc_head")" true ""
+done
+commit_path backend/src/UnitTest/HsSqlAgent.Server.Test/Services/Ddl/ExampleTests.cs
+server_test_head="$(git rev-parse HEAD)"
+for event in pull_request push; do
+  assert_route "$(bash "$script" "$event" "$base" "$server_test_head")" false "backend integration"
+done
+# Unknown siblings must still force full validation.
+commit_path backend/src/UnitTest/Directory.Build.props
+assert_route "$(bash "$script" pull_request "$server_test_head" "$(git rev-parse HEAD)")" false "$all"
+# Rename from executable test code to the README must still select the source owner.
+git switch --detach -q "$server_test_head"
+git rm -q backend/src/UnitTest/README.md
+git mv backend/src/UnitTest/HsSqlAgent.Server.Test/Services/Ddl/ExampleTests.cs backend/src/UnitTest/README.md
+git commit -qm test-code-to-doc
+assert_route "$(bash "$script" pull_request "$server_test_head" "$(git rev-parse HEAD)")" false "backend integration"
+assert_route "$(bash "$script" workflow_dispatch "" "$test_doc_head")" false "$all"
+git switch --detach -q "$doc_head"
 # Mixed documentation/frontend changes do not hide the code change.
 commit_path frontend/app/page.vue
 front_head="$(git rev-parse HEAD)"
