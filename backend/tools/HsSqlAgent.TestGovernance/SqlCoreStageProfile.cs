@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace HsSqlAgent.TestGovernance;
 
-/// <summary>Enforce complete six-provider, eight-workload, six-stage compiled SQL telemetry.</summary>
+/// <summary>Enforce complete six-provider, eight-workload, eight-stage compiled SQL telemetry.</summary>
 public static class SqlCoreStageProfile
 {
     public static readonly string[] Providers = ["Sqlite", "MsSqlServer", "MySQL", "Postgres", "Oracle", "Firebird"];
@@ -11,7 +11,7 @@ public static class SqlCoreStageProfile
         "query-filter-order", "query-cte", "dml-update", "dml-delete",
         "dml-insert", "query-union", "query-derived-32", "query-scalar-32",
     ];
-    public static readonly string[] RequiredStages = ["Parsing", "Binding", "Normalization", "Validation", "Policy", "Rendering"];
+    public static readonly string[] RequiredStages = ["Parsing", "Binding", "Normalization", "Validation", "Policy", "Rendering", "Materialization", "Fingerprint"];
 
     public static int Verify(string path)
     {

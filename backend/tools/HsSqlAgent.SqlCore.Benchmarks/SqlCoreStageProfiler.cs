@@ -11,7 +11,7 @@ using HsSqlAgent.SqlCore.Enums;
 internal static class SqlCoreStageProfiler
 {
     private static readonly string[] RequiredStages =
-        ["Parsing", "Binding", "Normalization", "Validation", "Policy", "Rendering"];
+        ["Parsing", "Binding", "Normalization", "Validation", "Policy", "Rendering", "Materialization", "Fingerprint"];
 
     public static void Run(BenchmarkCase[] cases, BenchmarkOptions options)
     {
