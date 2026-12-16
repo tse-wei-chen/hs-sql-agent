@@ -347,9 +347,9 @@ public sealed class SqlCoreFSharpFacadeInteropTests
     private static bool IsCompatibilityAdapter(Type type)
     {
         var name = type.FullName ?? type.Name;
-        return name.Contains("RewriteLegacyAstAdapter", StringComparison.Ordinal)
-            || name.Contains("RewriteCompatibilityAstAdapter", StringComparison.Ordinal)
-            || name.Contains("RewriteFacadeAdapter", StringComparison.Ordinal);
+        return name.Contains("ClrAstImport", StringComparison.Ordinal)
+            || name.Contains("ClrAstProjection", StringComparison.Ordinal)
+            || name.Contains("CompilerFacadeAdapter", StringComparison.Ordinal);
     }
 
     private static bool IsCompatibilityCompilerType(Type type)

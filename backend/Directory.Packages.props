@@ -4,7 +4,7 @@
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="HsSqlCore.Compiler" Version="0.1.0" />
+    <PackageVersion Include="HsSqlCore.Compiler" Version="0.2.0" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)'=='net10.0'">
     <PackageVersion Include="FluentValidation.AspNetCore" Version="11.3.1" />

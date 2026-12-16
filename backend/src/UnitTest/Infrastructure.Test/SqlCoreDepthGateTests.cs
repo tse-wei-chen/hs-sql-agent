@@ -54,6 +54,7 @@ public sealed class SqlCoreDepthGateTests
     [InlineData("paging", "wrong-parameter-count", "compiler stage")]
     [InlineData("paging", "duplicate-sample", "duplicated")]
     [InlineData("paging", "wrong-parse-stage", "diagnostic")]
+    [InlineData("paging", "missing-fingerprint", "compiler stage")]
     public void MutatedUnsafeReports_CannotPassWithoutMatchingProof(string policy, string mutation, string message)
     {
         var n = policy switch
@@ -149,6 +150,10 @@ public sealed class SqlCoreDepthGateTests
                     var negative = (JsonObject)observations[3]!;
                     ((JsonObject)negative["worker"]!)["diagnosticOffset"] = 0;
                     break;
+                case "missing-fingerprint":
+                    for (var i = phases.Count - 1; i >= 0; i--)
+                        if (phases[i]!["Stage"]!.GetValue<string>() == "Fingerprint") phases.RemoveAt(i);
+                    break;
                 case "wrong-parameter-count":
                     worker["parameterCount"] = 0;
                     break;
@@ -171,7 +176,7 @@ public sealed class SqlCoreDepthGateTests
                 phases.Add(Phase("Parsing", depth, success: false));
             else
             {
-                foreach (var name in new[] { "Parsing", "Binding", "Normalization", "Validation", "Policy", "Rendering" })
+                foreach (var name in new[] { "Parsing", "Binding", "Normalization", "Validation", "Policy", "Rendering", "Materialization", "Fingerprint" })
                     phases.Add(Phase(name, depth));
                 if (shape.EndsWith("-typed-schema", StringComparison.Ordinal))
                 {
