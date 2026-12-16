@@ -12,8 +12,9 @@ namespace HsSqlAgent.Server.Test.Services;
 /// Every updated column must be visible before/after and covered by the same
 /// one-time challenge and commit-time old-row fingerprint.
 /// </summary>
+[Collection(nameof(PostgresDdlLiveCollection))]
 public sealed class TypedDmlPostgresMultiColumnConflictUpdateApprovalTests(
-    PostgresDdlLiveFixture fixture) : IClassFixture<PostgresDdlLiveFixture>
+    PostgresDdlLiveFixture fixture)
 {
     private static readonly SecurityPolicyModel Policy = new() { DmlMaxAffectedRows = 1 };
     private static readonly DmlApprovalExecutionContext Context =

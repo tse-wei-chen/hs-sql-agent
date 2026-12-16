@@ -13,8 +13,8 @@ namespace HsSqlAgent.Server.Test.Services;
 /// G6 S15 real PostgreSQL 16 differential: only a proven empty, non-special
 /// table can cross the independently-approved destructive DDL boundary.
 /// </summary>
+[Collection(nameof(PostgresDdlLiveCollection))]
 public sealed class PostgresDdlDestructiveLiveTests(PostgresDdlLiveFixture fixture)
-    : IClassFixture<PostgresDdlLiveFixture>
 {
     private sealed class Connections : IDbConnectionFactory
     {

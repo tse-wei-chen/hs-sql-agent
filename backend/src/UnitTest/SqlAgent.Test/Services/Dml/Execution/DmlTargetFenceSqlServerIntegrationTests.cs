@@ -106,7 +106,7 @@ public sealed class DmlTargetFenceSqlServerIntegrationTests
         }
         finally
         {
-            await ExecuteAsync(root, $"DROP LOGIN [{login}]", CancellationToken.None);
+            await DropTestLoginAsync(root, login);
         }
     }
 
@@ -149,8 +149,19 @@ public sealed class DmlTargetFenceSqlServerIntegrationTests
             }
             finally { await ExecuteAsync(admin, $"DROP USER IF EXISTS [{login}]", ct); }
         }
-        finally { await ExecuteAsync(root, $"DROP LOGIN [{login}]", CancellationToken.None); }
+        finally { await DropTestLoginAsync(root, login); }
     }
+
+    // SQL Server can still report a session briefly after the non-pooled client closes.
+    // Always attempt DROP so a leaked session still fails the test.
+    private static Task DropTestLoginAsync(SqlConnection root, string login) =>
+        ExecuteAsync(root, $"""
+            DECLARE @deadline datetime2 = DATEADD(second, 5, SYSUTCDATETIME());
+            WHILE SYSUTCDATETIME() < @deadline
+                AND EXISTS (SELECT 1 FROM sys.dm_exec_sessions WHERE login_name = N'{login}')
+                WAITFOR DELAY '00:00:00.100';
+            DROP LOGIN [{login}];
+            """, CancellationToken.None);
 
     [Fact]
     public async Task RevocationFirst_RejectsLateWorkerBeforeMutation()

@@ -19,7 +19,7 @@
 	</ItemGroup>
 
 	<ItemGroup>
-<ProjectReference Include="../HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj" />
+<PackageReference Include="HsSqlCore.Compiler" />
 		<ProjectReference Include="../HsSqlAgent.Provider.Abstractions/HsSqlAgent.Provider.Abstractions.csproj" />
 		<ProjectReference Include="../HsSqlAgent.Provider.PostgreSql/HsSqlAgent.Provider.PostgreSql.csproj" />
 		<ProjectReference Include="../HsSqlAgent.Provider.MySql/HsSqlAgent.Provider.MySql.csproj" />
@@ -31,6 +31,7 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="SqlAgent.Test" />
+		<InternalsVisibleTo Include="SqlAgent.Provider.Integration.Test" />
 		<InternalsVisibleTo Include="HsSqlAgent.Server" />
 	</ItemGroup>
 

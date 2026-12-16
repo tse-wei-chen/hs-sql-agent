@@ -10,7 +10,7 @@ namespace HsSqlAgent.TestGovernance;
 public static class SqlCoreDepthProbeGate
 {
     private static readonly string[] CoreStages =
-        ["Parsing", "Binding", "Normalization", "Validation", "Policy", "Rendering"];
+        ["Parsing", "Binding", "Normalization", "Validation", "Policy", "Rendering", "Materialization", "Fingerprint"];
 
     private sealed record Policy(
         int Samples,

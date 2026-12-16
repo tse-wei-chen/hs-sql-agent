@@ -1,0 +1,81 @@
+name: CI package
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  sqlagent-package-smoke:
+    # Keep Playwright system dependencies on a stable Ubuntu LTS runner.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Enable pnpm
+        run: corepack enable pnpm
+      - name: Verify SqlCore identity cutover
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Fq 'PackageVersion Include="HsSqlCore.Compiler"' backend/Directory.Packages.props
+          grep -Fq '<PackageReference Include="HsSqlCore.Compiler" />' backend/src/Modules/HsSqlAgent.Server/HsSqlAgent.Server.csproj
+          if grep -n 'HsSqlAgent.SqlCore.fsproj' Dockerfile; then
+            echo "Dockerfile still copies the embedded SqlCore project." >&2
+            exit 1
+          fi
+          stale_identity='HsSqlAgent.SqlCore''.FSharp'
+          if grep -RIn \
+              --exclude-dir=.git \
+              --include='*.csproj' \
+              --include='*.fsproj' \
+              --include='*.slnx' \
+              --include='*.yml' \
+              --include='*.yaml' \
+              "$stale_identity" .github backend \
+             || grep -n "$stale_identity" Dockerfile; then
+            echo "Stale temporary SqlCore.FSharp identity remains." >&2
+            exit 1
+          fi
+      - name: Pack public NuGet packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          projects=(
+            backend/src/Modules/HsSqlAgent.Provider.Abstractions/HsSqlAgent.Provider.Abstractions.csproj
+            backend/src/Modules/HsSqlAgent.Provider.PostgreSql/HsSqlAgent.Provider.PostgreSql.csproj
+            backend/src/Modules/HsSqlAgent.Provider.MySql/HsSqlAgent.Provider.MySql.csproj
+            backend/src/Modules/HsSqlAgent.Provider.Sqlite/HsSqlAgent.Provider.Sqlite.csproj
+            backend/src/Modules/HsSqlAgent.Provider.SqlServer/HsSqlAgent.Provider.SqlServer.csproj
+            backend/src/Modules/HsSqlAgent.Provider.Oracle/HsSqlAgent.Provider.Oracle.csproj
+            backend/src/Modules/HsSqlAgent.Provider.Firebird/HsSqlAgent.Provider.Firebird.csproj
+            backend/src/Modules/HsSqlAgent.Server/HsSqlAgent.Server.csproj
+          )
+          for project in "${projects[@]}"; do
+            dotnet pack "$project" --configuration Release --output artifacts/packages
+          done
+      - name: Install isolated Chromium browser smoke tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          browser_dir="$RUNNER_TEMP/hs-sql-agent-browser"
+          mkdir -p "$browser_dir"
+          cp backend/tools/HsSqlAgent.TestGovernance/Resources/MountedBrowserSmoke.mjs "$browser_dir/"
+          npm install --prefix "$browser_dir" --no-save --no-package-lock --ignore-scripts playwright@1.65.2
+          "$browser_dir/node_modules/.bin/playwright" install --with-deps chromium
+          echo "HSSQLAGENT_BROWSER_SMOKE=$browser_dir/MountedBrowserSmoke.mjs" >> "$GITHUB_ENV"
+      - name: Smoke test packed Server package and mounted browser
+        shell: bash
+        run: dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- package-smoke artifacts/packages

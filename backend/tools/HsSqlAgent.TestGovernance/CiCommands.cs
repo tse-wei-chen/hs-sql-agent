@@ -35,11 +35,15 @@ public static class CiCommands
                 var manifestPath = Option("--manifest", Environment.GetEnvironmentVariable("HS_SQL_AGENT_SERVER_SUITE_MANIFEST") ?? "");
                 var manifest = manifestPath.Length == 0 ? GovernanceResources.Read("server-integration.tsv") : File.ReadAllText(manifestPath);
                 if (args.Contains("--default-filter")) Console.WriteLine(ServerIntegrationOwnership.DefaultFilter(manifest));
-                else ServerIntegrationOwnership.Audit(manifest,
-                    File.ReadAllText(Option("--workflow", Environment.GetEnvironmentVariable("HS_SQL_AGENT_SERVER_SUITE_WORKFLOW") ?? Path.Combine(root, ".github", "workflows", "test.yml"))),
-                    Option("--test-root", Environment.GetEnvironmentVariable("HS_SQL_AGENT_SERVER_SUITE_TEST_ROOT") ?? Path.Combine(root, "backend", "src", "UnitTest", "HsSqlAgent.Server.Test")));
+                else
+                {
+                    var workflowPath = Option("--workflow", Environment.GetEnvironmentVariable("HS_SQL_AGENT_SERVER_SUITE_WORKFLOW") ?? "");
+                    ServerIntegrationOwnership.Audit(manifest,
+                        workflowPath.Length == 0 ? WorkflowContracts.ReadJobs(root) : File.ReadAllText(workflowPath),
+                        Option("--test-root", Environment.GetEnvironmentVariable("HS_SQL_AGENT_SERVER_SUITE_TEST_ROOT") ?? Path.Combine(root, "backend", "src", "UnitTest", "HsSqlAgent.Server.Test")));
+                }
                 break;
-            case "physical-tests": PhysicalTestCases.Run(int.Parse(Argument(1)), Argument(2), Argument(3)); break;
+            case "physical-tests": PhysicalTestCases.Run(int.Parse(Argument(1)), Argument(2), Argument(3), args.Contains("--no-build")); break;
             case "migration-baseline": PackageCompatibility.VerifyMigrations(root); break;
             case "package-api": PackageCompatibility.VerifyApi(root, Path.GetFullPath(Argument(1)), Argument(2)); break;
             case "package-smoke": PackageConsumerSmoke.Run(root, Argument(1)); break;

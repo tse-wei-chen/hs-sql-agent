@@ -6,8 +6,7 @@ Update the affected sections when moving a responsibility or changing a public e
 
 ## 1. Build-time ownership
 
-All project names below refer to direct ProjectReference relationships at the
-baseline, not runtime call direction or NuGet dependencies.
+Solid arrows show direct project references. Dotted arrows show the external HsSqlCore.Compiler package dependency.
 
 ```mermaid
 flowchart TD
@@ -22,16 +21,16 @@ flowchart TD
     Server --> Auth[Auth.Service]
     Server --> Migrations[PostgresMigrations / SqliteMigrations]
     Server --> Runtime[SqlAgent.Service]
-    Server --> Core[SqlCore]
+    Server -.-> Core[HsSqlCore.Compiler NuGet]
     Server --> ApprovalContracts
     Server --> Providers[Six Provider projects]
     Server --> ProviderContracts[Provider.Abstractions]
-    Runtime --> Core
+    Runtime -.-> Core
     Runtime --> Common
     Runtime --> Providers
     Runtime --> ProviderContracts
     Providers --> ProviderContracts
-    ProviderContracts --> Core
+    ProviderContracts -.-> Core
     Infrastructure --> Common
     Admin --> Common
     Auth --> Common
@@ -43,11 +42,11 @@ flowchart TD
 | --- | --- | --- |
 | ToolBox | Hosting | [Program.cs](../backend/src/ToolBox/Program.cs) |
 | Hosting | Server, Common, Approvals.Webhook | [StandardHostExtensions](../backend/src/Modules/HsSqlAgent.Hosting/HsSqlAgentStandardHostExtensions.cs) |
-| Server | 16: Common, Infrastructure, Admin, Auth, both migration projects, SqlCore, Approvals.Abstractions, Provider.Abstractions, six Providers, SqlAgent.Service | [Server.csproj](../backend/src/Modules/HsSqlAgent.Server/HsSqlAgent.Server.csproj), [Runtime registration](../backend/src/Modules/HsSqlAgent.Server/Extensions/HsSqlAgentRuntimeServiceExtensions.cs) |
-| SqlAgent.Service | SqlCore, Common, Provider.Abstractions, six Providers | [SqlAgent.Service.csproj](../backend/src/Modules/SqlAgent.Service/SqlAgent.Service.csproj), [Core/Execution](../backend/src/Modules/SqlAgent.Service/Core/Execution) |
-| SqlCore | None (FSharp.Core is a package dependency) | [SqlCore.fsproj](../backend/src/Modules/HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj), [Facade.fs](../backend/src/Modules/HsSqlAgent.SqlCore/Facade.fs) |
+| Server | 15: Common, Infrastructure, Admin, Auth, both migration projects, Approvals.Abstractions, Provider.Abstractions, six Providers, SqlAgent.Service | [Server.csproj](../backend/src/Modules/HsSqlAgent.Server/HsSqlAgent.Server.csproj), [Runtime registration](../backend/src/Modules/HsSqlAgent.Server/Extensions/HsSqlAgentRuntimeServiceExtensions.cs) |
+| SqlAgent.Service | Common, Provider.Abstractions, six Providers | [SqlAgent.Service.csproj](../backend/src/Modules/SqlAgent.Service/SqlAgent.Service.csproj), [Core/Execution](../backend/src/Modules/SqlAgent.Service/Core/Execution) |
+| HsSqlCore.Compiler (external package) | Version pinned in [Directory.Packages.props](../backend/Directory.Packages.props) | [HsSqlCore.Compiler.fsproj](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/HsSqlCore.Compiler.fsproj), [Facade.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/Facade.fs) |
 | Six Providers | Provider.Abstractions (each) | [Provider.Abstractions](../backend/src/Modules/HsSqlAgent.Provider.Abstractions), [PostgreSql example](../backend/src/Modules/HsSqlAgent.Provider.PostgreSql) |
-| Provider.Abstractions | SqlCore | [Provider.Abstractions.csproj](../backend/src/Modules/HsSqlAgent.Provider.Abstractions/HsSqlAgent.Provider.Abstractions.csproj) |
+| Provider.Abstractions | None | [Provider.Abstractions.csproj](../backend/src/Modules/HsSqlAgent.Provider.Abstractions/HsSqlAgent.Provider.Abstractions.csproj) |
 | Approvals.Webhook | Approvals.Abstractions | [Webhook](../backend/src/Modules/HsSqlAgent.Approvals.Webhook) |
 | Admin.Service / Auth.Service / Infrastructure | Common (each) | [Admin](../backend/src/Modules/Admin.Service), [Auth](../backend/src/Modules/Auth.Service), [Infrastructure](../backend/src/Infrastructure) |
 | PostgresMigrations / SqliteMigrations | Admin.Service, Auth.Service (each) | [Postgres](../backend/src/Modules/HsSqlAgent.PostgresMigrations), [SQLite](../backend/src/Modules/HsSqlAgent.SqliteMigrations) |
@@ -198,16 +197,16 @@ Inspect the provider implementation and its physical tests before changing it.
 
 ## 4. Compiler and runtime are distinct authorities
 
-Start at [Facade.fs](../backend/src/Modules/HsSqlAgent.SqlCore/Facade.fs)
+Start at [Facade.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/Facade.fs)
 for ParseScript, AnalyzeScript, CompileQuery, CompileDml, CompileDdl and
 CompileDdlBatch entry points. Parsing and analysis are not execution approval.
 
-For query and mutation compilation, [RewritePipeline.fs](../backend/src/Modules/HsSqlAgent.SqlCore/RewritePipeline.fs)
-dispatches statement intent; [RewriteQueryPipeline.fs](../backend/src/Modules/HsSqlAgent.SqlCore/RewriteQueryPipeline.fs)
-and [RewriteMutationPipeline.fs](../backend/src/Modules/HsSqlAgent.SqlCore/RewriteMutationPipeline.fs)
+For query and mutation compilation, [RewritePipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RewritePipeline.fs)
+dispatches statement intent; [RewriteQueryPipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RewriteQueryPipeline.fs)
+and [RewriteMutationPipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RewriteMutationPipeline.fs)
 expose typed bind, normalize, validate, authorize and render transitions.
-The compiler file order in SqlCore.fsproj is significant in F#.
-Read [RELEASE-COMPATIBILITY.md](../backend/src/Modules/HsSqlAgent.SqlCore/RELEASE-COMPATIBILITY.md)
+The compiler file order in HsSqlCore.Compiler.fsproj is significant in F#.
+Read [RELEASE-COMPATIBILITY.md](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RELEASE-COMPATIBILITY.md)
 before deleting a compatibility API. File prefixes alone do not prove dead code.
 
 Separate the following questions when diagnosing a SQL rejection:

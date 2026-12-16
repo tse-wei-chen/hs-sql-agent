@@ -12,8 +12,9 @@ namespace HsSqlAgent.Server.Test.Services;
 /// SQL NULL are attested against actual pg_attribute types/nullability.
 /// The entire old row and proposed values remain inside one approval.
 /// </summary>
+[Collection(nameof(PostgresDdlLiveCollection))]
 public sealed class TypedDmlPostgresTypedNullableConflictUpdateTests(
-    PostgresDdlLiveFixture fixture) : IClassFixture<PostgresDdlLiveFixture>
+    PostgresDdlLiveFixture fixture)
 {
     private static readonly SecurityPolicyModel Policy = new() { DmlMaxAffectedRows = 1 };
     private static readonly DmlApprovalExecutionContext Context =

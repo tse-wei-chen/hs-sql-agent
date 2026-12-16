@@ -1,0 +1,209 @@
+name: CI backend
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  common-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Run Common.Test with real test and coverage evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/Common.Test/Common.Test.csproj --framework "$framework" \
+              --report-xunit-trx --report-xunit-trx-filename run.trx \
+              --coverlet --coverlet-output-format cobertura \
+              --results-directory artifacts/test-evidence/common-test/"$framework"
+          done
+      - name: Require nonempty xUnit TRX and production-code coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- verify --directory artifacts/test-evidence/common-test/"$framework" --suite Common.Test --require-complete
+          done
+      - name: Upload Common.Test TRX and instrumented source coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-evidence-common-test
+          path: artifacts/test-evidence/common-test/
+          if-no-files-found: warn
+
+  infrastructure-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Enforce Python-free tracked files and GitHub Actions
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$(git ls-files -- '*.py')" ]; then
+            echo "Python source files are not allowed in the repository:" >&2
+            git ls-files -- '*.py' >&2
+            exit 1
+          fi
+          if grep -RnE '[p]ython[0-9]*[[:space:]]|[<]<.PY.' .github/workflows; then
+            echo "Inline Python or Python interpreter invocations are not allowed in CI." >&2
+            exit 1
+          fi
+      - name: Audit test project ownership and evidence contracts
+        run: |
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- audit --root .
+      - name: Verify governance command contracts
+        run: dotnet test --project backend/src/UnitTest/Infrastructure.Test/Infrastructure.Test.csproj --framework net10.0 --filter "FullyQualifiedName~CiGovernanceTests"
+      - name: Verify CI path routing contracts
+        run: bash scripts/test-ci-paths.sh
+      - name: Run Infrastructure.Test with real test and coverage evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/Infrastructure.Test/Infrastructure.Test.csproj --framework "$framework" \
+              --report-xunit-trx --report-xunit-trx-filename run.trx \
+              --coverlet --coverlet-output-format cobertura \
+              --results-directory artifacts/test-evidence/infrastructure-test/"$framework"
+          done
+      - name: Require nonempty xUnit TRX and production-code coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- verify --directory artifacts/test-evidence/infrastructure-test/"$framework" --suite Infrastructure.Test --require-complete
+          done
+      - name: Upload Infrastructure.Test TRX and instrumented source coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-evidence-infrastructure-test
+          path: artifacts/test-evidence/infrastructure-test/
+          if-no-files-found: warn
+
+  auth-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Run Auth.Test with real test and coverage evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/Auth.Test/Auth.Test.csproj --framework "$framework" \
+              --report-xunit-trx --report-xunit-trx-filename run.trx \
+              --coverlet --coverlet-output-format cobertura \
+              --results-directory artifacts/test-evidence/auth-test/"$framework"
+          done
+      - name: Require nonempty xUnit TRX and production-code coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- verify --directory artifacts/test-evidence/auth-test/"$framework" --suite Auth.Test --require-complete
+          done
+      - name: Upload Auth.Test TRX and instrumented source coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-evidence-auth-test
+          path: artifacts/test-evidence/auth-test/
+          if-no-files-found: warn
+
+  admin-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Run Admin.Test with real test and coverage evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet test --project backend/src/UnitTest/Admin.Test/Admin.Test.csproj --framework "$framework" \
+              --report-xunit-trx --report-xunit-trx-filename run.trx \
+              --coverlet --coverlet-output-format cobertura \
+              --results-directory artifacts/test-evidence/admin-test/"$framework"
+          done
+      - name: Require nonempty xUnit TRX and production-code coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          for framework in net10.0 net8.0; do
+            dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- verify --directory artifacts/test-evidence/admin-test/"$framework" --suite Admin.Test --require-complete
+          done
+      - name: Upload Admin.Test TRX and instrumented source coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-evidence-admin-test
+          path: artifacts/test-evidence/admin-test/
+          if-no-files-found: warn
+
+  admin-api-openapi:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Generate OpenAPI from all first-party Admin MVC controllers
+        run: dotnet build backend/src/Tools/HsSqlAgent.ApiSpec/HsSqlAgent.ApiSpec.csproj --configuration Debug
+      - name: Verify generated contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- admin-openapi --file artifacts/openapi/HsSqlAgent.ApiSpec_admin.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hs-sql-agent-admin-openapi
+          path: artifacts/openapi/HsSqlAgent.ApiSpec_admin.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hs-sql-agent-management-openapi
+          path: artifacts/openapi/HsSqlAgent.ApiSpec_management.json
+          if-no-files-found: error

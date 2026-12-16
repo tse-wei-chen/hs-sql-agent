@@ -16,7 +16,28 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - id: paths
+        name: Route changed paths (fail open to full testing)
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before) || '' }}
+        run: bash scripts/ci-paths.sh "$GITHUB_EVENT_NAME" "$BASE_SHA" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - name: Confirm documentation-only push
+        if: github.event_name == 'push' && steps.paths.outputs.docs_only == 'true'
+        run: echo 'Exact push diff contains only documentation; full manual Tests still required before release.'
+
   repository-scan:
+    needs: changes
     name: Dependencies, IaC and secrets
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -31,7 +52,7 @@ jobs:
           trivy-config: .github/trivy.yaml
           scan-type: fs
           scan-ref: .
-          scanners: vuln,misconfig,secret
+          scanners: ${{ needs.changes.outputs.docs_only == 'true' && 'secret' || 'vuln,misconfig,secret' }}
           format: sarif
           output: trivy-results.sarif
           severity: CRITICAL,HIGH,MEDIUM
@@ -47,7 +68,8 @@ jobs:
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-results.sarif
-          category: trivy-repository
+          # Partial scans must not replace the full dependency/IaC SARIF category.
+          category: ${{ needs.changes.outputs.docs_only == 'true' && 'trivy-doc-secrets' || 'trivy-repository' }}
 
       - name: Retain SARIF scan evidence
         if: ${{ !cancelled() && hashFiles('trivy-results.sarif') != '' }}
@@ -61,4 +83,5 @@ jobs:
       # Keep the historical repository-wide reporting baseline, but make the
       # new Kubernetes registry boundary a blocking, independently tested gate.
       - name: Enforce Kubernetes image trust policy
+        if: needs.changes.outputs.docs_only != 'true'
         run: bash scripts/test-kubernetes-image-policy.sh

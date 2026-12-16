@@ -18,7 +18,7 @@ public sealed class CiGovernanceTests
         }
     }
     private static readonly ReleaseIdentity Identity = new("tse-wei-chen/hs-sql-agent", new string('a', 40), "offline-token");
-    private static string Workflow => File.ReadAllText(Path.Combine(Root, ".github", "workflows", "test.yml"));
+    private static string Workflow => WorkflowContracts.ReadJobs(Root);
     private static string Manifest => GovernanceResources.Read("server-integration.tsv");
     private static string TestRoot => Path.Combine(Root, "backend", "src", "UnitTest", "HsSqlAgent.Server.Test");
 
@@ -136,6 +136,20 @@ public sealed class CiGovernanceTests
     [InlineData("missing-job", true)]
     [InlineData("impostor-job", true)]
     [InlineData("failed-job", true)]
+    [InlineData("skipped-job", true)]
+    [InlineData("selective-push", true)]
+    [InlineData("manual-full", false)]
+    [InlineData("manual-after-selective-push", false)]
+    [InlineData("manual-after-failed-push", true)]
+    [InlineData("docs-manual", false)]
+    [InlineData("docs-no-proof", true)]
+    [InlineData("docs-scan-failed", true)]
+    [InlineData("docs-scan-pending", true)]
+    [InlineData("docs-scan-wrong-sha", true)]
+    [InlineData("docs-scan-wrong-event", true)]
+    [InlineData("docs-missing-scan-job", true)]
+    [InlineData("docs-manual-skipped-job", true)]
+    [InlineData("docs-no-manual", true)]
     public void MainHeadGate_RejectsStaleWrongOrIncompleteCi(string scenario, bool rejected)
     {
         var github = new FakeGitHub { Scenario = scenario };
@@ -148,6 +162,10 @@ public sealed class CiGovernanceTests
     [InlineData("wrong-branch")]
     [InlineData("wrong-sha")]
     [InlineData("newer-pending")]
+    [InlineData("docs-scan-pending")]
+    [InlineData("docs-no-manual")]
+    [InlineData("docs-scan-wrong-sha")]
+    [InlineData("docs-scan-wrong-event")]
     public void DevelopCandidate_DistinguishesPendingEvidence(string scenario)
     {
         using var fixture = new Fixture();
@@ -161,14 +179,32 @@ public sealed class CiGovernanceTests
     [InlineData("missing-job")]
     [InlineData("impostor-job")]
     [InlineData("failed-job")]
+    [InlineData("skipped-job")]
+    [InlineData("selective-push")]
     [InlineData("api-failure")]
     [InlineData("missing-artifact")]
     [InlineData("expired-artifact")]
+    [InlineData("docs-no-proof")]
+    [InlineData("docs-scan-failed")]
+    [InlineData("docs-missing-scan-job")]
+    [InlineData("docs-manual-skipped-job")]
     public void DevelopCandidate_RejectsInvalidOrMissingEvidence(string scenario)
     {
         using var fixture = new Fixture();
         Assert.Throws<GovernanceException>(() => ReleaseEvidence.DevelopCandidate(Root, Path.Combine(fixture.Root, "report.json"),
             "refs/heads/develop", Identity, new FakeGitHub { Branch = "develop", Scenario = scenario }));
+    }
+
+    [Theory]
+    [InlineData("manual-after-selective-push")]
+    [InlineData("docs-manual")]
+    public void DevelopCandidate_AcceptsFullManualRunWithValidPushEvidence(string scenario)
+    {
+        using var fixture = new Fixture();
+        var report = ReleaseEvidence.DevelopCandidate(Root, Path.Combine(fixture.Root, "report.json"),
+            "refs/heads/develop", Identity, new FakeGitHub { Branch = "develop", Scenario = scenario });
+        Assert.Equal(102L, report["testsRunId"]!.GetValue<long>());
+        Assert.Equal(ReleaseEvidence.RequiredJobs.Length, report["testsJobsPassed"]!.GetValue<int>());
     }
 
     [Fact]
@@ -232,6 +268,29 @@ public sealed class CiGovernanceTests
         if (accepted) Assert.Null(error); else Assert.IsType<GovernanceException>(error);
     }
 
+    [Theory]
+    [InlineData("valid", true)]
+    [InlineData("missing-postgres", false)]
+    [InlineData("missing-redis", false)]
+    [InlineData("wrong-count", false)]
+    public void NetworkFaultOwnership_RequiresBothCasesInOneExactCountGate(string scenario, bool accepted)
+    {
+        const string postgres = "FullyQualifiedName~NetworkFaultTestcontainersTests.Postgres_QueryNativeSocketCut";
+        const string redis = "FullyQualifiedName~NetworkFaultTestcontainersTests.Redis_TcpPartition";
+        var workflow = Workflow;
+        var step = WorkflowContracts.Step(WorkflowContracts.Job(workflow, "server-test"), postgres);
+        var changed = scenario switch
+        {
+            "missing-postgres" => step.Replace(postgres + "|", "", StringComparison.Ordinal),
+            "missing-redis" => step.Replace("|" + redis, "", StringComparison.Ordinal),
+            "wrong-count" => step.Replace("physical-tests 2", "physical-tests 1", StringComparison.Ordinal),
+            _ => step
+        };
+        var error = Record.Exception(() => ServerIntegrationOwnership.Audit(
+            Manifest, workflow.Replace(step, changed, StringComparison.Ordinal), TestRoot));
+        if (accepted) Assert.Null(error); else Assert.IsType<GovernanceException>(error);
+    }
+
     [Fact]
     public void DefaultFilter_ExcludesEveryOwnedIntegrationSuiteInManifestOrder()
     {
@@ -240,10 +299,11 @@ public sealed class CiGovernanceTests
     }
 
     [Fact]
-    public void PushParity_PreservesBothBranchTriggersAndRejectsFourFalseGreenVariants()
+    public void PushParity_PreservesBranchAndManualValidationAndRejectsFalseGreenVariants()
     {
         WorkflowContracts.VerifyPushParity(Workflow);
-        foreach (var required in new[] { "if: github.event_name == 'pull_request' || github.event_name == 'push'",
+        foreach (var required in new[] { "if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
+                     "BASE_SHA=\"$(git rev-parse HEAD^)\"",
                      "github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before)",
                      " \"$BASE_SHA\" == \"$GITHUB_SHA\" ", "git fetch origin \"$BASE_SHA\" --depth=1" })
             Assert.Throws<GovernanceException>(() => WorkflowContracts.VerifyPushParity(Workflow.Replace(required, "REMOVED", StringComparison.Ordinal)));
@@ -299,12 +359,27 @@ public sealed class CiGovernanceTests
             if (path.Contains("/branches/", StringComparison.Ordinal)) return new JsonObject { ["commit"] = new JsonObject { ["sha"] = Scenario == "wrong-head" ? new string('b', 40) : Identity.Sha } };
             if (path.Contains("/runs?", StringComparison.Ordinal))
             {
-                JsonObject Run(long id, string status = "completed", string conclusion = "success") => new()
+                JsonObject Run(long id, string status = "completed", string conclusion = "success", string eventName = "push") => new()
                 { ["id"] = id, ["head_sha"] = Scenario == "wrong-sha" ? new string('b', 40) : Identity.Sha,
-                    ["head_branch"] = Scenario == "wrong-branch" ? "other" : Branch, ["event"] = Scenario == "wrong-event" ? "pull_request" : "push",
+                    ["head_branch"] = Scenario == "wrong-branch" ? "other" : Branch, ["event"] = Scenario == "wrong-event" ? "pull_request" : eventName,
                     ["status"] = status, ["conclusion"] = conclusion };
                 var runs = new JsonArray();
-                if (Scenario != "missing-run") runs.Add(Run(100));
+                if (Scenario.StartsWith("docs-", StringComparison.Ordinal))
+                {
+                    if (path.Contains("/trivy.yml/", StringComparison.Ordinal))
+                    {
+                        var scan = Run(200, status: Scenario == "docs-scan-pending" ? "in_progress" : "completed",
+                            conclusion: Scenario == "docs-scan-failed" ? "failure" : "success",
+                            eventName: Scenario == "docs-scan-wrong-event" ? "workflow_dispatch" : "push");
+                        if (Scenario == "docs-scan-wrong-sha") scan["head_sha"] = new string('b', 40);
+                        runs.Add(scan);
+                    }
+                    else if (Scenario != "docs-no-manual")
+                        runs.Add(Run(102, eventName: "workflow_dispatch"));
+                    return new JsonObject { ["workflow_runs"] = runs };
+                }
+                if (Scenario != "missing-run") runs.Add(Run(100, conclusion: Scenario == "manual-after-failed-push" ? "failure" : "success"));
+                if (Scenario is "manual-full" or "manual-after-failed-push" or "manual-after-selective-push") runs.Add(Run(102, eventName: "workflow_dispatch"));
                 if (Scenario == "newer-failed") runs.Add(Run(101, conclusion: "failure"));
                 if (Scenario == "newer-pending") runs.Add(Run(101, status: "in_progress"));
                 return new JsonObject { ["workflow_runs"] = runs };
@@ -312,8 +387,21 @@ public sealed class CiGovernanceTests
             if (path.Contains("/jobs?", StringComparison.Ordinal))
             {
                 var jobs = new JsonArray();
-                foreach (var name in ReleaseEvidence.RequiredJobs.Skip(Scenario == "missing-job" ? 1 : 0))
-                    jobs.Add(new JsonObject { ["name"] = Scenario == "impostor-job" && jobs.Count == 0 ? "impostor" : name, ["status"] = "completed", ["conclusion"] = Scenario == "failed-job" ? "failure" : "success" });
+                if (path.Contains("/runs/200/jobs", StringComparison.Ordinal))
+                {
+                    jobs.Add(new JsonObject { ["name"] = "changes", ["status"] = "completed", ["conclusion"] = "success",
+                        ["steps"] = new JsonArray(new JsonObject { ["name"] = "Confirm documentation-only push", ["status"] = "completed",
+                            ["conclusion"] = Scenario == "docs-no-proof" ? "skipped" : "success" }) });
+                    if (Scenario != "docs-missing-scan-job")
+                        jobs.Add(new JsonObject { ["name"] = "Dependencies, IaC and secrets", ["status"] = "completed", ["conclusion"] = "success" });
+                    return new JsonObject { ["total_count"] = jobs.Count, ["jobs"] = jobs };
+                }
+                // A successful daily run can contain only its routing and gate jobs.
+                var selective = path.Contains("/runs/100/jobs", StringComparison.Ordinal)
+                    && Scenario is ("selective-push" or "manual-after-selective-push");
+                var names = selective ? new[] { "changes", "ci-gate" } : ReleaseEvidence.RequiredJobs;
+                foreach (var name in names.Skip(Scenario == "missing-job" ? 1 : 0))
+                    jobs.Add(new JsonObject { ["name"] = Scenario == "impostor-job" && jobs.Count == 0 ? "impostor" : name, ["status"] = "completed", ["conclusion"] = Scenario == "failed-job" ? "failure" : Scenario is "skipped-job" or "docs-manual-skipped-job" ? "skipped" : "success" });
                 return new JsonObject { ["total_count"] = jobs.Count, ["jobs"] = jobs };
             }
             if (path.Contains("/artifacts?", StringComparison.Ordinal)) return new JsonObject { ["artifacts"] = Scenario == "missing-artifact" ? new JsonArray() : new JsonArray(new JsonObject

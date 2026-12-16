@@ -51,6 +51,7 @@ public sealed class SqlCoreSqlServerLiveUniqueKeyAttestationTests
         var source = "lkcte_" + suffix + "_s";
         var target = "lkcte_" + suffix + "_t";
         var index = "ux_lkcte_" + suffix;
+        var primaryKeyName = "pk_lkcte_" + suffix;
         await using var db = new SqlConnection(cs);
         for (int retry = 0; ; retry++)
         {
@@ -71,7 +72,7 @@ public sealed class SqlCoreSqlServerLiveUniqueKeyAttestationTests
             await Exec("CREATE TABLE dbo.[" + target + "] (id " + type
                 + " NOT NULL PRIMARY KEY, label VARCHAR(30) NOT NULL)");
             await Exec("CREATE TABLE dbo.[" + source + "] (id " + type + " NOT NULL" +
-                       (primaryKey ? " PRIMARY KEY" : "") +
+                       (primaryKey ? $" CONSTRAINT [{primaryKeyName}] PRIMARY KEY" : "") +
                        ", label VARCHAR(30) NOT NULL)");
             if (!primaryKey)
                 await Exec("CREATE UNIQUE INDEX [" + index + "] ON dbo.[" + source + "] (id)");
@@ -96,8 +97,7 @@ public sealed class SqlCoreSqlServerLiveUniqueKeyAttestationTests
             }
             if (primaryKey)
             {
-                await Exec("ALTER TABLE dbo.[" + source + "] DROP CONSTRAINT [" +
-                    await PrimaryKeyName(db, source, token) + "]");
+                await Exec($"ALTER TABLE dbo.[{source}] DROP CONSTRAINT [{primaryKeyName}]");
             }
             else
             {
@@ -1063,15 +1063,5 @@ public sealed class SqlCoreSqlServerLiveUniqueKeyAttestationTests
                 + "DROP TABLE IF EXISTS dbo.[" + target + "]", db);
             await cleanup.ExecuteNonQueryAsync(ct);
         }
-    }
-
-    private static async Task<string> PrimaryKeyName(SqlConnection db, string table, CancellationToken token)
-    {
-        await using var cmd = new SqlCommand(
-            "SELECT kc.name FROM sys.key_constraints kc " +
-            "WHERE kc.parent_object_id = OBJECT_ID(@name) AND kc.type = 'PK'", db);
-        cmd.Parameters.AddWithValue("@name", "dbo." + table);
-        return (string)(await cmd.ExecuteScalarAsync(token) ??
-            throw new InvalidOperationException("Missing test PK."));
     }
 }

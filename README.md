@@ -108,7 +108,7 @@ To automate administration, issue a Management API Key in the Admin UI and send 
 - [Documentation home](https://sql-agent.net/en/docs/) and [configuration reference](https://sql-agent.net/en/docs/operations/configuration)
 - [Deployment and migration](deploy/README.md) and [security overview](https://sql-agent.net/en/docs/security/overview)
 - [Architecture and execution paths](docs/architecture-map.md)
-- [SqlCore release compatibility](backend/src/Modules/HsSqlAgent.SqlCore/RELEASE-COMPATIBILITY.md)
+- [HS SQL Core compiler and package migration](https://github.com/tse-wei-chen/hs-sql-core#upgrading-from-hssqlagentsqlcore)
 - [Contributing](CONTRIBUTING.md)
 
 Upgrading an existing deployment requires particular care with approval-store contracts, Redis keys, pending approvals, and secret protection. Configure the three independent protection keys and re-enter existing database passwords when migrating from the affected legacy configuration. Review the deployment documentation before upgrading, including grants on legacy keys that may have unrestricted Custom Tool access.

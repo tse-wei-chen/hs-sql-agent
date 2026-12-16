@@ -68,7 +68,7 @@ public sealed class CoreCompatibilityProjectionStackTests
     private static object ConvertBack(SqlStatement statement)
     {
         var adapter = typeof(SqlCoreFacade).Assembly.GetType(
-            "HsSqlAgent.SqlCore.Rewrite.RewriteLegacyAstAdapter", throwOnError: true)!;
+            "HsSqlAgent.SqlCore.Rewrite.ClrAstImport", throwOnError: true)!;
         try
         {
             return adapter.GetMethod("toParsed", BindingFlags.Public | BindingFlags.NonPublic |

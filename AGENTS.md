@@ -15,12 +15,13 @@
 cp backend/src/ToolBox/appsettings.Example.json backend/src/ToolBox/appsettings.json
 dotnet run --project backend/src/ToolBox
 
-# Run two backend suites (requires Docker for Testcontainers; see the full CI matrix below)
+# Run backend suites (requires Docker for Testcontainers; see the full CI matrix below)
 dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj
+dotnet test --project backend/src/UnitTest/SqlAgent.Provider.Integration.Test/SqlAgent.Provider.Integration.Test.csproj
 dotnet test --project backend/src/UnitTest/Admin.Test/Admin.Test.csproj
 
 # Run single test
-dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj --filter "FullyQualifiedName~SqliteStrategyTests"
+dotnet test --project backend/src/UnitTest/SqlAgent.Provider.Integration.Test/SqlAgent.Provider.Integration.Test.csproj --filter "FullyQualifiedName~SqliteStrategyTests"
 ```
 
 ### Frontend
@@ -32,7 +33,7 @@ pnpm test      # vitest with happy-dom
 pnpm generate  # static build to dist/ (used in Docker)
 ```
 
-See [backend test ownership](backend/src/UnitTest/README.md) and [CI](.github/workflows/test.yml) for all six backend test suites and provider-specific jobs.
+See [backend test ownership](backend/src/UnitTest/README.md) and [CI](.github/workflows/test.yml) for all backend test suites and provider-specific jobs.
 
 ## Docker
 
@@ -47,7 +48,7 @@ Frontend is pre-built and served as static files from `ToolBox.dll`'s `wwwroot/`
 
 - **Solution file**: `backend/hs-sql-agent.slnx` (slnx format, not classic .sln). Backend uses central package management via `Directory.Packages.props`.
 - **Frontend aliases**: `@` and `~` both resolve to `frontend/app/` (see `vitest.config.ts`).
-- **Testcontainers tests**: `SqlAgent.Test` spins up real DB containers (Sqlite, Postgres, MySql, SqlServer, Oracle, Firebird). Docker must be running.
+- **Testcontainers tests**: `SqlAgent.Test` and `SqlAgent.Provider.Integration.Test` spin up real DB containers (Sqlite, Postgres, MySql, SqlServer, Oracle, Firebird). Docker must be running.
 - **Nuxt config**: `ssr: false`, dev proxy `/api/**` → `http://localhost:8080/api/**`.
 - **Env vars**: Backend reads from both `appsettings.json` and environment variables (Docker Compose overrides).
 - **`execute_dml_sql` tool signature**: Takes `string sql` from the caller. `McpServer server` and `CancellationToken cancellationToken` are injected by the MCP framework automatically (not caller-provided).

@@ -1,13 +1,14 @@
 # Backend test suites: ownership, layout, and verification
 
-This is a map for the six backend xUnit projects. It is intentionally separate from the
+This is a map for the backend xUnit projects. It is intentionally separate from the
 SQL syntax corpus contract at [SqlAgent.Test/SyntaxCorpus/README.md](SqlAgent.Test/SyntaxCorpus/README.md).
 
 ## Where a test belongs
 
 | Project | Scope | CI owner |
 | --- | --- | --- |
-| `SqlAgent.Test` | F# SqlCore compiler, six dialects, grammar/capabilities, DML coordinators and provider parity | `sqlagent-test`, `sqlagent-test-rest`, `sqlagent-syntax-matrix`, provider-specific jobs |
+| `SqlAgent.Test` | F# SqlCore compiler, six dialects, grammar/capabilities, DML coordinators and live compiler/provider parity | `sqlagent-test`, `sqlagent-test-rest`, `sqlagent-syntax-matrix`, provider-specific jobs |
+| `SqlAgent.Provider.Integration.Test` | Six-provider strategy/metadata/query execution, native TLS/TCPS/WireCrypt fixtures and their coverage contract | `sqlagent-test-rest` |
 | `HsSqlAgent.Server.Test` | MCP/Host authorization, DML approvals/resume, DDL execution, HTTP/runtime and resource boundaries | `server-test`, `redis-approval-integration`, provider-specific DDL jobs |
 | `Admin.Test` | Admin persistence, policies, lifecycle, migrations | `admin-test` |
 | `Auth.Test` | Auth/session/role/token behavior | `auth-test` |
@@ -70,6 +71,10 @@ into domain directories; existing namespace `SqlAgent.Test.Services` and xUnit
 The grammar and script JSON sources stay in `SyntaxCorpus/` and `ScriptCorpus/`,
 and their csproj copy/embed rules are unchanged.
 
+## SqlAgent.Provider.Integration.Test
+
+The six strategy implementations and their shared harness/coverage guard, plus five physical driver transport suites, are now an independent project. Their existing `SqlAgent.Test.Strategies` and `SqlAgent.Test.Providers` namespaces remain unchanged. All 14 C# files are moved byte-for-byte. The original `SqlAgent.Test` no longer compiles these suites. Test-only global aliases and certificate generation are linked as source, not as a dependency on the old test assembly. The existing `sqlagent-test-rest` runner executes only the independent provider integration project for both TFMs sequentially. The remaining offline SqlAgent.Test shard runs in `sqlagent-syntax-matrix` using its already-built assemblies; no extra Oracle concurrency or runner is introduced. Other compiler/live and Server integration tests remain in their current projects.
+
 ## HsSqlAgent.Server.Test/Services/
 
 The previous flat directory held **56 C# files**. Source namespaces and test names
@@ -108,6 +113,7 @@ dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance
 dotnet test --project backend/src/UnitTest/Infrastructure.Test/Infrastructure.Test.csproj
 dotnet test --project backend/src/UnitTest/HsSqlAgent.Server.Test/HsSqlAgent.Server.Test.csproj
 dotnet test --project backend/src/UnitTest/SqlAgent.Test/SqlAgent.Test.csproj
+dotnet test --project backend/src/UnitTest/SqlAgent.Provider.Integration.Test/SqlAgent.Provider.Integration.Test.csproj
 ```
 
 The canonical CI runner and provider exclusions are in
@@ -126,3 +132,9 @@ commands alone are not a replacement for the full CI matrix.
   physical database evidence.
 - Review the ~87 KB strategy test class separately. This PR does not change fixture
   disposal, concurrency, xUnit collections, namespaces, or test behavior.
+
+Provider-specific live proofs belong to their concrete provider test class, not an inherited `[Fact]` that returns without asserting on other engines. The Oracle DDL-lock proof runs once per TFM in `OracleStrategyTests`, retaining its physical contender lock, rollback and zero-row assertions; the five prior non-Oracle early returns were not executed proof. Do not count them as coverage.
+
+### Shared PostgreSQL 16 DDL/DML fixture lifetime
+
+The ten consumers of `PostgresDdlLiveFixture` use `PostgresDdlLiveCollection`, an xUnit collection fixture. One container is initialized and disposed per test process (one for each TFM in CI), rather than one per test class. The existing GUID-named schemas and `finally` cleanup isolate each scenario, and collection members run serially. Separate migration, TLS, fault injection and other incompatible fixtures retain their own instances. No test body, physical SQL assertion, provider image or filter changes. Compare the existing default Server shard case count and actual container logs before judging elapsed-time improvement.

@@ -8,6 +8,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Modules/HsSqlAgent.SqlCore/HsSqlAgent.SqlCore.fsproj" />
+    <PackageReference Include="HsSqlCore.Compiler" />
   </ItemGroup>
 </Project>

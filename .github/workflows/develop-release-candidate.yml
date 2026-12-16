@@ -1,12 +1,9 @@
 name: Develop release candidate (read-only)
 
-# This is a pre-publication candidate signal. It NEVER promotes to main,
+# Explicit verification of existing full Tests evidence. Never promotes main,
 # creates tags, closes issues, publishes NuGet or uploads Docker images.
-# On develop push, Tests runs for the same
-# SHA; this gate waits a bounded time for their exact commit evidence.
 on:
-  push:
-    branches: [develop]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,51 +17,37 @@ jobs:
   release-candidate:
     name: release-candidate
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 10
     steps:
+      - name: Require develop branch
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/develop ]]; then
+            echo "::error::Dispatch this workflow on the develop branch."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
             8.0.x
             10.0.x
-      - name: Prove negative candidate-gate cases cannot be accepted
-        shell: bash
-        run: dotnet test --project backend/src/UnitTest/Infrastructure.Test/Infrastructure.Test.csproj --framework net10.0 --filter "FullyQualifiedName~CiGovernanceTests"
-      - name: Verify exact current develop push and all required security evidence
+      - name: Verify exact develop HEAD and completed full Tests evidence
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          for attempt in $(seq 1 60); do
-            status=0
-            dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- develop-candidate \
-              > /tmp/release-candidate-verification.log 2>&1 || status=$?
-            case "$status" in
-              0)
-                cat /tmp/release-candidate-verification.log
-                exit 0
-                ;;
-              75)
-                if (( attempt == 60 )); then
-                  echo "::error::Candidate evidence did not finish within 30 minutes." >&2
-                  cat /tmp/release-candidate-verification.log
-                  exit 1
-                fi
-                echo "Waiting for exact develop Tests push evidence (attempt $attempt/60)"
-                sleep 30
-                ;;
-              *)
-                cat /tmp/release-candidate-verification.log
-                exit 1
-                ;;
-            esac
-          done
+          status=0
+          dotnet run --framework net10.0 --project backend/tools/HsSqlAgent.TestGovernance -- develop-candidate || status=$?
+          if (( status == 75 )); then
+            echo "::error::Tests evidence is not ready. Complete the full Tests run on this develop HEAD before dispatching this gate."
+          fi
+          exit "$status"
       - name: Upload read-only candidate evidence
-        if: always()
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: develop-release-candidate-proof
           path: artifacts/release-candidate/develop.json
-          if-no-files-found: warn
+          if-no-files-found: error

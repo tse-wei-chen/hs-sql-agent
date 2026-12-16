@@ -107,7 +107,7 @@ public sealed class CoreScopedSchemaContinuationTests
     private static object Bind(string sql, SqlAgentToolType provider)
     {
         var parsed = CoreSqlTextParser.ParseQuery(sql, provider);
-        var native = Invoke("RewriteLegacyAstAdapter", "toParsed", parsed.Statement);
+        var native = Invoke("ClrAstImport", "toParsed", parsed.Statement);
         return Invoke("RewriteBinder", "bind", provider, native);
     }
 
@@ -279,7 +279,7 @@ public sealed class CoreScopedSchemaContinuationTests
         var second = Assert.IsType<SelectStatement>(root.SetOperations[0].Query);
         second.Select[0].Expression = new BinaryExpr(new SubqueryExpr(child.Query, SourceSpan.Unknown),
             "+", new LiteralExpr(1, SourceSpan.Unknown), SourceSpan.Unknown);
-        var native = Invoke("RewriteLegacyAstAdapter", "toParsed", root);
+        var native = Invoke("ClrAstImport", "toParsed", root);
         var bound = Invoke("RewriteBinder", "bind", provider, native);
         string Name(string value) => provider is SqlAgentToolType.Oracle or SqlAgentToolType.Firebird
             ? value.ToUpperInvariant() : value;
