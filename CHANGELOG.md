@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.2.1] - Unreleased
+
+### SQL compiler dependency
+
+- Consume the independently versioned `HsSqlCore.Compiler` 0.2.0 NuGet package instead of the in-repository compiler project. Existing `HsSqlAgent.SqlCore` CLR namespaces remain in use; applications should reference only one compiler package.
+- Align compiler compatibility tests with the upstream adapter names and require the additional Materialization and Fingerprint stages in telemetry and paging proofs. Preserve six-dialect coverage, negative grammar diagnostics, stack and allocation limits.
+
+### CI and testing
+
+- Split CI into reusable backend, frontend, SQL core, integration, package, deployment and security workflows with exact changed-path routing and a fail-closed aggregate gate. Stable releases still require all 23 named Tests jobs on the exact main HEAD.
+- Separate provider integration tests from compiler/service tests and retain real database and package-consumer verification.
+
+### Dependency security
+
+- Update central dependency security pins and retain dependency and container security scanning.
+
 ## [3.2.0] - Unreleased
 
 ### Frontend dependency security
