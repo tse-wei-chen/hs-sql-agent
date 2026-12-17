@@ -285,7 +285,7 @@ Do not turn this map into another runtime layer or a duplicate capability regist
 
 ## Provider / compiler boundary follow-up (R0, R4)
 
-Boundary review baseline: `ca2aa808e28465e26244497ed735b6c91a358d3f` (develop); compiler dependency pinned to
+Boundary review baseline: `ca2aa808e28465e26244497ed735b6c91a358d3f` (develop); compiler dependency at that baseline was pinned to
 `HsSqlCore.Compiler` 0.2.0 in Directory.Packages.props. This is a targeted baseline,
 not an exhaustive public API or performance audit.
 
@@ -308,3 +308,26 @@ catalog I/O and SQL Server transaction-bound locks). Do not remove these or
 replace them with caller-asserted facts: migration needs a compatible trusted
 evidence boundary and real-database parity tests. Shared package extraction and
 public type relocation are deferred until that compatibility/release review.
+
+
+## Core 0.3.0 downstream integration
+
+The Agent consumes the released [HsSqlCore.Compiler 0.3.0](https://www.nuget.org/packages/HsSqlCore.Compiler/0.3.0)
+rather than a local project reference. The authoritative SQL capability and
+behavior changes are in the upstream [release migration contract](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/RELEASE-COMPATIBILITY.md).
+Existing downstream compiler contract cases follow the published behavior;
+source grammar restrictions and host authorization remain independent.
+
+SQLite native DML metadata explicitly reads main. TEMP shadows and TEMP
+triggers targeting the requested table refuse a planning snapshot and DDL
+definition observations, including in the held commit transaction. Native DDL
+reads belong to SqliteProvider; Agent retains the existing schema digest
+framing, fingerprint, freshness decision and approval orchestration. No new
+database round trip is introduced in these reads. The legacy live assurance
+factories are retained by Core; no parallel proof minting API is added.
+
+Before deployment, drain or reissue pending previews/approvals and reconcile
+unknown outcomes; don't reuse approval evidence across an unverified compiler
+upgrade. Existing runtime checks, provider drivers, transaction policies,
+tool defaults and approval stores remain unchanged. Core 0.3.0 captures policy
+and capability collections at construction; rebuild contexts when inputs change.

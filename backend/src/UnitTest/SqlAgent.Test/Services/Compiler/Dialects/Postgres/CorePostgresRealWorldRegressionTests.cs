@@ -23,24 +23,21 @@ public sealed class CorePostgresRealWorldRegressionTests
             StringComparison.OrdinalIgnoreCase);
     }
 
-    [Fact]
-    public void Compile_PostgresQuarter_IsStillFailClosedForUndeclaredTargets()
+    [Theory]
+    [InlineData(SqlAgentToolType.Postgres)]
+    [InlineData(SqlAgentToolType.MySQL)]
+    public void Compile_Quarter_OracleTargetPreservesGregorianMonthAndSingleOperand(SqlAgentToolType source)
     {
         var parsed = CoreSqlTextParser.ParseQuery(
-            "SELECT EXTRACT(QUARTER FROM order_date) FROM orders",
-            SqlAgentToolType.Postgres);
+            "SELECT EXTRACT(QUARTER FROM order_date) FROM orders", source);
+        var command = CoreSqlCompiler.CreateDefault().Compile(
+            parsed, SqlAgentToolType.Oracle,
+            new SqlPlanValidationContext("oracle-quarter-contract"),
+            new SqlExecutionPlanPolicy());
 
-        var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
-                parsed,
-                SqlAgentToolType.Oracle,
-                new SqlPlanValidationContext("postgres-regression-v1"),
-                new SqlExecutionPlanPolicy()));
-
-        Assert.Contains(
-            "temporal.date_part.quarter",
-            error.Message,
-            StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("CEIL(", command.Sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("EXTRACT(MONTH FROM", command.Sql, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, command.Sql.Split("ORDER_DATE", StringSplitOptions.None).Length);
     }
 
     [Fact]

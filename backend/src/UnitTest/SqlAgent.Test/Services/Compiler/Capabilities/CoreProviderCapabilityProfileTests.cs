@@ -131,6 +131,51 @@ public sealed class CoreProviderCapabilityProfileTests
         Assert.Equal("1048576", profile.GetSessionSetting("GROUP_CONCAT_MAX_LEN"));
     }
 
+    [Fact]
+    public void Profile_CapturesSessionFactsIndependentlyOfMutableCallerCollections()
+    {
+        var modes = new HashSet<string> { "ANSI_QUOTES" };
+        var settings = new Dictionary<string, string> { ["group_concat_max_len"] = "1048576" };
+        var profile = new SqlProviderCapabilityProfile(
+            SqlAgentToolType.MySQL, new Version(8, 4), modes, settings);
+
+        modes.Clear();
+        modes.Add("PIPES_AS_CONCAT");
+        settings["group_concat_max_len"] = "1";
+        settings["new_setting"] = "ON";
+
+        Assert.True(profile.HasSessionMode("ansi_quotes"));
+        Assert.False(profile.HasSessionMode("PIPES_AS_CONCAT"));
+        Assert.Equal("1048576", profile.GetSessionSetting("GROUP_CONCAT_MAX_LEN"));
+        Assert.Null(profile.GetSessionSetting("new_setting"));
+        Assert.Single(profile.SessionModes!);
+        Assert.Single(profile.SessionSettings!);
+    }
+
+    [Fact]
+    public void Profile_ConflictingCaseInsensitiveSettingsFailClosed()
+    {
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["CONCAT_NULL_YIELDS_NULL"] = "ON",
+            ["concat_null_yields_null"] = "OFF"
+        };
+
+        var error = Assert.Throws<ArgumentException>(() => new SqlProviderCapabilityProfile(
+            SqlAgentToolType.MsSqlServer, new Version(13, 0), new HashSet<string>(), settings));
+        Assert.Equal("sessionSettings", error.ParamName);
+    }
+
+    [Fact]
+    public void Profile_MissingSessionFactsRemainUnspecified()
+    {
+        var profile = new SqlProviderCapabilityProfile(SqlAgentToolType.Oracle);
+        Assert.Null(profile.SessionModes);
+        Assert.Null(profile.SessionSettings);
+        Assert.False(profile.HasSessionMode("ANSI"));
+        Assert.Null(profile.GetSessionSetting("NLS_SORT"));
+    }
+
     private static CompiledSqlCommand CompileQuery(SqlProviderCapabilityProfile? profile)
     {
         var parsed = CoreSqlTextParser.ParseQuery(

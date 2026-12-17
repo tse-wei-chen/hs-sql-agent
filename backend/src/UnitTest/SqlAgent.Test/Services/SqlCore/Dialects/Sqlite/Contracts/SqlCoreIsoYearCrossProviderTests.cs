@@ -21,6 +21,7 @@ public sealed class SqlCoreIsoYearCrossProviderTests
     [Theory]
     [InlineData(SqlAgentToolType.MySQL, "YEARWEEK(", " 3) DIV 100")]
     [InlineData(SqlAgentToolType.Sqlite, "STRFTIME('%Y', DATE(", "'-3 days', 'weekday 4'")]
+    [InlineData(SqlAgentToolType.Oracle, "TRUNC(", "'IW'")]
     public void PostgresIsoYear_PreservesWeekYearRatherThanCalendarYear(
         SqlAgentToolType target, string nativeFunction, string adjustment)
     {
@@ -45,7 +46,6 @@ public sealed class SqlCoreIsoYearCrossProviderTests
     }
 
     [Theory]
-    [InlineData(SqlAgentToolType.Oracle)]
     [InlineData(SqlAgentToolType.MsSqlServer)]
     [InlineData(SqlAgentToolType.Firebird)]
     public void UnprovenIsoYearTargets_RemainFailClosed(SqlAgentToolType target)
@@ -66,7 +66,7 @@ public sealed class SqlCoreIsoYearCrossProviderTests
             (SqlAgentToolType.Sqlite, SqlCapabilityStatus.Supported),
             (SqlAgentToolType.Firebird, SqlCapabilityStatus.Rejected),
             (SqlAgentToolType.MsSqlServer, SqlCapabilityStatus.Rejected),
-            (SqlAgentToolType.Oracle, SqlCapabilityStatus.Rejected)
+            (SqlAgentToolType.Oracle, SqlCapabilityStatus.Supported)
         };
         foreach (var (provider, status) in expected)
         {

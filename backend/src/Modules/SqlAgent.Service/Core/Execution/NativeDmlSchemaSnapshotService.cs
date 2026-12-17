@@ -2,6 +2,7 @@ using HsSqlAgent.Provider.PostgreSql;
 using HsSqlAgent.Provider.MySql;
 using HsSqlAgent.Provider.Oracle;
 using HsSqlAgent.Provider.SqlServer;
+using HsSqlAgent.Provider.Sqlite;
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
@@ -539,19 +540,8 @@ public sealed class NativeDmlSchemaSnapshotService :
         string table,
         CancellationToken cancellationToken)
     {
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = """
-            SELECT type, name, sql
-            FROM main.sqlite_schema
-            WHERE tbl_name = $table COLLATE NOCASE
-              AND type IN ('table', 'index', 'trigger')
-            ORDER BY type COLLATE BINARY, name COLLATE BINARY
-            """;
-        var parameter = command.CreateParameter();
-        parameter.ParameterName = "$table";
-        parameter.Value = table;
-        command.Parameters.Add(parameter);
+        var definitions = await SqliteProvider.ReadDmlDefinitionsAsync(
+            connection, transaction, table, cancellationToken);
 
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         static void Append(IncrementalHash digest, string text)
@@ -565,12 +555,8 @@ public sealed class NativeDmlSchemaSnapshotService :
         Append(hash, baseSnapshot.Version);
         var tableDefinitions = 0;
         var objectCount = 0;
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        foreach (var (kind, name, ddl) in definitions)
         {
-            var kind = reader.GetString(0);
-            var name = reader.GetString(1);
-            string? ddl = reader.IsDBNull(2) ? null : reader.GetString(2);
             if (kind == "table")
             {
                 if (!string.Equals(name, table, StringComparison.OrdinalIgnoreCase)

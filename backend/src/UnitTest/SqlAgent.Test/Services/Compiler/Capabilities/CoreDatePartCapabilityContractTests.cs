@@ -9,7 +9,7 @@ public sealed class CoreDatePartCapabilityContractTests
     [InlineData(SqlAgentToolType.MySQL, true)]
     [InlineData(SqlAgentToolType.Sqlite, true)]
     [InlineData(SqlAgentToolType.MsSqlServer, true)]
-    [InlineData(SqlAgentToolType.Oracle, false)]
+    [InlineData(SqlAgentToolType.Oracle, true)]
     [InlineData(SqlAgentToolType.Firebird, true)]
     public void QuarterFacade_StaysAlignedWithCapabilityMatrix(
         SqlAgentToolType provider,
@@ -48,7 +48,8 @@ public sealed class CoreDatePartCapabilityContractTests
     [InlineData(SqlAgentToolType.Firebird, SqlCapabilityStatus.Supported)]
     [InlineData(SqlAgentToolType.MySQL, SqlCapabilityStatus.Supported)]
     [InlineData(SqlAgentToolType.Sqlite, SqlCapabilityStatus.Supported)]
-    [InlineData(SqlAgentToolType.Oracle, SqlCapabilityStatus.Rejected)]
+    [InlineData(SqlAgentToolType.Oracle, SqlCapabilityStatus.Supported)]
+    [InlineData(SqlAgentToolType.MsSqlServer, SqlCapabilityStatus.Supported)]
     public void DayOfYearFacade_ReportsProvenProviderCapability(
         SqlAgentToolType provider,
         SqlCapabilityStatus expected)
@@ -65,7 +66,7 @@ public sealed class CoreDatePartCapabilityContractTests
     [InlineData(SqlAgentToolType.Firebird, SqlCapabilityStatus.Supported)]
     [InlineData(SqlAgentToolType.MySQL, SqlCapabilityStatus.Supported)]
     [InlineData(SqlAgentToolType.Sqlite, SqlCapabilityStatus.Supported)]
-    [InlineData(SqlAgentToolType.Oracle, SqlCapabilityStatus.Rejected)]
+    [InlineData(SqlAgentToolType.Oracle, SqlCapabilityStatus.Supported)]
     public void IsoWeekdayFacade_OnlyAdvertisesProvenTargets(
         SqlAgentToolType provider, SqlCapabilityStatus expected)
     {
