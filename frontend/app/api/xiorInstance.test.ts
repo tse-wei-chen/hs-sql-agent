@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createPinia, setActivePinia } from "pinia"
 import { useAuthStore } from "@/stores/auth"
 import { getBrowserSession } from "@/api/auth"
-import { getAccessToken } from "@/lib/auth-session"
+import { getAccessToken, authSessionRevision, advanceAuthRequestEpoch } from "@/lib/auth-session"
 
 vi.mock("@/api/auth", () => ({
   getBrowserSession: vi.fn(), exchangeOidcCode: vi.fn(), signIn: vi.fn(),
@@ -10,7 +10,6 @@ vi.mock("@/api/auth", () => ({
 }))
 vi.mock("vue-sonner", () => ({ toast: { error: vi.fn() } }))
 import { xiorInstanceSession } from "./xiorInstance"
-import { authSessionRevision, advanceAuthRequestEpoch } from "@/lib/auth-session"
 
 describe("session-scoped HTTP responses", () => {
   it.each([200, 401, 403])("rejects stale HTTP %i without invalidating the current identity", async status => {

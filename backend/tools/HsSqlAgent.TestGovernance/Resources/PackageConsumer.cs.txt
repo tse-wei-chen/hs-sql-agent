@@ -1035,11 +1035,11 @@ try
         var rotatedCookie = await ExchangeBrowserCookieAsync(browserClient, originalCookie);
         browserClient.DefaultRequestHeaders.Authorization = null;
         browserClient.DefaultRequestHeaders.Add("Cookie", originalCookie);
-        using (var replay = await browserClient.PostAsync(browserPath + "/refresh", null))
+        using (var rotatedCredentialReplay = await browserClient.PostAsync(browserPath + "/refresh", null))
         {
-            if (replay.StatusCode != HttpStatusCode.Unauthorized)
+            if (rotatedCredentialReplay.StatusCode != HttpStatusCode.Unauthorized)
                 throw new InvalidOperationException("Rotated browser refresh credential was replayable.");
-            using var failure = JsonDocument.Parse(await replay.Content.ReadAsStringAsync());
+            using var failure = JsonDocument.Parse(await rotatedCredentialReplay.Content.ReadAsStringAsync());
             if (failure.RootElement.GetProperty("code").GetString() != "refresh_token_invalid")
                 throw new InvalidOperationException("Refresh rejection omitted its terminal error code.");
         }
