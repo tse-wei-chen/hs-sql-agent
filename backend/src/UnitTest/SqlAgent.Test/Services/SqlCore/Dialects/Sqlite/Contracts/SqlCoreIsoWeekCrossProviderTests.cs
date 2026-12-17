@@ -17,6 +17,10 @@ public sealed class SqlCoreIsoWeekCrossProviderTests
             new SqlExecutionPlanPolicy(), TestContext.Current.CancellationToken);
 
     [Theory]
+    [InlineData(SqlAgentToolType.Postgres, SqlAgentToolType.Oracle, "TO_NUMBER(TO_CHAR(", "'IW'")]
+    [InlineData(SqlAgentToolType.Firebird, SqlAgentToolType.Oracle, "TO_NUMBER(TO_CHAR(", "'IW'")]
+    [InlineData(SqlAgentToolType.Postgres, SqlAgentToolType.MsSqlServer, "DATEPART(ISO_WEEK,", "AS DATE)")]
+    [InlineData(SqlAgentToolType.Firebird, SqlAgentToolType.MsSqlServer, "DATEPART(ISO_WEEK,", "AS DATE)")]
     [InlineData(SqlAgentToolType.Postgres, SqlAgentToolType.MySQL, "WEEK(CAST(", ", 3)")]
     [InlineData(SqlAgentToolType.Firebird, SqlAgentToolType.MySQL, "WEEK(CAST(", ", 3)")]
     [InlineData(SqlAgentToolType.Postgres, SqlAgentToolType.Sqlite, "STRFTIME('%j', DATE(", "'weekday 4'")]
@@ -49,17 +53,6 @@ public sealed class SqlCoreIsoWeekCrossProviderTests
         Assert.Contains(expectedDiagnostic, error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Theory]
-    [InlineData(SqlAgentToolType.MsSqlServer)]
-    [InlineData(SqlAgentToolType.Oracle)]
-    public void UnprovenIsoWeekTargets_StayCapabilityDenied(SqlAgentToolType target)
-    {
-        var error = Assert.Throws<SqlCompilationException>(() =>
-            Compile(SqlAgentToolType.Postgres, target));
-        Assert.Contains("temporal.date_part.week", error.Message,
-            StringComparison.OrdinalIgnoreCase);
-    }
-
     [Fact]
     public void PublicIsoWeekMatrix_AgreesWithTargetProof()
     {
@@ -69,8 +62,8 @@ public sealed class SqlCoreIsoWeekCrossProviderTests
             (SqlAgentToolType.Firebird, SqlCapabilityStatus.Supported),
             (SqlAgentToolType.MySQL, SqlCapabilityStatus.Supported),
             (SqlAgentToolType.Sqlite, SqlCapabilityStatus.Supported),
-            (SqlAgentToolType.MsSqlServer, SqlCapabilityStatus.Rejected),
-            (SqlAgentToolType.Oracle, SqlCapabilityStatus.Rejected)
+            (SqlAgentToolType.MsSqlServer, SqlCapabilityStatus.Supported),
+            (SqlAgentToolType.Oracle, SqlCapabilityStatus.Supported)
         };
         foreach (var (provider, expected) in expectations)
         {
@@ -109,6 +102,18 @@ public sealed class SqlCoreIsoWeekCrossProviderTests
             new SqlPlanValidationContext("iso-week-source-functions"),
             new SqlExecutionPlanPolicy(), TestContext.Current.CancellationToken);
         Assert.Contains("EXTRACT(WEEK FROM", command.Sql, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SqlServerNativeIsoWeek_RetainsIsoDatepartOnSameProvider()
+    {
+        var command = SqlCoreFacade.CompileQuery(
+            "SELECT DATEPART(ISO_WEEK, order_date) FROM orders",
+            SqlAgentToolType.MsSqlServer, SqlAgentToolType.MsSqlServer,
+            new SqlPlanValidationContext("iso-week-native-roundtrip"),
+            new SqlExecutionPlanPolicy(), TestContext.Current.CancellationToken);
+        Assert.Contains("DATEPART(ISO_WEEK,", command.Sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("DATEPART(WEEK,", command.Sql, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

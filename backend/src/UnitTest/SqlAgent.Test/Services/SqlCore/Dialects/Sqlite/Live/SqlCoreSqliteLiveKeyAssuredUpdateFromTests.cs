@@ -134,6 +134,54 @@ public sealed class SqlCoreSqliteLiveKeyAssuredUpdateFromTests
     }
 
     [Fact]
+    public void MintedProofSupportsOfflineCompilationButRequiresOpenConnectionForRevalidation()
+    {
+        using var db = Open();
+        var schema = Snapshot();
+        var proof = SqliteUpdateFromKeyAssurance.VerifyLive(db, schema,
+            "dest", "id", "lookup", "id");
+        using (var cookie = db.CreateCommand())
+        {
+            cookie.CommandText = "PRAGMA schema_version";
+            Assert.Equal(Convert.ToInt32(cookie.ExecuteScalar()), proof.DatabaseSchemaVersion);
+        }
+        Assert.Equal(
+            $"sqlite-live-pk-v1|{schema.Sha256}|dest|id|lookup|id|{proof.DatabaseSchemaVersion}",
+            proof.ProofIdentity);
+
+        var context = Context(schema).WithSqliteUpdateFromKeyAssurance(proof);
+        var online = Compile(Sql, context);
+        db.Close();
+
+        var offline = Compile(Sql, context);
+        Assert.Equal(online.Sql, offline.Sql);
+        Assert.Equal(online.PlanFingerprint, offline.PlanFingerprint);
+        Assert.False(proof.IsCurrent(db));
+    }
+
+    [Fact]
+    public void TemporaryShadowCannotMintOrRevalidateMainSchemaProof()
+    {
+        using var db = Open();
+        var snapshot = Snapshot();
+        var proof = SqliteUpdateFromKeyAssurance.VerifyLive(db, snapshot,
+            "dest", "id", "lookup", "id");
+
+        Execute(db, "CREATE TEMP TABLE lookup(id INTEGER PRIMARY KEY,payload INTEGER);");
+        Assert.False(proof.IsCurrent(db));
+        Assert.Throws<ArgumentException>(() => SqliteUpdateFromKeyAssurance.VerifyLive(
+            db, snapshot, "dest", "id", "lookup", "id"));
+        Execute(db, "DROP TABLE temp.lookup;");
+        Assert.True(proof.IsCurrent(db));
+
+        // An attached-only table cannot stand in for an absent main table.
+        Execute(db, "DROP TABLE main.lookup; ATTACH DATABASE ':memory:' AS other;" +
+                    "CREATE TABLE other.lookup(id INTEGER PRIMARY KEY,payload INTEGER);");
+        Assert.Throws<ArgumentException>(() => SqliteUpdateFromKeyAssurance.VerifyLive(
+            db, snapshot, "dest", "id", "lookup", "id"));
+    }
+
+    [Fact]
     public void SourceMustHaveRealSingleColumnIntegerPrimaryKey()
     {
         using var db = Open();
@@ -206,10 +254,11 @@ public sealed class SqlCoreSqliteLiveKeyAssuredUpdateFromTests
         var schema = Snapshot();
         var proof = SqliteUpdateFromKeyAssurance.VerifyLive(db, schema,
             "dest", "id", "lookup", "id");
-        var changed = Context(Snapshot("another-schema"))
-            .WithSqliteUpdateFromKeyAssurance(proof);
-        Assert.Throws<SqlCompilationException>(() => Compile(Sql, changed));
+        Assert.Throws<ArgumentException>(() => Context(Snapshot("another-schema"))
+            .WithSqliteUpdateFromKeyAssurance(proof));
         var current = Context(schema).WithSqliteUpdateFromKeyAssurance(proof);
+        Assert.Throws<ArgumentException>(() => current.WithSchemaSnapshot(Snapshot("another-schema")));
+        Assert.Equal(SqlStatementKind.Update, Compile(Sql, current.WithSchemaSnapshot(Snapshot())).Kind);
         Assert.ThrowsAny<Exception>(() => Compile(Sql, current, targetMinor: 32));
     }
 

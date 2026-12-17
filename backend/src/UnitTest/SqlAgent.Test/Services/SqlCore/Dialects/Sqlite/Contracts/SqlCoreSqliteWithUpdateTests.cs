@@ -122,7 +122,7 @@ public sealed class SqlCoreSqliteWithUpdateTests
     [Theory]
     [InlineData("WITH RECURSIVE picked AS (SELECT 7 AS id) UPDATE users SET name = 'changed' WHERE id = 7")]
     [InlineData("WITH picked AS (DELETE FROM users RETURNING id) UPDATE users SET name = 'changed' WHERE id = 7")]
-    [InlineData("WITH picked AS (SELECT 7 AS id) UPDATE users AS u SET name = 'changed' WHERE u.id = 7")]
+    [InlineData("WITH picked AS (SELECT 7 AS id) UPDATE users AS u SET name = 'changed' WHERE u.id = 7 RETURNING id")]
     public void UnsupportedMutationCteFormsStayFailClosed(string sql)
     {
         var parsed = SqlCoreFacade.ParseScript(sql, SqlAgentToolType.Sqlite, SqliteProfile(), TestContext.Current.CancellationToken);
