@@ -53,8 +53,10 @@ xiorInstanceSession.interceptors.response.use(
       if (original.token === getAccessToken()) {
         const restored = await auth.restore();
         if (!restored) {
-          const destination = mountedPath("/login");
-          if (window.location.pathname !== destination) window.location.replace(destination);
+          if (auth.refreshRejected) {
+            const destination = mountedPath("/login");
+            if (window.location.pathname !== destination) window.location.replace(destination);
+          }
           throw error;
         }
       }

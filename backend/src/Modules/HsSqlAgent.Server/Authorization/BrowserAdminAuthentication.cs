@@ -47,7 +47,7 @@ internal static class BrowserAdminAuthentication
         !request.Headers.ContainsKey("X-MCP-Server-Key");
 
     internal static async Task<bool> ValidateLiveSessionAsync(HttpContext context, ClaimsPrincipal? user,
-        string mount, HsSqlAgentBuiltInAuthOptions options)
+        string mount, HsSqlAgentBuiltInAuthOptions options, string? currentRefreshId = null)
     {
         if (user is null || user.FindFirstValue(MountClaim) != mount ||
             !int.TryParse(user.FindFirstValue(JwtRegisteredClaimNames.Sub), out var memberId) ||
@@ -58,8 +58,11 @@ internal static class BrowserAdminAuthentication
         var db = context.RequestServices.GetRequiredService<IAuthContext>();
         var now = DateTime.UtcNow;
         var idleCutoff = now.AddMinutes(-options.BrowserSessionIdleMinutes);
+        var currentHash = currentRefreshId is null ? null :
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(currentRefreshId)));
         var updated = await db.AuthSessions.Where(session =>
             session.Id == sessionId && session.MemberId == memberId &&
+            (currentHash == null || session.CurrentRefreshTokenHash == currentHash) &&
             session.RevokedAt == null && session.ExpiresAt > now &&
             session.LastUsedAt > idleCutoff &&
             session.Member.IsActive && session.Member.SecurityVersion == securityVersion)

@@ -40,6 +40,7 @@ function isBrowserSession(value: unknown): value is BrowserSession & { accessTok
 
 export const useAuthStore = defineStore("auth", () => {
   const isAuthenticated = ref(false)
+  const refreshRejected = ref(false)
   const permissions = ref<PermissionGrant[]>([])
   const userName = ref("")
   const userEmail = ref("")
@@ -62,6 +63,7 @@ export const useAuthStore = defineStore("auth", () => {
   function reset(advanceEpoch = true) {
     fence(advanceEpoch)
     isAuthenticated.value = false
+    refreshRejected.value = false
     setAccessToken(null)
     userId.value = null
     identitySessionId = null
@@ -101,6 +103,7 @@ export const useAuthStore = defineStore("auth", () => {
     requiresPasswordChange.value = session.requiresPasswordChange
     requiresMfaEnrollment.value = session.requiresMfaEnrollment
     isAuthenticated.value = true
+    refreshRejected.value = false
   }
 
   async function loadHostSession() {
@@ -150,8 +153,10 @@ export const useAuthStore = defineStore("auth", () => {
         // A transport failure or server error is not proof of logout.
         // Keep authorization fail-closed, but let navigation report the failure.
         const response = (error as { response?: { status?: number; data?: { code?: string } } } | null)?.response
-        if (response?.status === 401 && response.data?.code === "refresh_token_invalid")
+        if (response?.status === 401 && response.data?.code === "refresh_token_invalid") {
+          refreshRejected.value = true
           return false
+        }
         throw error
       }
     })()
@@ -188,6 +193,7 @@ export const useAuthStore = defineStore("auth", () => {
   function beginMutation() {
     if (mutating) throw new Error("Authentication operation already in progress.")
     mutating = true
+    refreshRejected.value = false
     fence()
     return generation
   }
@@ -230,7 +236,7 @@ export const useAuthStore = defineStore("auth", () => {
   }
   return {
     permissions, userName, userEmail, userId, requiresPasswordChange, requiresMfaEnrollment,
-    isAuthenticated, restore, clear, loadHostSession,
+    isAuthenticated, refreshRejected, restore, clear, loadHostSession,
     login, register, completeMfa, completeSso, logout,
   }
 })

@@ -274,11 +274,16 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                 cookie.Events.OnValidatePrincipal = async context =>
                 {
                     var user = context.Principal;
+                    // Only the rotation endpoint passes a previous ID to the
+                    // token service, so it can detect reuse and revoke the family.
+                    // Profile/logout/account-switch require the current cookie.
+                    var rotating = HttpMethods.IsPost(context.Request.Method) &&
+                        context.Request.Path.Equals(builder.MountPrefix + "/api/auth/browser/refresh", StringComparison.OrdinalIgnoreCase);
                     if (!BrowserAdminAuthentication.IsAllowed(context.Request) ||
                         user?.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Typ)?.Value != "refresh" ||
-                        user.FindFirst(BrowserAdminAuthentication.RefreshIdClaim)?.Value is not { Length: > 0 } ||
+                        user.FindFirst(BrowserAdminAuthentication.RefreshIdClaim)?.Value is not { Length: > 0 } refreshId ||
                         !await BrowserAdminAuthentication.ValidateLiveSessionAsync(context.HttpContext, user,
-                            builder.PublicMountPrefix, options))
+                            builder.PublicMountPrefix, options, rotating ? null : refreshId))
                         context.RejectPrincipal();
                 };
             })

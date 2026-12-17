@@ -1,4 +1,14 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createPinia, setActivePinia } from "pinia"
+import { useAuthStore } from "@/stores/auth"
+import { getBrowserSession } from "@/api/auth"
+import { getAccessToken } from "@/lib/auth-session"
+
+vi.mock("@/api/auth", () => ({
+  getBrowserSession: vi.fn(), exchangeOidcCode: vi.fn(), signIn: vi.fn(),
+  signOut: vi.fn(), signUp: vi.fn(), verifyMfa: vi.fn(),
+}))
+vi.mock("vue-sonner", () => ({ toast: { error: vi.fn() } }))
 import { xiorInstanceSession } from "./xiorInstance"
 import { authSessionRevision, advanceAuthRequestEpoch } from "@/lib/auth-session"
 
@@ -17,5 +27,54 @@ describe("session-scoped HTTP responses", () => {
     resolve(new Response("{}", { status, headers: { "Content-Type": "application/json" } }))
     await result
     expect(authSessionRevision.value).toBe(revision)
+  })
+})
+
+describe("browser access renewal", () => {
+  const session = {
+    userId: 42, sessionId: "same-session", userName: "Operator", email: "operator@example.test",
+    permissions: [], requiresMfa: false, requiresPasswordChange: false, requiresMfaEnrollment: false,
+  }
+  let auth: ReturnType<typeof useAuthStore>
+  const failure = (status: number, code: string) =>
+    new Response(JSON.stringify({ code }), { status, headers: { "Content-Type": "application/problem+json" } })
+  beforeEach(async () => {
+    vi.resetAllMocks()
+    setActivePinia(createPinia())
+    auth = useAuthStore()
+    vi.mocked(getBrowserSession).mockResolvedValueOnce({ ...session, accessToken: "old-token" })
+    expect(await auth.restore()).toBe(true)
+    vi.mocked(getBrowserSession).mockClear()
+    vi.mocked(getBrowserSession).mockResolvedValue({ ...session, accessToken: "new-token" })
+  })
+  afterEach(() => { auth.clear(); auth.$dispose() })
+
+  it("coalesces concurrent access-expired reads and retries each once with the renewed token", async () => {
+    const fetch = vi.fn(async (_url, init) =>
+      new Headers(init?.headers).get("Authorization") === "Bearer old-token"
+        ? failure(401, "access_token_expired")
+        : new Response("{}", { status: 200 }))
+    await Promise.all([
+      xiorInstanceSession.get("/one", { fetch }),
+      xiorInstanceSession.get("/two", { fetch }),
+    ])
+    expect(fetch).toHaveBeenCalledTimes(4)
+    expect(getBrowserSession).toHaveBeenCalledTimes(1)
+    expect(getAccessToken()).toBe("new-token")
+  })
+
+  it("does not refresh or sign out on a permission denial", async () => {
+    const fetch = vi.fn(async () => failure(403, "permission_denied"))
+    await expect(xiorInstanceSession.get("/denied", { fetch })).rejects.toThrow()
+    expect(getBrowserSession).not.toHaveBeenCalled()
+    expect(auth.isAuthenticated).toBe(true)
+  })
+
+  it("renews after a mutation's access failure without replaying the mutation", async () => {
+    const fetch = vi.fn(async () => failure(401, "access_token_expired"))
+    await expect(xiorInstanceSession.post("/mutation", {}, { fetch })).rejects.toThrow()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(getBrowserSession).toHaveBeenCalledTimes(1)
+    expect(getAccessToken()).toBe("new-token")
   })
 })
