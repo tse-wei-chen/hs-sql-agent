@@ -1,7 +1,7 @@
 import { onScopeDispose, ref, watch } from "vue"
 import { defineStore } from "pinia"
 import {
-  exchangeOidcCode, getBrowserSession,
+  exchangeOidcCode, refreshBrowserSession,
   signIn as requestSignIn, signOut as requestSignOut,
   signUp as requestSignUp, verifyMfa as requestVerifyMfa,
 } from "@/api/auth"
@@ -138,7 +138,7 @@ export const useAuthStore = defineStore("auth", () => {
       try {
         const session = await withBrowserLock(() => {
           if (version !== generation) return Promise.resolve(null)
-          return getBrowserSession()
+          return refreshBrowserSession()
         })
         if (version !== generation) return false
         if (!isBrowserSession(session) || !session.accessToken || typeof session.userId !== "number" ||
@@ -171,7 +171,7 @@ export const useAuthStore = defineStore("auth", () => {
       // Credential entry points set the HttpOnly refresh cookie. Exchange it
       // before publishing authenticated state; no access token is persisted.
       let session: unknown
-      try { session = await getBrowserSession() }
+      try { session = await refreshBrowserSession() }
       catch (error) { if (version === generation) reset(); throw error }
       if (version !== generation) return "invalid"
       if (!isBrowserSession(session) || !session.accessToken || typeof session.userId !== "number" ||

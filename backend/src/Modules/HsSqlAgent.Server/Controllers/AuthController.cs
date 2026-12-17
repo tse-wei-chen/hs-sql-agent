@@ -191,6 +191,7 @@ public class AuthController(
 
     private async Task RevokePreviousBrowserSessionAsync(CancellationToken cancellationToken)
     {
+        BrowserAdminAuthentication.ClearLegacyCookie(HttpContext);
         if (!Request.Cookies.ContainsKey(BrowserAdminAuthentication.CookieName(BrowserAdminAuthentication.PublicPrefix(HttpContext))))
             return;
         var previous = await HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
@@ -284,6 +285,7 @@ public class AuthController(
         if (!IsBrowserSessionRequest(requireOrigin: true))
             return BrowserAuthProblem(403, "csrf_rejected", "Browser request rejected.");
 
+        BrowserAdminAuthentication.ClearLegacyCookie(HttpContext);
         var ticket = await HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
         var principal = ticket.Principal;
         if (!ticket.Succeeded || principal is null ||
@@ -361,6 +363,7 @@ public class AuthController(
     {
         Response.Headers.CacheControl = "no-store";
         if (!IsBrowserSessionRequest(requireOrigin: true)) return BrowserAuthProblem(403, "csrf_rejected", "Browser request rejected.");
+        BrowserAdminAuthentication.ClearLegacyCookie(HttpContext);
         var ticket = await HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
         if (!ticket.Succeeded || ticket.Principal is null)
             return await RejectBrowserRefreshAsync();
@@ -417,9 +420,6 @@ public class AuthController(
     [HttpPost("sign-out")]
     public async Task<IActionResult> SignOutAsync([FromBody] SignOutRequest? request)
     {
-        if (User.Identity?.AuthenticationType == HsSqlAgentAuthenticationSchemes.BrowserSession)
-            return await BrowserSignOutAsync(HttpContext.RequestAborted);
-
         var memberIdClaim = User.FindFirstValue(JwtRegisteredClaimNames.Sub);
         var sessionIdClaim = User.FindFirstValue(AuthService.SessionIdClaim);
         if (int.TryParse(memberIdClaim, out var memberId) && Guid.TryParse(sessionIdClaim, out var sessionId))

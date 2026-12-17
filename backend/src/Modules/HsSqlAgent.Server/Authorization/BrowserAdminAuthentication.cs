@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Text;
 using HsSqlAgent.Server.Extensions;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Authentication.Cookies;
 
 namespace HsSqlAgent.Server.Authorization;
 
@@ -24,6 +25,23 @@ internal static class BrowserAdminAuthentication
 
     internal static string CookieName(string prefix) =>
         "hs-sql-agent.browser.v2." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(prefix))).ToLowerInvariant();
+
+    // Upgrade cleanup: the v1 cookie used the wider /api path and is no longer
+    // an accepted credential. Delete only this mount's exact old cookie (and
+    // any chunks), never the host's cookies or cookies belonging to other mounts.
+    internal static void ClearLegacyCookie(HttpContext context)
+    {
+        var prefix = PublicPrefix(context);
+        var name = "hs-sql-agent.browser." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(prefix))).ToLowerInvariant();
+        if (!context.Request.Cookies.ContainsKey(name)) return;
+        new ChunkingCookieManager().DeleteCookie(context, name, new CookieOptions
+        {
+            Path = prefix + "/api",
+            HttpOnly = true,
+            Secure = true,
+            SameSite = SameSiteMode.Strict
+        });
+    }
 
     internal static string PublicPrefix(HttpContext context)
     {

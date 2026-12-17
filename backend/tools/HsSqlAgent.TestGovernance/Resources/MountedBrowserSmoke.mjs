@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chromium } from "playwright";
 
 const [mode, origin, prefix] = process.argv.slice(2);
@@ -89,6 +90,11 @@ try {
     const password = process.env.HSSQLAGENT_SMOKE_PASSWORD;
     assert.ok(password, "fixture password required");
     stage = "anonymous built-in deep link and login rendering";
+    const legacyName = "hs-sql-agent.browser." + createHash("sha256").update(prefix).digest("hex");
+    const legacyCookie = { name: legacyName, value: "obsolete-fixture", domain: new URL(origin).hostname,
+      path: prefix + "/api", httpOnly: true, secure: true, sameSite: "Strict", expires: Math.floor(Date.now() / 1000) + 3600 };
+    const unrelatedCookie = { ...legacyCookie, name: "unrelated-host-fixture", path: "/" };
+    await context.addCookies([legacyCookie, unrelatedCookie]);
     await context.addInitScript(({ prefix, origin }) => {
       // Only the Admin UI origin owns this legacy storage fixture.
       if (location.origin !== origin || sessionStorage.getItem("legacy-fixture-seeded")) return;
@@ -103,6 +109,10 @@ try {
     await visible(page.getByRole("heading", { name: "HS Admin Panel" }));
     assert.equal(await page.locator('meta[name="hs-sql-agent-base"]').getAttribute("content"), prefix + "/",
       "hydrated login must retain the public mount marker");
+    assert.ok(!(await context.cookies()).some(value => value.name === legacyName),
+      "obsolete v1 cookie survived bootstrap");
+    assert.ok((await context.cookies()).some(value => value.name === unrelatedCookie.name),
+      "upgrade cleanup removed an unrelated host cookie");
     stage = "built-in form login";
     await page.locator("input#email").fill("mounted-ui@example.test");
     await page.locator("input#password").fill(password);
@@ -128,6 +138,8 @@ try {
     assert.ok(!(headers.cookie ?? "").includes(cookie.name), "refresh cookie reached a business API");
     assert.equal(headers["x-hssqlagent-ui"], "1");
     assert.ok(!(await page.evaluate(() => document.cookie)).includes(cookie.name));
+    // A leftover v1 cookie must also be removed while v2 is authenticated.
+    await context.addCookies([legacyCookie]);
     const reload = dbResponse();
     const refreshOnReload = page.waitForResponse(response => response.url() === origin + prefix + "/api/auth/browser/refresh");
     await page.reload();
@@ -136,6 +148,10 @@ try {
     assert.equal(renewed.status(), 200, "reload did not exchange the refresh cookie");
     const renewedBody = await renewed.json();
     assert.ok(typeof renewedBody.accessToken === "string" && !("refreshToken" in renewedBody));
+    assert.ok(!(await context.cookies()).some(value => value.name === legacyName),
+      "obsolete v1 cookie survived authenticated refresh");
+    assert.ok((await context.cookies()).some(value => value.name === cookie.name),
+      "upgrade cleanup removed the active v2 cookie");
     assert.deepEqual(await authKeys(), []);
 
     // A quiet page must not silently keep the durable idle deadline alive.

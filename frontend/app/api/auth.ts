@@ -11,7 +11,7 @@ export const signIn = async (email: string, password: string, rememberMe = false
 export const signUp = async (email: string, password: string) =>
   (await xiorInstance.post("/auth/browser/sign-up", { email, password })).data;
 
-export const getBrowserSession = async () =>
+export const refreshBrowserSession = async () =>
   (await xiorInstance.post("/auth/browser/refresh")).data;
 
 export const signOut = async () => {

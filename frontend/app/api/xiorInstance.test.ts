@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createPinia, setActivePinia } from "pinia"
 import { useAuthStore } from "@/stores/auth"
-import { getBrowserSession } from "@/api/auth"
+import { refreshBrowserSession } from "@/api/auth"
 import { getAccessToken, authSessionRevision, advanceAuthRequestEpoch } from "@/lib/auth-session"
 
 vi.mock("@/api/auth", () => ({
-  getBrowserSession: vi.fn(), exchangeOidcCode: vi.fn(), signIn: vi.fn(),
+  refreshBrowserSession: vi.fn(), exchangeOidcCode: vi.fn(), signIn: vi.fn(),
   signOut: vi.fn(), signUp: vi.fn(), verifyMfa: vi.fn(),
 }))
 vi.mock("vue-sonner", () => ({ toast: { error: vi.fn() } }))
@@ -41,10 +41,10 @@ describe("browser access renewal", () => {
     vi.resetAllMocks()
     setActivePinia(createPinia())
     auth = useAuthStore()
-    vi.mocked(getBrowserSession).mockResolvedValueOnce({ ...session, accessToken: "old-token" })
+    vi.mocked(refreshBrowserSession).mockResolvedValueOnce({ ...session, accessToken: "old-token" })
     expect(await auth.restore()).toBe(true)
-    vi.mocked(getBrowserSession).mockClear()
-    vi.mocked(getBrowserSession).mockResolvedValue({ ...session, accessToken: "new-token" })
+    vi.mocked(refreshBrowserSession).mockClear()
+    vi.mocked(refreshBrowserSession).mockResolvedValue({ ...session, accessToken: "new-token" })
   })
   afterEach(() => { auth.clear(); auth.$dispose() })
 
@@ -58,7 +58,7 @@ describe("browser access renewal", () => {
       xiorInstanceSession.get("/two", { fetch }),
     ])
     expect(fetch).toHaveBeenCalledTimes(4)
-    expect(getBrowserSession).toHaveBeenCalledTimes(1)
+    expect(refreshBrowserSession).toHaveBeenCalledTimes(1)
     expect(getAccessToken()).toBe("new-token")
   })
 
@@ -66,20 +66,20 @@ describe("browser access renewal", () => {
     const fetch = vi.fn(async () => failure(401, "access_token_expired"))
     await expect(xiorInstanceSession.get("/always-expired", { fetch })).rejects.toThrow()
     expect(fetch).toHaveBeenCalledTimes(2)
-    expect(getBrowserSession).toHaveBeenCalledTimes(1)
+    expect(refreshBrowserSession).toHaveBeenCalledTimes(1)
   })
 
   it("does not treat an unclassified business 401 as refresh rejection", async () => {
     const fetch = vi.fn(async () => failure(401, "unknown"))
     await expect(xiorInstanceSession.get("/unknown", { fetch })).rejects.toThrow()
-    expect(getBrowserSession).not.toHaveBeenCalled()
+    expect(refreshBrowserSession).not.toHaveBeenCalled()
     expect(auth.isAuthenticated).toBe(true)
   })
 
   it("does not refresh or sign out on a permission denial", async () => {
     const fetch = vi.fn(async () => failure(403, "permission_denied"))
     await expect(xiorInstanceSession.get("/denied", { fetch })).rejects.toThrow()
-    expect(getBrowserSession).not.toHaveBeenCalled()
+    expect(refreshBrowserSession).not.toHaveBeenCalled()
     expect(auth.isAuthenticated).toBe(true)
   })
 
@@ -87,7 +87,7 @@ describe("browser access renewal", () => {
     const fetch = vi.fn(async () => failure(401, "access_token_expired"))
     await expect(xiorInstanceSession.post("/mutation", {}, { fetch })).rejects.toThrow()
     expect(fetch).toHaveBeenCalledTimes(1)
-    expect(getBrowserSession).toHaveBeenCalledTimes(1)
+    expect(refreshBrowserSession).toHaveBeenCalledTimes(1)
     expect(getAccessToken()).toBe("new-token")
   })
 })
