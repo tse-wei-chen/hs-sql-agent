@@ -135,7 +135,7 @@ public sealed class SqlCoreScriptFrontendTests
     public void Script_PostgresQuotedRoutineBodyKeepsFollowingStatementIndependent()
     {
         const string sql = "CREATE FUNCTION app.f(p text DEFAULT 'x') RETURNS integer " +
-                           "LANGUAGE SQL AS $SELECT 1;$; SELECT 3;";
+                           "LANGUAGE SQL AS $$SELECT 1;$$; SELECT 3;";
         var script = SqlCoreFacade.ParseScript(sql, SqlAgentToolType.Postgres, TestContext.Current.CancellationToken);
 
         Assert.Equal(2, script.Statements.Count);
