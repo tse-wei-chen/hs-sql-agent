@@ -28,23 +28,20 @@ internal sealed class HsSqlAgentBuiltInAuthStateFilter(
         if (context.HttpContext.GetEndpoint()?.Metadata.GetMetadata<IAllowAnonymous>() is not null)
             return;
 
-        // The OIDC external callback uses its own temporary cookie and is not
-        // a browser Admin API call. Keep the existing external handler isolated.
-        var scheme = context.Filters.OfType<ExternalLoginAuthorizeAttribute>().Any()
-            ? HsSqlAgentAuthenticationSchemes.Bearer
-            : BrowserAdminAuthentication.SelectAccessScheme(context.HttpContext);
-        var browser = scheme == HsSqlAgentAuthenticationSchemes.BrowserSession;
-        if (browser && !BrowserAdminAuthentication.IsAllowed(context.HttpContext.Request))
+        // Explicit refresh-cookie endpoints have their own durable validation.
+        // All ordinary protected APIs authenticate Bearer access credentials only.
+        if (context.Filters.OfType<BrowserSessionAuthorizeAttribute>().Any())
+            return;
+        var request = context.HttpContext.Request;
+        if (request.Cookies.ContainsKey(BrowserAdminAuthentication.CookieName(BrowserAdminAuthentication.PublicPrefix(context.HttpContext))) &&
+            (request.Headers.ContainsKey("Authorization") || request.Headers.ContainsKey("X-API-Key")))
         {
             context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
             return;
         }
-
-        var authentication = await context.HttpContext.AuthenticateAsync(scheme);
+        var authentication = await context.HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.Bearer);
         if (!authentication.Succeeded || authentication.Principal is null)
         {
-            // No fallback from invalid browser credentials to host identity or API keys.
-            if (browser) context.Result = new UnauthorizedResult();
             return;
         }
 

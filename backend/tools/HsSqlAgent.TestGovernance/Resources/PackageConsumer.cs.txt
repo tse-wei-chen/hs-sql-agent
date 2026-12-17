@@ -395,6 +395,9 @@ uiBuilder.Configuration["Authentication:AllowLoopbackHttp"] = "true";
 uiBuilder.Configuration["Authentication:BrowserSessionIdleMinutes"] = "20";
 uiBuilder.Configuration["Authentication:BrowserSessionAbsoluteHours"] = "8";
 uiBuilder.Configuration["Authentication:BrowserRememberMeDays"] = "7";
+// Keep this long-running package fixture independent of machine speed. A signed
+// already-expired access credential below exercises the real lifetime validator.
+uiBuilder.Configuration["JwtSettings:AccessTokenExpirationMinutes"] = "10";
 uiBuilder.Configuration["JwtSettings:RefreshTokenExpirationDays"] = "30";
 var bearerCutover = DateTimeOffset.UtcNow.AddMinutes(-5);
 uiBuilder.Configuration["JwtSettings:BearerSessionNotBeforeUtc"] = bearerCutover.ToString("O");
@@ -635,6 +638,28 @@ try
 
     // Browser session foundation: real HTTPS, same existing mounted host and store.
     var browserPath = prefix + "/api/auth/browser";
+
+    async Task<string> ExchangeBrowserCookieAsync(HttpClient client, string cookie)
+    {
+        // Model the actual narrow cookie path: only the refresh endpoint receives it.
+        client.DefaultRequestHeaders.Authorization = null;
+        client.DefaultRequestHeaders.Remove("Cookie");
+        using var request = new HttpRequestMessage(HttpMethod.Post, browserPath + "/refresh");
+        request.Headers.Add("Cookie", cookie);
+        using var response = await client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var accessToken = body.RootElement.GetProperty("accessToken").GetString();
+        if (string.IsNullOrWhiteSpace(accessToken) || body.RootElement.TryGetProperty("refreshToken", out _))
+            throw new InvalidOperationException("Browser refresh did not return an access-only token response.");
+        var nextCookie = response.Headers.GetValues("Set-Cookie").Single(value =>
+            value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal)).Split(';')[0];
+        if (nextCookie == cookie)
+            throw new InvalidOperationException("Browser refresh did not rotate the protected credential.");
+        client.DefaultRequestHeaders.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+        return nextCookie;
+    }
     using (var browserClient = new HttpClient(new HttpClientHandler
     {
         AllowAutoRedirect = false,
@@ -660,6 +685,8 @@ try
 
         async Task<string> LoginCookieAsync(bool remember)
         {
+            browserClient.DefaultRequestHeaders.Authorization = null;
+            browserClient.DefaultRequestHeaders.Remove("Cookie");
             using var login = await browserClient.PostAsJsonAsync(browserPath + "/sign-in?rememberMe=" + (remember ? "true" : "false"), credentials);
             login.EnsureSuccessStatusCode();
             using var body = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
@@ -671,7 +698,7 @@ try
             if (!cookie.Contains("httponly", StringComparison.OrdinalIgnoreCase) ||
                 !cookie.Contains("secure", StringComparison.OrdinalIgnoreCase) ||
                 !cookie.Contains("samesite=strict", StringComparison.OrdinalIgnoreCase) ||
-                !cookie.Contains("path=" + prefix + "/api;", StringComparison.OrdinalIgnoreCase) ||
+                !cookie.Contains("path=" + prefix + "/api/auth/browser;", StringComparison.OrdinalIgnoreCase) ||
                 cookie.Contains("domain=", StringComparison.OrdinalIgnoreCase) ||
                 cookie.Contains("expires=", StringComparison.OrdinalIgnoreCase) != remember)
                 throw new InvalidOperationException("Browser session cookie attributes are incorrect.");
@@ -693,7 +720,34 @@ try
                 grant.GetProperty("path").GetString() == "/runtime/db-management" &&
                 grant.GetProperty("actions").EnumerateArray().Any(action => action.GetProperty("code").GetString() == "view")))
             throw new InvalidOperationException("Browser session restoration returned unexpected identity or permission data.");
-        // A pre-cutover Cookie session remains valid: the cutoff is Bearer-only.
+        // A refresh cookie must never authenticate the Admin API by itself.
+        using (var cookieOnly = await browserClient.GetAsync(prefix + "/api/DbManagement"))
+            if (cookieOnly.StatusCode != HttpStatusCode.Unauthorized)
+                throw new InvalidOperationException("Refresh cookie authenticated a business API.");
+        sessionCookie = await ExchangeBrowserCookieAsync(browserClient, sessionCookie);
+        var browserAccess = browserClient.DefaultRequestHeaders.Authorization;
+        // Exercise the actual JWT lifetime validator and recovery endpoint, not a
+        // mocked HTTP error or a wall-clock sleep.
+        var jwtReader = new JwtSecurityTokenHandler();
+        var issuedAccess = jwtReader.ReadJwtToken(browserAccess!.Parameter!);
+        var expiredAccess = new JwtSecurityToken(
+            issuedAccess.Issuer, issuedAccess.Audiences.Single(),
+            issuedAccess.Claims.Where(claim => claim.Type is not ("iss" or "aud" or "exp" or "nbf" or "iat")),
+            DateTime.UtcNow.AddMinutes(-2), DateTime.UtcNow.AddMinutes(-1),
+            new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(new string('U', 64))), SecurityAlgorithms.HmacSha256));
+        browserClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+            "Bearer", jwtReader.WriteToken(expiredAccess));
+        using (var expiredResponse = await browserClient.GetAsync(prefix + "/api/DbManagement"))
+        {
+            if (expiredResponse.StatusCode != HttpStatusCode.Unauthorized)
+                throw new InvalidOperationException("Expired browser access credential was not rejected.");
+            using var expiredProblem = JsonDocument.Parse(await expiredResponse.Content.ReadAsStringAsync());
+            if (expiredProblem.RootElement.GetProperty("code").GetString() != "access_token_expired")
+                throw new InvalidOperationException("Expired access credential did not return its renewal code.");
+        }
+        sessionCookie = await ExchangeBrowserCookieAsync(browserClient, sessionCookie);
+        browserAccess = browserClient.DefaultRequestHeaders.Authorization;
+        // The browser-marked access token retains browser cutoff semantics.
         using (var sessionListResponse = await browserClient.GetAsync(prefix + "/api/auth/sessions"))
         {
             sessionListResponse.EnsureSuccessStatusCode();
@@ -705,8 +759,7 @@ try
             await db.AuthSessions.Where(session => session.Id == currentId)
                 .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.CreatedAt, bearerCutover.UtcDateTime.AddMinutes(-1)));
         }
-        // The same credential now authorizes real Admin API requests, not just
-        // the dedicated session endpoint. It must never replace machine keys.
+        // Business APIs receive only the short-lived access token.
         var adminPath = prefix + "/api/DbManagement";
         using var cookieRead = await browserClient.GetAsync(adminPath);
         cookieRead.EnsureSuccessStatusCode();
@@ -727,6 +780,8 @@ try
         Console.WriteLine($"Browser session operating budget: {burstSize} warm HTTPS reads, {writes} durable activity updates, {elapsed.Elapsed.TotalMilliseconds:F1} ms total (SQLite fixture, no latency SLO).");
         using var cookieAccount = await browserClient.GetAsync(prefix + "/api/auth/account");
         cookieAccount.EnsureSuccessStatusCode();
+        browserClient.DefaultRequestHeaders.Authorization = null;
+        browserClient.DefaultRequestHeaders.Add("Cookie", sessionCookie);
         using var cookieRefresh = await browserClient.PostAsync(prefix + "/api/auth/refresh-token", null);
         if (cookieRefresh.StatusCode != HttpStatusCode.Unauthorized)
             throw new InvalidOperationException("Browser cookie authenticated the Bearer refresh endpoint.");
@@ -742,7 +797,8 @@ try
         using var mixedBearer = await browserClient.GetAsync(adminPath);
         if (mixedBearer.StatusCode != HttpStatusCode.Forbidden)
             throw new InvalidOperationException("Browser plus Bearer credentials were not refused.");
-        browserClient.DefaultRequestHeaders.Authorization = null;
+        browserClient.DefaultRequestHeaders.Remove("Cookie");
+        browserClient.DefaultRequestHeaders.Authorization = browserAccess;
 
         var browserDatabase = new { name = "Built-in cookie smoke", sqlProvider = "Sqlite",
             database = "browser-cookie-target.db", host = "", port = "", username = "", password = "" };
@@ -972,6 +1028,8 @@ try
         Console.WriteLine("MCP delegation HTTPS boundary: explicit issue/update/rotate, denied legacy/cross-scope/clone/grace/history, persisted grants and revoked parent.");
 
 
+        browserClient.DefaultRequestHeaders.Authorization = null;
+        browserClient.DefaultRequestHeaders.Add("Cookie", sessionCookie);
         browserClient.DefaultRequestHeaders.Remove("Origin");
         using var rejectedLogout = await browserClient.PostAsync(browserPath + "/sign-out", null);
         if (rejectedLogout.StatusCode != HttpStatusCode.Forbidden)
@@ -980,9 +1038,16 @@ try
         using var logout = await browserClient.PostAsync(browserPath + "/sign-out", null);
         if (logout.StatusCode != HttpStatusCode.NoContent)
             throw new InvalidOperationException("Browser logout did not succeed.");
+        if (!logout.Headers.TryGetValues("Set-Cookie", out var deletedCookies) ||
+            !deletedCookies.Any(value => value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal) &&
+                value.Contains("path=" + prefix + "/api/auth/browser;", StringComparison.OrdinalIgnoreCase) &&
+                value.Contains("expires=", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Browser logout did not delete the scoped refresh cookie.");
         using var replayed = await browserClient.GetAsync(browserPath + "/session");
         if (replayed.StatusCode != HttpStatusCode.Unauthorized)
             throw new InvalidOperationException("Revoked browser cookie was replayable.");
+        browserClient.DefaultRequestHeaders.Remove("Cookie");
+        browserClient.DefaultRequestHeaders.Authorization = browserAccess;
         using var revokedAdmin = await browserClient.GetAsync(adminPath);
         if (revokedAdmin.StatusCode != HttpStatusCode.Unauthorized)
             throw new InvalidOperationException("Revoked browser session could still read Admin API.");
@@ -994,11 +1059,31 @@ try
             throw new InvalidOperationException("Temporary browser session logout failed.");
         browserClient.DefaultRequestHeaders.Remove("Cookie");
 
+        // Strict replay detection: an old rotated refresh credential revokes the session.
+        var originalCookie = await LoginCookieAsync(true);
+        var rotatedCookie = await ExchangeBrowserCookieAsync(browserClient, originalCookie);
+        browserClient.DefaultRequestHeaders.Authorization = null;
+        browserClient.DefaultRequestHeaders.Add("Cookie", originalCookie);
+        using (var rotatedCredentialReplay = await browserClient.PostAsync(browserPath + "/refresh", null))
+        {
+            if (rotatedCredentialReplay.StatusCode != HttpStatusCode.Unauthorized)
+                throw new InvalidOperationException("Rotated browser refresh credential was replayable.");
+            using var failure = JsonDocument.Parse(await rotatedCredentialReplay.Content.ReadAsStringAsync());
+            if (failure.RootElement.GetProperty("code").GetString() != "refresh_token_invalid")
+                throw new InvalidOperationException("Refresh rejection omitted its terminal error code.");
+        }
+        browserClient.DefaultRequestHeaders.Remove("Cookie");
+        browserClient.DefaultRequestHeaders.Add("Cookie", rotatedCookie);
+        using (var revokedRefresh = await browserClient.PostAsync(browserPath + "/refresh", null))
+            if (revokedRefresh.StatusCode != HttpStatusCode.Unauthorized)
+                throw new InvalidOperationException("Refresh reuse did not revoke the session family.");
+        browserClient.DefaultRequestHeaders.Remove("Cookie");
+
         // Backdate only the test session, not the wall clock or the shared store.
         async Task VerifyBrowserExpiryAsync(bool absolute)
         {
             var expiryCookie = await LoginCookieAsync(!absolute);
-            browserClient.DefaultRequestHeaders.Add("Cookie", expiryCookie);
+            expiryCookie = await ExchangeBrowserCookieAsync(browserClient, expiryCookie);
             using var sessions = await browserClient.GetAsync(prefix + "/api/auth/sessions");
             sessions.EnsureSuccessStatusCode();
             using var sessionList = JsonDocument.Parse(await sessions.Content.ReadAsStringAsync());
@@ -1024,6 +1109,8 @@ try
             else
                 await row.ExecuteUpdateAsync(setters => setters.SetProperty(session => session.LastUsedAt, expired));
             using var denied = await browserClient.GetAsync(adminPath);
+            browserClient.DefaultRequestHeaders.Authorization = null;
+            browserClient.DefaultRequestHeaders.Add("Cookie", expiryCookie);
             using var replay = await browserClient.GetAsync(browserPath + "/session");
             if (denied.StatusCode != HttpStatusCode.Unauthorized || replay.StatusCode != HttpStatusCode.Unauthorized)
                 throw new InvalidOperationException("Expired browser session still authorized a request.");
@@ -1150,10 +1237,13 @@ try
             throw new InvalidOperationException("Browser OIDC did not preserve its unprivileged token-free identity.");
         var ssoCookie = sso.Headers.GetValues("Set-Cookie").Single(value =>
             value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal)).Split(';')[0];
-        browserSso.DefaultRequestHeaders.Add("Cookie", ssoCookie);
+        ssoCookie = await ExchangeBrowserCookieAsync(browserSso, ssoCookie);
         using var ssoDenied = await browserSso.GetAsync(prefix + "/api/DbManagement");
         if (ssoDenied.StatusCode != HttpStatusCode.Forbidden)
             throw new InvalidOperationException("Browser OIDC identity obtained unintended privileges.");
+        using (var denialProblem = JsonDocument.Parse(await ssoDenied.Content.ReadAsStringAsync()))
+            if (denialProblem.RootElement.GetProperty("code").GetString() != "permission_denied")
+                throw new InvalidOperationException("Permission denial did not return its distinct error code.");
 
         // Enable MFA through the actual account API with a generated TOTP, then
         // complete the next SSO login with a real recovery code.
@@ -1181,6 +1271,8 @@ try
         using var recovery = JsonDocument.Parse(await confirm.Content.ReadAsStringAsync());
         var recoveryCodes = recovery.RootElement.GetProperty("recoveryCodes").EnumerateArray().Select(code => code.GetString()!).ToArray();
         chromiumRecoveryCode = recoveryCodes[2];
+        browserSso.DefaultRequestHeaders.Authorization = null;
+        browserSso.DefaultRequestHeaders.Add("Cookie", ssoCookie);
         using var oldSession = await browserSso.GetAsync(browserPath + "/session");
         if (oldSession.StatusCode != HttpStatusCode.Unauthorized)
             throw new InvalidOperationException("MFA security version change did not invalidate the old browser session.");
@@ -1223,7 +1315,9 @@ try
         if (challengeReplay.StatusCode != HttpStatusCode.Unauthorized)
             throw new InvalidOperationException("Consumed browser MFA challenge was replayable.");
         browserSso.DefaultRequestHeaders.Remove("Cookie");
-        browserSso.DefaultRequestHeaders.Add("Cookie", completedCookie.Split(';')[0]);
+        var completedRefreshCookie = await ExchangeBrowserCookieAsync(browserSso, completedCookie.Split(';')[0]);
+        browserSso.DefaultRequestHeaders.Authorization = null;
+        browserSso.DefaultRequestHeaders.Add("Cookie", completedRefreshCookie);
         using var completedSession = await browserSso.GetAsync(browserPath + "/session");
         completedSession.EnsureSuccessStatusCode();
         using var completedLogout = await browserSso.PostAsync(browserPath + "/sign-out", null);

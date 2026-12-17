@@ -1,7 +1,13 @@
 import { ref } from "vue"
 import { mountStorageKey } from "./mountPath"
 
-// Only an invalidation signal, never a credential store.
+// Short-lived access credential lives only in this JS realm. No web storage,
+ // cookie, persisted Pinia state or cross-tab token messages.
+let accessToken: string | null = null
+export function getAccessToken() { return accessToken }
+export function setAccessToken(value: string | null) { accessToken = value }
+
+// An invalidation signal, never a persisted credential.
 export const authSessionRevision = ref(0)
 export function invalidateAuthSession() { authSessionRevision.value += 1 }
 

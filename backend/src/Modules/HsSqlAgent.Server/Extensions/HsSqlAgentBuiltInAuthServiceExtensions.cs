@@ -195,6 +195,58 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                     IssuerSigningKey = signingKey,
                     ClockSkew = TimeSpan.Zero
                 };
+                jwt.Events = new JwtBearerEvents
+                {
+                    OnTokenValidated = async context =>
+                    {
+                        var mount = context.Principal?.FindFirst(BrowserAdminAuthentication.MountClaim);
+                        if (mount is null) return; // Existing explicit Bearer API.
+                        if (!BrowserAdminAuthentication.IsBrowserAccessRequest(context.Request) ||
+                            mount.Value != builder.PublicMountPrefix)
+                        {
+                            context.HttpContext.Items[BrowserAdminAuthentication.RequestRejected] = true;
+                            context.Fail("Browser access request rejected.");
+                            return;
+                        }
+                        if (context.Principal?.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Typ)?.Value != "access" ||
+                            !await BrowserAdminAuthentication.ValidateLiveSessionAsync(context.HttpContext, context.Principal,
+                                builder.PublicMountPrefix, options))
+                            context.Fail("Browser access session is no longer valid.");
+                    },
+                    OnChallenge = async context =>
+                    {
+                        var rejected = context.HttpContext.Items.ContainsKey(BrowserAdminAuthentication.RequestRejected);
+                        if (!rejected && context.Request.Headers[HostAdminUi.Header] != "1") return;
+                        context.HandleResponse();
+                        var status = rejected ? 403 : 401;
+                        context.Response.StatusCode = status;
+                        if (!rejected) context.Response.Headers.WWWAuthenticate = "Bearer";
+                        var code = rejected ? "csrf_rejected" : context.AuthenticateFailure is SecurityTokenExpiredException
+                            ? "access_token_expired"
+                            : context.Request.Headers.ContainsKey("Authorization") ? "access_token_invalid" : "access_token_missing";
+                        var problem = new Microsoft.AspNetCore.Mvc.ProblemDetails
+                        {
+                            Status = status, Title = rejected ? "Browser request rejected." : "Access token is required or invalid.",
+                            Type = "urn:hs-sql-agent:auth:" + code
+                        };
+                        problem.Extensions["code"] = code;
+                        problem.Extensions["traceId"] = context.HttpContext.TraceIdentifier;
+                        await context.Response.WriteAsJsonAsync(problem, options: (System.Text.Json.JsonSerializerOptions?)null,
+                            contentType: "application/problem+json", cancellationToken: context.HttpContext.RequestAborted);
+                    },
+                    OnForbidden = async context =>
+                    {
+                        if (context.Request.Headers[HostAdminUi.Header] != "1") return;
+                        var problem = new Microsoft.AspNetCore.Mvc.ProblemDetails
+                        {
+                            Status = 403, Title = "Permission denied.", Type = "urn:hs-sql-agent:auth:permission_denied"
+                        };
+                        problem.Extensions["code"] = "permission_denied";
+                        problem.Extensions["traceId"] = context.HttpContext.TraceIdentifier;
+                        await context.Response.WriteAsJsonAsync(problem, options: (System.Text.Json.JsonSerializerOptions?)null,
+                            contentType: "application/problem+json", cancellationToken: context.HttpContext.RequestAborted);
+                    }
+                };
             })
             .AddCookie(HsSqlAgentAuthenticationSchemes.BrowserSession, cookie =>
             {
@@ -204,7 +256,7 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                 cookie.Cookie.HttpOnly = true;
                 cookie.Cookie.SecurePolicy = CookieSecurePolicy.Always;
                 cookie.Cookie.SameSite = SameSiteMode.Strict;
-                cookie.Cookie.Path = builder.PublicMountPrefix + "/api";
+                cookie.Cookie.Path = builder.PublicMountPrefix + "/api/auth/browser";
                 cookie.SlidingExpiration = false;
                 cookie.ExpireTimeSpan = TimeSpan.FromHours(options.BrowserSessionAbsoluteHours);
                 if (isolatedDataProtectionProvider is not null)
@@ -222,42 +274,17 @@ public static class HsSqlAgentBuiltInAuthServiceExtensions
                 cookie.Events.OnValidatePrincipal = async context =>
                 {
                     var user = context.Principal;
+                    // Only the rotation endpoint passes a previous ID to the
+                    // token service, so it can detect reuse and revoke the family.
+                    // Profile/logout/account-switch require the current cookie.
+                    var rotating = HttpMethods.IsPost(context.Request.Method) &&
+                        context.Request.Path.Equals(builder.MountPrefix + "/api/auth/browser/refresh", StringComparison.OrdinalIgnoreCase);
                     if (!BrowserAdminAuthentication.IsAllowed(context.Request) ||
-                        user?.FindFirst(BrowserAdminAuthentication.MountClaim)?.Value != builder.PublicMountPrefix ||
-                        !int.TryParse(user?.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Sub)?.Value, out var memberId) ||
-                        !int.TryParse(user.FindFirst(AuthService.SecurityVersionClaim)?.Value, out var securityVersion) ||
-                        !Guid.TryParse(user.FindFirst(AuthService.SessionIdClaim)?.Value, out var sessionId))
-                    {
+                        user?.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Typ)?.Value != "refresh" ||
+                        user.FindFirst(BrowserAdminAuthentication.RefreshIdClaim)?.Value is not { Length: > 0 } refreshId ||
+                        !await BrowserAdminAuthentication.ValidateLiveSessionAsync(context.HttpContext, user,
+                            builder.PublicMountPrefix, options, rotating ? null : refreshId))
                         context.RejectPrincipal();
-                        return;
-                    }
-                    var db = context.HttpContext.RequestServices.GetRequiredService<IAuthContext>();
-                    var now = DateTime.UtcNow;
-                    var idleCutoff = now.AddMinutes(-options.BrowserSessionIdleMinutes);
-                    // Check and touch in one durable write. A concurrent request cannot
-                    // resurrect an expired/revoked session or move activity backwards.
-                    var updated = await db.AuthSessions.Where(session =>
-                        session.Id == sessionId && session.MemberId == memberId &&
-                        session.RevokedAt == null && session.ExpiresAt > now &&
-                        session.LastUsedAt > idleCutoff &&
-                        session.Member.IsActive && session.Member.SecurityVersion == securityVersion)
-                        .ExecuteUpdateAsync(setters => setters.SetProperty(session => session.LastUsedAt,
-                            session => session.LastUsedAt < now ? now : session.LastUsedAt),
-                            context.HttpContext.RequestAborted);
-                    if (updated == 1) return;
-
-                    context.RejectPrincipal();
-                    // Observed expiry is terminal, even if an administrator later
-                    // relaxes the idle policy. Recheck expiry in the write so a
-                    // concurrent successful touch cannot be revoked by a stale read.
-                    await db.AuthSessions.Where(session =>
-                        session.Id == sessionId && session.MemberId == memberId &&
-                        session.RevokedAt == null &&
-                        (session.ExpiresAt <= now || session.LastUsedAt <= idleCutoff))
-                        .ExecuteUpdateAsync(setters => setters
-                            .SetProperty(session => session.RevokedAt, now)
-                            .SetProperty(session => session.RevocationReason, "Browser session expired."),
-                            context.HttpContext.RequestAborted);
                 };
             })
             .AddCookie(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge, cookie =>
