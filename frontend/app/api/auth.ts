@@ -17,8 +17,8 @@ export const getBrowserSession = async () =>
 export const signOut = async () => {
   try { await xiorInstance.post("/auth/browser/sign-out"); }
   catch (error: any) {
-    // An already-invalid session is signed out. Network/server errors are not.
-    if (error.response?.status !== 401) throw error;
+    // Only the explicit terminal refresh rejection proves the session is invalid.
+    if (error.response?.status !== 401 || error.response?.data?.code !== "refresh_token_invalid") throw error;
   }
 };
 

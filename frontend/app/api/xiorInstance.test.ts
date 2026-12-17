@@ -62,6 +62,20 @@ describe("browser access renewal", () => {
     expect(getAccessToken()).toBe("new-token")
   })
 
+  it("never loops when the renewed token is also rejected", async () => {
+    const fetch = vi.fn(async () => failure(401, "access_token_expired"))
+    await expect(xiorInstanceSession.get("/always-expired", { fetch })).rejects.toThrow()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(getBrowserSession).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not treat an unclassified business 401 as refresh rejection", async () => {
+    const fetch = vi.fn(async () => failure(401, "unknown"))
+    await expect(xiorInstanceSession.get("/unknown", { fetch })).rejects.toThrow()
+    expect(getBrowserSession).not.toHaveBeenCalled()
+    expect(auth.isAuthenticated).toBe(true)
+  })
+
   it("does not refresh or sign out on a permission denial", async () => {
     const fetch = vi.fn(async () => failure(403, "permission_denied"))
     await expect(xiorInstanceSession.get("/denied", { fetch })).rejects.toThrow()

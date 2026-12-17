@@ -395,6 +395,9 @@ uiBuilder.Configuration["Authentication:AllowLoopbackHttp"] = "true";
 uiBuilder.Configuration["Authentication:BrowserSessionIdleMinutes"] = "20";
 uiBuilder.Configuration["Authentication:BrowserSessionAbsoluteHours"] = "8";
 uiBuilder.Configuration["Authentication:BrowserRememberMeDays"] = "7";
+// Keep this long-running package fixture independent of machine speed. A signed
+// already-expired access credential below exercises the real lifetime validator.
+uiBuilder.Configuration["JwtSettings:AccessTokenExpirationMinutes"] = "10";
 uiBuilder.Configuration["JwtSettings:RefreshTokenExpirationDays"] = "30";
 var bearerCutover = DateTimeOffset.UtcNow.AddMinutes(-5);
 uiBuilder.Configuration["JwtSettings:BearerSessionNotBeforeUtc"] = bearerCutover.ToString("O");
@@ -723,6 +726,27 @@ try
                 throw new InvalidOperationException("Refresh cookie authenticated a business API.");
         sessionCookie = await ExchangeBrowserCookieAsync(browserClient, sessionCookie);
         var browserAccess = browserClient.DefaultRequestHeaders.Authorization;
+        // Exercise the actual JWT lifetime validator and recovery endpoint, not a
+        // mocked HTTP error or a wall-clock sleep.
+        var jwtReader = new JwtSecurityTokenHandler();
+        var issuedAccess = jwtReader.ReadJwtToken(browserAccess!.Parameter!);
+        var expiredAccess = new JwtSecurityToken(
+            issuedAccess.Issuer, issuedAccess.Audiences.Single(),
+            issuedAccess.Claims.Where(claim => claim.Type is not ("iss" or "aud" or "exp" or "nbf" or "iat")),
+            DateTime.UtcNow.AddMinutes(-2), DateTime.UtcNow.AddMinutes(-1),
+            new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(new string('U', 64))), SecurityAlgorithms.HmacSha256));
+        browserClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+            "Bearer", jwtReader.WriteToken(expiredAccess));
+        using (var expiredResponse = await browserClient.GetAsync(prefix + "/api/DbManagement"))
+        {
+            if (expiredResponse.StatusCode != HttpStatusCode.Unauthorized)
+                throw new InvalidOperationException("Expired browser access credential was not rejected.");
+            using var expiredProblem = JsonDocument.Parse(await expiredResponse.Content.ReadAsStringAsync());
+            if (expiredProblem.RootElement.GetProperty("code").GetString() != "access_token_expired")
+                throw new InvalidOperationException("Expired access credential did not return its renewal code.");
+        }
+        sessionCookie = await ExchangeBrowserCookieAsync(browserClient, sessionCookie);
+        browserAccess = browserClient.DefaultRequestHeaders.Authorization;
         // The browser-marked access token retains browser cutoff semantics.
         using (var sessionListResponse = await browserClient.GetAsync(prefix + "/api/auth/sessions"))
         {
@@ -1212,6 +1236,9 @@ try
         using var ssoDenied = await browserSso.GetAsync(prefix + "/api/DbManagement");
         if (ssoDenied.StatusCode != HttpStatusCode.Forbidden)
             throw new InvalidOperationException("Browser OIDC identity obtained unintended privileges.");
+        using (var denialProblem = JsonDocument.Parse(await ssoDenied.Content.ReadAsStringAsync()))
+            if (denialProblem.RootElement.GetProperty("code").GetString() != "permission_denied")
+                throw new InvalidOperationException("Permission denial did not return its distinct error code.");
 
         // Enable MFA through the actual account API with a generated TOTP, then
         // complete the next SSO login with a real recovery code.

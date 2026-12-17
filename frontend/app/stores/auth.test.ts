@@ -61,6 +61,22 @@ describe("Browser Cookie session store", () => {
     expect(await auth.restore()).toBe(true)
   })
 
+  it.each([401, 403, 503])("does not classify HTTP %i without the terminal refresh code as logout", async status => {
+    const failure = { response: { status, data: { code: "unclassified_failure" } } }
+    vi.mocked(getBrowserSession).mockRejectedValueOnce(failure)
+    await expect(auth.restore()).rejects.toEqual(failure)
+    expect(auth.refreshRejected).toBe(false)
+    expect(auth.isAuthenticated).toBe(false)
+  })
+
+  it("rejects an unexpected identity change while renewing the current session", async () => {
+    await auth.restore()
+    vi.mocked(getBrowserSession).mockResolvedValueOnce({ ...session, sessionId: "different-session", userId: 99 })
+    await expect(auth.restore()).rejects.toThrow("Browser identity changed during refresh")
+    expect(auth.userId).toBeNull()
+    expect(auth.permissions).toEqual([])
+  })
+
   it("does not restore an in-flight session response after clearing the identity", async () => {
     let resolve!: (value: typeof session) => void
     vi.mocked(getBrowserSession).mockImplementation(() => new Promise(done => { resolve = done }))
