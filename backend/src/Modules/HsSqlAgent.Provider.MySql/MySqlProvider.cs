@@ -310,4 +310,26 @@ public class MySqlProvider : SqlProviderBase, IProviderConnectionMetadataReader,
             throw new Exception($"Error getting unique keys: {ex.Message}, please try again !!");
         }
     }
+
+    public static async Task PinSchemaAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string schema,
+        string table,
+        CancellationToken cancellationToken)
+    {
+        RequireTransactionConnection(connection, transaction);
+        // MySQL's normal table reference takes a shared metadata lock (MDL),
+        // retained for the current explicit transaction. NEVER use LOCK TABLES:
+        // that statement can implicitly commit the already-approved DML transaction.
+        static string Quote(string identifier) =>
+            "`" + identifier.Replace("`", "``", StringComparison.Ordinal) + "`";
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText =
+            $"SELECT 1 FROM {Quote(schema)}.{Quote(table)} LIMIT 1";
+        await command.ExecuteScalarAsync(cancellationToken);
+    }
+
 }

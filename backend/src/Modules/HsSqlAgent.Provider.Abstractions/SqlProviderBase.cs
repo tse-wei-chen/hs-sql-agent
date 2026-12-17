@@ -57,6 +57,18 @@ public abstract class SqlProviderBase :
         }
     }
 
+    /// <summary>
+    /// Native transaction-bound operations must never use a detached or foreign transaction.
+    /// </summary>
+    protected static void RequireTransactionConnection(DbConnection connection, DbTransaction transaction)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (connection.State != System.Data.ConnectionState.Open
+            || !ReferenceEquals(transaction.Connection, connection))
+            throw new InvalidOperationException("Native schema pin requires an open connection and its active transaction.");
+    }
+
     public abstract string BuildConnectionString(BuildDbConnectionModelBase model);
     public abstract DbConnection CreateConnection(string? connectionString);
     public abstract Task<List<string>> GetSchemasAsync(string connectionString, CancellationToken cancellationToken = default);

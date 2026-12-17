@@ -119,6 +119,33 @@ public sealed class SqlCoreScriptFrontendTests
     }
 
     [Fact]
+    public void Script_PostgresRoutineDefaultLiteralDoesNotProveQuotedBody()
+    {
+        const string sql = "CREATE FUNCTION app.f(p text DEFAULT 'x') RETURNS integer " +
+                           "LANGUAGE SQL BEGIN ATOMIC SELECT 1; SELECT 2; END; SELECT 3;";
+        var script = SqlCoreFacade.ParseScript(sql, SqlAgentToolType.Postgres, TestContext.Current.CancellationToken);
+
+        var statement = Assert.Single(script.Statements);
+        Assert.Equal(SqlScriptStatementKind.Procedural, statement.Kind);
+        Assert.Equal(SqlScriptParseStatus.Unsupported, statement.Status);
+        Assert.Contains("SELECT 2; END; SELECT 3", statement.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Script_PostgresQuotedRoutineBodyKeepsFollowingStatementIndependent()
+    {
+        const string sql = "CREATE FUNCTION app.f(p text DEFAULT 'x') RETURNS integer " +
+                           "LANGUAGE SQL AS $$SELECT 1;$$; SELECT 3;";
+        var script = SqlCoreFacade.ParseScript(sql, SqlAgentToolType.Postgres, TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, script.Statements.Count);
+        Assert.Equal(SqlScriptStatementKind.Procedural, script.Statements[0].Kind);
+        Assert.Equal(SqlScriptParseStatus.Unsupported, script.Statements[0].Status);
+        Assert.Equal(SqlScriptParseStatus.Parsed, script.Statements[1].Status);
+        Assert.Equal("SELECT 3", script.Statements[1].Text);
+    }
+
+    [Fact]
     public void Script_CommentsOnlyProduceNoExecutableOrValidatedStatements()
     {
         var script = SqlCoreFacade.ParseScript("/* no SQL; */ -- just a comment", SqlAgentToolType.Postgres, TestContext.Current.CancellationToken);

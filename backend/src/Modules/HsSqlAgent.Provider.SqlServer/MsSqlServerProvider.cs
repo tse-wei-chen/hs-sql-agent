@@ -462,4 +462,40 @@ public class MsSqlServerProvider :
                 IsEnforced: !(bool)first.IS_DISABLED && !(bool)first.IS_HYPOTHETICAL);
         })];
     }
+
+    public static async Task PinSourceExclusiveAsync(
+        DbConnection connection, DbTransaction transaction, string schema, string table,
+        CancellationToken cancellationToken)
+    {
+        RequireTransactionConnection(connection, transaction);
+        static string Quote(string name) => "[" + name.Replace("]", "]]", StringComparison.Ordinal) + "]";
+        await using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandTimeout = 10;
+        cmd.CommandText = $"SELECT TOP (1) 1 FROM {Quote(schema)}.{Quote(table)} WITH (TABLOCKX, HOLDLOCK)";
+        await cmd.ExecuteScalarAsync(cancellationToken);
+    }
+
+    public static async Task PinSchemaAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string schema,
+        string table,
+        CancellationToken cancellationToken)
+    {
+        RequireTransactionConnection(connection, transaction);
+        // SQL Server Sch-S locks used during statement execution are not enough:
+        // they are released at statement completion. TABLOCK + HOLDLOCK retains
+        // a TABLE S lock until commit/rollback, conflicting with DDL's Sch-M.
+        // This may also block other sessions' DML. Strict mode is opt-in.
+        static string Quote(string identifier) =>
+            "[" + identifier.Replace("]", "]]", StringComparison.Ordinal) + "]";
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText =
+            $"SELECT TOP (1) 1 FROM {Quote(schema)}.{Quote(table)} WITH (TABLOCK, HOLDLOCK)";
+        await command.ExecuteScalarAsync(cancellationToken);
+    }
+
 }

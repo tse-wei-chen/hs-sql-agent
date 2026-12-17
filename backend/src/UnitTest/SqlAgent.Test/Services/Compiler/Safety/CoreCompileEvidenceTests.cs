@@ -122,6 +122,31 @@ public sealed class CoreCompileEvidenceTests
     }
 
     [Fact]
+    public void CapturedSessionFacts_KeepCompileEvidenceStableAfterCallerMutation()
+    {
+        var modes = new HashSet<string> { "ANSI_QUOTES" };
+        var settings = new Dictionary<string, string> { ["CONCAT_NULL_YIELDS_NULL"] = "ON" };
+        var source = new SqlProviderCapabilityProfile(SqlAgentToolType.MySQL, new Version(8, 4), modes);
+        var target = new SqlProviderCapabilityProfile(SqlAgentToolType.MsSqlServer, new Version(13, 0),
+            new HashSet<string>(), settings);
+        CompiledSqlCommand Compile() => SqlCoreFacade.CompileQuery(
+            "SELECT 1", SqlAgentToolType.MySQL, SqlAgentToolType.MsSqlServer,
+            new SqlPlanValidationContext("immutable-session-facts-v1"), new SqlExecutionPlanPolicy(),
+            source, target);
+
+        var before = Compile();
+        modes.Clear();
+        modes.Add("PIPES_AS_CONCAT");
+        settings["CONCAT_NULL_YIELDS_NULL"] = "OFF";
+        var after = Compile();
+
+        Assert.Equal(before.PlanFingerprint, after.PlanFingerprint);
+        Assert.Equal(before.CompileEvidence!.EvidenceFingerprint, after.CompileEvidence!.EvidenceFingerprint);
+        Assert.Equal("ANSI_QUOTES", Assert.Single(after.CompileEvidence.SourceProfile.SessionModes));
+        Assert.Equal("ON", Assert.Single(after.CompileEvidence.TargetProfile.SessionSettings).Value);
+    }
+
+    [Fact]
     public void MergeCompile_RecordsExplicitConflictTargetAssurance()
     {
         var parsed = CoreSqlTextParser.ParseDml(MergeSql, SqlAgentToolType.MsSqlServer);

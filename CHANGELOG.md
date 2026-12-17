@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.3.0] - Unreleased
+
+### SQL compiler and capabilities
+
+- Consume the published `HsSqlCore.Compiler` 0.3.0 package with the existing `HsSqlAgent.SqlCore` CLR assembly and namespaces. No local compiler project or additional package is required.
+- Extend proven date-valued SQL Server, Oracle and Firebird calendar mappings (ISO week/year, weekdays, day-of-year and quarter as supported per dialect). Preserve independent source grammar, version and operand fences.
+- Support bounded MySQL native `INTERSECT ALL` / `EXCEPT ALL` with explicit 8.0.31+ profiles, and MySQL JSON unquoted arrow extraction for modeled constant paths with explicit 5.7.13+ source/target profiles. SQLite gains conditional standalone index removal and bounded mutation target alias/CTE forms. PostgreSQL quoted routine and DO script boundaries are corrected; procedural analysis is not execution permission.
+- Align the downstream capability matrix, negative grammar tests, immutable policy/profile tests, compile evidence and SQLite live-proof tests with the released Core. Capability additions do not bypass Agent tool enablement, authorization, approval or native runtime support.
+
+### Provider runtime and schema safety
+
+- Provider.Abstractions owns native server-version identity parsing and unique-constraint error classification. PostgreSQL, MySQL, Oracle and SQL Server own their native transaction-bound schema pinning; the host retains orchestration and same-connection/transaction checks.
+- SQLite native DML planning metadata and DDL definition reads explicitly target main and refuse TEMP table/view shadows or TEMP triggers for the requested table, including transaction-enlisted freshness checks. The SQLite provider owns catalog I/O; Agent retains digest framing, freshness decisions and approval orchestration.
+- Core captures caller-owned table policy and session fact collections at construction and rejects incompatible live-key proof/snapshot combinations. Existing public CLR compatibility contracts remain available; no new driver or shared-contract package is introduced.
+
+### Upgrade and operational compatibility
+
+- Rebuild validation contexts and capability profiles after policy/fact changes. Do not reuse pending previews or approvals across an unverified compiler upgrade: drain or reissue them, and reconcile unknown transaction outcomes before deploying. Changed compile evidence (including Oracle NLS_SORT when declared) may change fingerprints.
+- Existing runtime connection, authorization, approval and transaction responsibilities remain in Agent. The four default metadata/query tools and opt-in mutation/schema tools are unchanged by this integration. No new Admin Store schema migration is introduced by these changes.
+- See the [Core 0.3.0 release migration contract](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/RELEASE-COMPATIBILITY.md) and [architecture map](docs/architecture-map.md). Stable Agent publication still requires the existing complete release evidence gate.
+
 ## [3.2.1] - Unreleased
 
 ### SQL compiler dependency

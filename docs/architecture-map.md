@@ -44,7 +44,7 @@ flowchart TD
 | Hosting | Server, Common, Approvals.Webhook | [StandardHostExtensions](../backend/src/Modules/HsSqlAgent.Hosting/HsSqlAgentStandardHostExtensions.cs) |
 | Server | 15: Common, Infrastructure, Admin, Auth, both migration projects, Approvals.Abstractions, Provider.Abstractions, six Providers, SqlAgent.Service | [Server.csproj](../backend/src/Modules/HsSqlAgent.Server/HsSqlAgent.Server.csproj), [Runtime registration](../backend/src/Modules/HsSqlAgent.Server/Extensions/HsSqlAgentRuntimeServiceExtensions.cs) |
 | SqlAgent.Service | Common, Provider.Abstractions, six Providers | [SqlAgent.Service.csproj](../backend/src/Modules/SqlAgent.Service/SqlAgent.Service.csproj), [Core/Execution](../backend/src/Modules/SqlAgent.Service/Core/Execution) |
-| HsSqlCore.Compiler (external package) | Version pinned in [Directory.Packages.props](../backend/Directory.Packages.props) | [HsSqlCore.Compiler.fsproj](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/HsSqlCore.Compiler.fsproj), [Facade.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/Facade.fs) |
+| HsSqlCore.Compiler (external package) | Version pinned in [Directory.Packages.props](../backend/Directory.Packages.props) | [HsSqlCore.Compiler.fsproj](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/HsSqlCore.Compiler.fsproj), [Facade.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/Api/Facade.fs) |
 | Six Providers | Provider.Abstractions (each) | [Provider.Abstractions](../backend/src/Modules/HsSqlAgent.Provider.Abstractions), [PostgreSql example](../backend/src/Modules/HsSqlAgent.Provider.PostgreSql) |
 | Provider.Abstractions | None | [Provider.Abstractions.csproj](../backend/src/Modules/HsSqlAgent.Provider.Abstractions/HsSqlAgent.Provider.Abstractions.csproj) |
 | Approvals.Webhook | Approvals.Abstractions | [Webhook](../backend/src/Modules/HsSqlAgent.Approvals.Webhook) |
@@ -197,16 +197,16 @@ Inspect the provider implementation and its physical tests before changing it.
 
 ## 4. Compiler and runtime are distinct authorities
 
-Start at [Facade.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/Facade.fs)
+Start at [Facade.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/Api/Facade.fs)
 for ParseScript, AnalyzeScript, CompileQuery, CompileDml, CompileDdl and
 CompileDdlBatch entry points. Parsing and analysis are not execution approval.
 
-For query and mutation compilation, [RewritePipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RewritePipeline.fs)
-dispatches statement intent; [RewriteQueryPipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RewriteQueryPipeline.fs)
-and [RewriteMutationPipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RewriteMutationPipeline.fs)
+For query and mutation compilation, [Pipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/Pipeline/Pipeline.fs)
+dispatches statement intent; [QueryPipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/Pipeline/QueryPipeline.fs)
+and [MutationPipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/Pipeline/MutationPipeline.fs)
 expose typed bind, normalize, validate, authorize and render transitions.
 The compiler file order in HsSqlCore.Compiler.fsproj is significant in F#.
-Read [RELEASE-COMPATIBILITY.md](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RELEASE-COMPATIBILITY.md)
+Read [RELEASE-COMPATIBILITY.md](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/RELEASE-COMPATIBILITY.md)
 before deleting a compatibility API. File prefixes alone do not prove dead code.
 
 Separate the following questions when diagnosing a SQL rejection:
@@ -215,17 +215,17 @@ Separate the following questions when diagnosing a SQL rejection:
 - Is compilation/lowering supported for the verified target?
 - Does the Host grant this operation and satisfy its physical execution policy?
 
-The View JOIN graph proof is owned by `RewriteViewJoinProof.fs`: both repeated
+The View JOIN graph proof is owned by `Analysis/ViewJoinProof.fs`: both repeated
 FROM instances and distinct-relation multi-USING graphs use one stage-local
 binding, comparison, null-extension and physical-lineage algorithm. The Script
 analyzer retains Catalog coordination and final projection; simple legacy JOIN
 paths retain their existing contract. FROM instance identity is not a physical
 Catalog relation identity.
 
-DML cardinality and physical target proof is owned by `RewriteDmlCardinalityProof.fs`.
+DML cardinality and physical target proof is owned by `Analysis/DmlCardinalityProof.fs`.
 SQLite and SQL Server share the bounded singleton CTE traversal, not provider-specific
 name or shape rules. Live key assurance stays provider-local and unchanged; pipeline
-ordering, policy checks and diagnostic stages remain in `RewriteStages.fs`.
+ordering, policy checks and diagnostic stages remain in `Pipeline/Stages.fs`.
 
 The public CLR single-statement and batch parsers share source-profile validation.
 Batch splitting uses the same base lexical semantics as the core facade; script-only
@@ -282,3 +282,52 @@ For every subsequent convergence PR: identify the behavior owner, demonstrate
 the current overlap or ambiguity, preserve security/compatibility contracts,
 and run the existing relevant tests. Add tests only for a demonstrated gap.
 Do not turn this map into another runtime layer or a duplicate capability registry.
+
+## Provider / compiler boundary follow-up (R0, R4)
+
+Boundary review baseline: `ca2aa808e28465e26244497ed735b6c91a358d3f` (develop); compiler dependency at that baseline was pinned to
+`HsSqlCore.Compiler` 0.2.0 in Directory.Packages.props. This is a targeted baseline,
+not an exhaustive public API or performance audit.
+
+| Responsibility | Current / intended owner |
+| --- | --- |
+| Driver server-version identity and parsing | Provider.Abstractions (`ProviderServerVersion`) |
+| Compiler target profile construction and execution-time exact version comparison | SqlAgent.Service (`RuntimeServerProfileVerifier`) |
+| Static dialect capability rules and SQL semantic proof | HsSqlCore.Compiler |
+| Native catalog metadata and transaction primitives | Concrete provider / Provider.Abstractions |
+| Approval, execution orchestration and live revalidation | Agent |
+
+The runtime version helper reads the caller's open connection; it does not open
+connections, run catalog queries, grant execution authority, or assert a feature is
+supported. The exact normalized identity remains separate from the parsed Version.
+
+Known boundary debt: Provider.Abstractions references the compiler package for
+legacy enum/model contracts. The independent compiler also contains existing live
+SQLite and SQL Server key assurance APIs in Contracts/ClrContracts.fs (including
+catalog I/O and SQL Server transaction-bound locks). Do not remove these or
+replace them with caller-asserted facts: migration needs a compatible trusted
+evidence boundary and real-database parity tests. Shared package extraction and
+public type relocation are deferred until that compatibility/release review.
+
+
+## Core 0.3.0 downstream integration
+
+The Agent consumes the released [HsSqlCore.Compiler 0.3.0](https://www.nuget.org/packages/HsSqlCore.Compiler/0.3.0)
+rather than a local project reference. The authoritative SQL capability and
+behavior changes are in the upstream [release migration contract](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/RELEASE-COMPATIBILITY.md).
+Existing downstream compiler contract cases follow the published behavior;
+source grammar restrictions and host authorization remain independent.
+
+SQLite native DML metadata explicitly reads main. TEMP shadows and TEMP
+triggers targeting the requested table refuse a planning snapshot and DDL
+definition observations, including in the held commit transaction. Native DDL
+reads belong to SqliteProvider; Agent retains the existing schema digest
+framing, fingerprint, freshness decision and approval orchestration. No new
+database round trip is introduced in these reads. The legacy live assurance
+factories are retained by Core; no parallel proof minting API is added.
+
+Before deployment, drain or reissue pending previews/approvals and reconcile
+unknown outcomes; don't reuse approval evidence across an unverified compiler
+upgrade. Existing runtime checks, provider drivers, transaction policies,
+tool defaults and approval stores remain unchanged. Core 0.3.0 captures policy
+and capability collections at construction; rebuild contexts when inputs change.

@@ -47,7 +47,7 @@ public sealed class SqlCoreSundayZeroWeekdayContractTests
     [InlineData(SqlAgentToolType.Firebird, SqlCapabilityStatus.Supported)]
     [InlineData(SqlAgentToolType.MySQL, SqlCapabilityStatus.Supported)]
     [InlineData(SqlAgentToolType.Sqlite, SqlCapabilityStatus.Supported)]
-    [InlineData(SqlAgentToolType.Oracle, SqlCapabilityStatus.Rejected)]
+    [InlineData(SqlAgentToolType.Oracle, SqlCapabilityStatus.Supported)]
     public void SundayZeroWeekdayCapability_ExposesCompilerContract(
         SqlAgentToolType provider, SqlCapabilityStatus expected)
     {

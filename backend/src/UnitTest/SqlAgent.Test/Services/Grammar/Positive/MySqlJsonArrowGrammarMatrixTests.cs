@@ -72,9 +72,9 @@ public sealed class MySqlJsonArrowGrammarMatrixTests
         {
             yield return
             [
-                $"unquoted-arrow__{context}",
-                Query(context, "payload->>'$.id'"),
-                "json.operator.mysql_unquoted_arrow"
+                $"unquoted-expression-left__{context}",
+                Query(context, "JSON_EXTRACT(payload, '$.root')->>'$.id'"),
+                "json.operator.mysql_arrow"
             ];
             yield return
             [
