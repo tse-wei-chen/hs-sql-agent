@@ -304,6 +304,10 @@ public class AuthController(
         {
             return await RejectBrowserRefreshAsync();
         }
+        catch (NotSupportedException)
+        {
+            return BrowserAuthProblem(501, "browser_refresh_not_supported", "The configured authentication service does not support browser refresh.");
+        }
 
         var jwt = new JwtSecurityTokenHandler();
         var access = jwt.ReadJwtToken(result.AccessToken!);
