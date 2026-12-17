@@ -214,9 +214,13 @@ try {
         await sibling.getByText("Log out", { exact: true }).click();
         await sibling.waitForURL(at("/login"));
         await invalidated; // BroadcastChannel must clear the first tab without a manual reload.
+        assert.ok(!(await context.cookies()).some(value => value.name.startsWith("hs-sql-agent.browser.")),
+          "logout left the persistent refresh cookie behind");
         // Independent context retains the original cookie, now revoked on the server.
         await restoredPage.reload();
         await restoredPage.waitForURL(at("/login"));
+        assert.ok(!(await restoredContext.cookies()).some(value => value.name.startsWith("hs-sql-agent.browser.")),
+          "terminal refresh rejection left an invalid cookie behind");
         assert.deepEqual(await authKeys(), []);
       } finally { await sibling.close(); }
     } finally { await restoredContext.close(); }
@@ -237,6 +241,8 @@ try {
     await page.getByRole("button", { name: /mounted-ui/i }).click();
     await page.getByText("Log out", { exact: true }).click();
     await page.waitForURL(at("/login"));
+    assert.ok(!(await context.cookies()).some(value => value.name.startsWith("hs-sql-agent.browser.")),
+      "logout left the transient refresh cookie behind");
 
     if (origin.startsWith("https:")) {
       stage = "actual browser SSO authorization and MFA challenge";
@@ -282,6 +288,9 @@ try {
       assert.equal((await invalid).status(), 401);
       await page.getByLabel("Verification code").fill(recovery);
       const valid = verifyResponse();
+      const mfaRefresh = page.waitForResponse(response =>
+        new URL(response.url()).pathname === prefix + "/api/auth/browser/refresh" &&
+        response.request().method() === "POST");
       await page.getByRole("button", { name: "Verify" }).click();
       const verified = await valid;
       assert.equal(verified.status(), 200);
@@ -294,9 +303,18 @@ try {
       assert.ok(remembered?.httpOnly && remembered.secure && remembered.expires > Date.now() / 1000);
       assert.ok(!(await context.cookies()).some(value => value.name.startsWith("hs-sql-agent.mfa.")));
       assert.deepEqual(await authKeys(), []);
-      const deniedAdmin = await page.evaluate(async path =>
-        (await fetch(path, { headers: { "X-HsSqlAgent-Ui": "1" } })).status, dbApi);
-      assert.equal(deniedAdmin, 403, "unmapped SSO identity gained administrator permissions");
+      const refreshed = await mfaRefresh;
+      assert.equal(refreshed.status(), 200);
+      const { accessToken } = await refreshed.json();
+      assert.ok(typeof accessToken === "string" && accessToken.length > 0);
+      const denial = await page.evaluate(async ({ path, token }) => {
+        const response = await fetch(path, {
+          headers: { "X-HsSqlAgent-Ui": "1", Authorization: "Bearer " + token },
+        });
+        return { status: response.status, code: (await response.json()).code };
+      }, { path: dbApi, token: accessToken });
+      assert.equal(denial.status, 403, "unmapped SSO identity must be authenticated but not authorized");
+      assert.equal(denial.code, "permission_denied");
     }
   } else {
     stage = "anonymous host deep link";

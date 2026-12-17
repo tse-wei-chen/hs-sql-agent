@@ -1038,6 +1038,11 @@ try
         using var logout = await browserClient.PostAsync(browserPath + "/sign-out", null);
         if (logout.StatusCode != HttpStatusCode.NoContent)
             throw new InvalidOperationException("Browser logout did not succeed.");
+        if (!logout.Headers.TryGetValues("Set-Cookie", out var deletedCookies) ||
+            !deletedCookies.Any(value => value.StartsWith("hs-sql-agent.browser.", StringComparison.Ordinal) &&
+                value.Contains("path=" + prefix + "/api/auth/browser;", StringComparison.OrdinalIgnoreCase) &&
+                value.Contains("expires=", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Browser logout did not delete the scoped refresh cookie.");
         using var replayed = await browserClient.GetAsync(browserPath + "/session");
         if (replayed.StatusCode != HttpStatusCode.Unauthorized)
             throw new InvalidOperationException("Revoked browser cookie was replayable.");

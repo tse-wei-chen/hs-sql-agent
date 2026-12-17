@@ -80,10 +80,6 @@ const submit = async (values: any) => {
           <input v-model="rememberMe" type="checkbox" class="size-4 accent-primary" />
           Remember me
         </label>
-        <p class="text-muted-foreground text-xs">
-          Keep this session across browser restarts, subject to the server's idle and expiry limits.
-          Reloading a page does not require Remember me.
-        </p>
         <NuxtLink to="/forgot-password" class="text-right text-sm text-primary hover:underline">Forgot password?</NuxtLink>
 
         <UIField>

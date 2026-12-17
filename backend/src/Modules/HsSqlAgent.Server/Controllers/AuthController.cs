@@ -268,6 +268,14 @@ public class AuthController(
         return new ObjectResult(problem) { StatusCode = status, ContentTypes = { "application/problem+json" } };
     }
 
+    private async Task<IActionResult> RejectBrowserRefreshAsync()
+    {
+        // HttpOnly credentials can only be removed by the server. Do not
+        // clear cookies for CSRF rejection or transient server failures.
+        await HttpContext.SignOutAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
+        return BrowserAuthProblem(401, "refresh_token_invalid", "Browser refresh credential is no longer valid.");
+    }
+
     [HttpPost("browser/refresh")]
     [AllowAnonymous]
     public async Task<IActionResult> BrowserRefreshAsync(CancellationToken cancellationToken)
@@ -284,7 +292,7 @@ public class AuthController(
             !Guid.TryParse(principal.FindFirstValue(AuthService.SessionIdClaim), out var sessionId) ||
             principal.FindFirstValue(BrowserAdminAuthentication.RefreshIdClaim) is not { Length: > 0 } refreshId ||
             ticket.Properties?.ExpiresUtc is not { } expires)
-            return BrowserAuthProblem(401, "refresh_token_invalid", "Browser refresh credential is no longer valid.");
+            return await RejectBrowserRefreshAsync();
 
         AuthResult result;
         try
@@ -294,7 +302,7 @@ public class AuthController(
         }
         catch (UnauthorizedAccessException)
         {
-            return BrowserAuthProblem(401, "refresh_token_invalid", "Browser refresh credential is no longer valid.");
+            return await RejectBrowserRefreshAsync();
         }
 
         var jwt = new JwtSecurityTokenHandler();
@@ -351,10 +359,10 @@ public class AuthController(
         if (!IsBrowserSessionRequest(requireOrigin: true)) return BrowserAuthProblem(403, "csrf_rejected", "Browser request rejected.");
         var ticket = await HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
         if (!ticket.Succeeded || ticket.Principal is null)
-            return BrowserAuthProblem(401, "refresh_token_invalid", "Browser refresh credential is no longer valid.");
+            return await RejectBrowserRefreshAsync();
         HttpContext.User = ticket.Principal;
         if (!TryGetSessionIdentity(out var memberId, out var sessionId))
-            return BrowserAuthProblem(401, "refresh_token_invalid", "Browser refresh credential is no longer valid.");
+            return await RejectBrowserRefreshAsync();
         await authService.RevokeSessionAsync(memberId, sessionId, "Browser session signed out.", cancellationToken);
         await HttpContext.SignOutAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
         await auditService.WriteLogAsync("admin.signout", memberId.ToString(), "success", cancellationToken: cancellationToken);
