@@ -282,3 +282,29 @@ For every subsequent convergence PR: identify the behavior owner, demonstrate
 the current overlap or ambiguity, preserve security/compatibility contracts,
 and run the existing relevant tests. Add tests only for a demonstrated gap.
 Do not turn this map into another runtime layer or a duplicate capability registry.
+
+## Provider / compiler boundary follow-up (R0, R4)
+
+Boundary review baseline: `ca2aa808e28465e26244497ed735b6c91a358d3f` (develop); compiler dependency pinned to
+`HsSqlCore.Compiler` 0.2.0 in Directory.Packages.props. This is a targeted baseline,
+not an exhaustive public API or performance audit.
+
+| Responsibility | Current / intended owner |
+| --- | --- |
+| Driver server-version identity and parsing | Provider.Abstractions (`ProviderServerVersion`) |
+| Compiler target profile construction and execution-time exact version comparison | SqlAgent.Service (`RuntimeServerProfileVerifier`) |
+| Static dialect capability rules and SQL semantic proof | HsSqlCore.Compiler |
+| Native catalog metadata and transaction primitives | Concrete provider / Provider.Abstractions |
+| Approval, execution orchestration and live revalidation | Agent |
+
+The runtime version helper reads the caller's open connection; it does not open
+connections, run catalog queries, grant execution authority, or assert a feature is
+supported. The exact normalized identity remains separate from the parsed Version.
+
+Known boundary debt: Provider.Abstractions references the compiler package for
+legacy enum/model contracts. The independent compiler also contains existing live
+SQLite and SQL Server key assurance APIs in Contracts/ClrContracts.fs (including
+catalog I/O and SQL Server transaction-bound locks). Do not remove these or
+replace them with caller-asserted facts: migration needs a compatible trusted
+evidence boundary and real-database parity tests. Shared package extraction and
+public type relocation are deferred until that compatibility/release review.

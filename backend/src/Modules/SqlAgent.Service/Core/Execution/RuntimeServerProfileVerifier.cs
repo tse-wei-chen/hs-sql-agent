@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using HsSqlAgent.Provider.Abstractions;
 
 namespace SqlAgent.Service.Core.Execution;
 
@@ -13,15 +14,8 @@ public static class RuntimeServerProfileVerifier
         SqlAgentToolType provider,
         DbConnection openConnection)
     {
-        ArgumentNullException.ThrowIfNull(openConnection);
-        if (openConnection.State != ConnectionState.Open)
-        {
-            throw new InvalidOperationException(
-                "Verified runtime capability profile requires an open database connection.");
-        }
-
-        var identity = NormalizeIdentity(openConnection.ServerVersion);
-        var serverVersion = ParseServerVersion(identity);
+        var identity = ProviderServerVersion.ReadIdentity(openConnection);
+        var serverVersion = ProviderServerVersion.Parse(identity);
         var targetProfile = serverVersion is null
             ? new SqlProviderCapabilityProfile(provider)
             : new SqlProviderCapabilityProfile(provider, ServerVersion: serverVersion);
@@ -40,7 +34,7 @@ public static class RuntimeServerProfileVerifier
         }
 
         ArgumentNullException.ThrowIfNull(expectedServerVersionIdentity);
-        var actual = NormalizeIdentity(openConnection.ServerVersion);
+        var actual = ProviderServerVersion.ReadIdentity(openConnection);
         if (!string.Equals(actual, expectedServerVersionIdentity, StringComparison.Ordinal))
         {
             throw new InvalidOperationException(
@@ -48,33 +42,4 @@ public static class RuntimeServerProfileVerifier
                 $"(expected='{expectedServerVersionIdentity}', actual='{actual}'). Request a new plan or preview.");
         }
     }
-
-    internal static Version? ParseServerVersion(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return null;
-        var trimmed = value.Trim();
-        if (Version.TryParse(trimmed, out var exact)) return exact;
-
-        for (var start = 0; start < trimmed.Length; start++)
-        {
-            if (!char.IsDigit(trimmed[start])) continue;
-
-            var end = start;
-            while (end < trimmed.Length
-                   && (char.IsDigit(trimmed[end]) || trimmed[end] == '.'))
-            {
-                end++;
-            }
-
-            var candidate = trimmed[start..end].TrimEnd('.');
-            if (Version.TryParse(candidate, out var embedded))
-                return embedded;
-
-            start = end;
-        }
-
-        return null;
-    }
-
-    private static string NormalizeIdentity(string? value) => value?.Trim() ?? string.Empty;
 }
