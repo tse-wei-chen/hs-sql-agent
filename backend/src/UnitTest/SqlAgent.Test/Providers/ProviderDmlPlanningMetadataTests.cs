@@ -103,6 +103,34 @@ public sealed class ProviderDmlPlanningMetadataTests
         await transaction.RollbackAsync(TestContext.Current.CancellationToken);
     }
 
+    [Theory]
+    [InlineData("CREATE TEMP TABLE users (id INTEGER PRIMARY KEY)", true)]
+    [InlineData("CREATE TEMP VIEW users AS SELECT 1 AS id", false)]
+    [InlineData("CREATE TEMP TRIGGER shadow AFTER INSERT ON main.users BEGIN SELECT 1; END", true)]
+    public async Task SqlitePlanningAndDefinitionReads_RejectUnattestedTempObjects(
+        string tempDdl, bool includeColumns)
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(token);
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT); " + tempDdl;
+            await command.ExecuteNonQueryAsync(token);
+        }
+
+        var provider = new SqliteProvider();
+        Assert.Empty(await provider.GetDmlPlanningMetadataAsync(
+            connection, null, "users", includeColumns, cancellationToken: token));
+        Assert.Empty(await SqliteProvider.ReadDmlDefinitionsAsync(connection, null, "users", token));
+        await using var transaction = await connection.BeginTransactionAsync(token);
+        Assert.Empty(await provider.GetDmlPlanningMetadataInTransactionAsync(
+            connection, transaction, null, "users", includeColumns, cancellationToken: token));
+        Assert.Empty(await SqliteProvider.ReadDmlDefinitionsAsync(
+            connection, transaction, "users", token));
+        await transaction.RollbackAsync(token);
+    }
+
     [Fact]
     public async Task SqliteSnapshot_WithoutColumnsStillResolvesPhysicalTarget()
     {
