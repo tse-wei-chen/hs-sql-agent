@@ -121,15 +121,21 @@ try {
     assert.deepEqual(await authKeys(), [], "web storage contains authentication artifacts");
     const cookie = (await context.cookies()).find(value => value.name.startsWith("hs-sql-agent.browser."));
     assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === "Strict");
-    assert.equal(cookie.path, prefix + "/api");
+    assert.equal(cookie.path, prefix + "/api/auth/browser");
     assert.ok(cookie.expires > Date.now() / 1000, "Remember Me did not persist the cookie");
     const headers = await (await response).request().allHeaders();
-    assert.equal(headers.authorization, undefined);
+    assert.ok(headers.authorization?.startsWith("Bearer "), "business API omitted the memory access token");
+    assert.ok(!(headers.cookie ?? "").includes(cookie.name), "refresh cookie reached a business API");
     assert.equal(headers["x-hssqlagent-ui"], "1");
     assert.ok(!(await page.evaluate(() => document.cookie)).includes(cookie.name));
     const reload = dbResponse();
+    const refreshOnReload = page.waitForResponse(response => response.url() === origin + prefix + "/api/auth/browser/refresh");
     await page.reload();
     await checkDatabasePage(reload);
+    const renewed = await refreshOnReload;
+    assert.equal(renewed.status(), 200, "reload did not exchange the refresh cookie");
+    const renewedBody = await renewed.json();
+    assert.ok(typeof renewedBody.accessToken === "string" && !("refreshToken" in renewedBody));
     assert.deepEqual(await authKeys(), []);
 
     // A quiet page must not silently keep the durable idle deadline alive.
@@ -193,6 +199,12 @@ try {
       const restoredPage = await restoredContext.newPage();
       await restoredPage.goto(at(databases));
       await visible(restoredPage.getByText("Registered Database Connections", { exact: true }));
+      // A copied storage snapshot represents a restart, not two independent
+      // clients entitled to reuse the same rotating credential. Transfer only
+      // the newly rotated cookie back before exercising same-context tabs.
+      const rotated = (await restoredContext.cookies()).find(value => value.name.startsWith("hs-sql-agent.browser."));
+      assert.ok(rotated);
+      await context.addCookies([rotated]);
       const sibling = await context.newPage();
       try {
         await sibling.goto(at(databases));

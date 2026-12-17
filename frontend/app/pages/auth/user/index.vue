@@ -32,19 +32,10 @@ import {
 } from "~/api/role";
 import { toast } from "vue-sonner"
 import { useForm } from "vee-validate";
+import { useAuthStore } from "@/stores/auth";
 
-const currentUserId = (() => {
-  try {
-    const token = localStorage.getItem("accessToken");
-    if (!token) return null;
-    const payloadBase64 = token.split(".")[1];
-    if (!payloadBase64) return null;
-    const payload = JSON.parse(atob(payloadBase64));
-    return payload.sub ? Number(payload.sub) : null;
-  } catch {
-    return null;
-  }
-})();
+const auth = useAuthStore();
+const currentUserId = computed(() => auth.userId);
 
 definePageMeta({
   layout: "default",

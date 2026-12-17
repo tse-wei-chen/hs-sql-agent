@@ -71,7 +71,8 @@ public class TokenRevocationMiddleware(RequestDelegate next)
             var now = DateTime.UtcNow;
             // The durable session's creation time survives token rotation.
             // The browser cookie scheme has its own expiry/revocation policy.
-            var cutoff = context.User.Identity?.AuthenticationType == HsSqlAgentAuthenticationSchemes.BrowserSession
+            var cutoff = context.User.Identity?.AuthenticationType == HsSqlAgentAuthenticationSchemes.BrowserSession ||
+                context.User.HasClaim(claim => claim.Type == BrowserAdminAuthentication.MountClaim)
                 ? null
                 : (context.RequestServices?.GetService(typeof(IOptions<JwtSettings>)) as IOptions<JwtSettings>)
                     ?.Value.BearerSessionNotBeforeUtc?.UtcDateTime;

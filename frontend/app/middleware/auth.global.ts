@@ -22,7 +22,7 @@ export default defineNuxtRouteMiddleware(async (to, _from) => {
       to.path === "/forgot-password" || to.path === "/reset-password" || to.path === "/403") return;
   let authenticated: boolean;
   try {
-    authenticated = await auth.restore();
+    authenticated = auth.isAuthenticated || await auth.restore();
   } catch {
     throw createError({
       statusCode: 503,

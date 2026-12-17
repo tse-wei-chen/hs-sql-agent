@@ -95,7 +95,7 @@ public class AuthController(
     }
 
     // Explicit browser-only surface; the existing Bearer API is unchanged.
-    // Only this cookie scheme can authenticate these endpoints.
+    // The cookie is a refresh credential, never a business API access credential.
     [HttpPost("browser/sign-in")]
     [AllowAnonymous]
     public async Task<IActionResult> BrowserSignIn([FromBody] SignInRequest request,
@@ -103,7 +103,7 @@ public class AuthController(
         CancellationToken cancellationToken = default)
     {
         Response.Headers.CacheControl = "no-store";
-        if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
+        if (!IsBrowserSessionRequest(requireOrigin: true)) return BrowserAuthProblem(403, "csrf_rejected", "Browser request rejected.");
 
         return await CompleteBrowserAuthenticationAsync(await SignIn(request), context, rememberMe, cancellationToken);
     }
@@ -115,7 +115,7 @@ public class AuthController(
         CancellationToken cancellationToken = default)
     {
         Response.Headers.CacheControl = "no-store";
-        if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
+        if (!IsBrowserSessionRequest(requireOrigin: true)) return BrowserAuthProblem(403, "csrf_rejected", "Browser request rejected.");
         return await CompleteBrowserAuthenticationAsync(await SignUp(request), context, rememberMe, cancellationToken);
     }
 
@@ -126,7 +126,7 @@ public class AuthController(
         CancellationToken cancellationToken = default)
     {
         Response.Headers.CacheControl = "no-store";
-        if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
+        if (!IsBrowserSessionRequest(requireOrigin: true)) return BrowserAuthProblem(403, "csrf_rejected", "Browser request rejected.");
         return await CompleteBrowserAuthenticationAsync(await ExchangeOidcCodeAsync(request, cancellationToken),
             context, rememberMe, cancellationToken);
     }
@@ -137,7 +137,7 @@ public class AuthController(
         [FromServices] IAuthContext context, CancellationToken cancellationToken)
     {
         Response.Headers.CacheControl = "no-store";
-        if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
+        if (!IsBrowserSessionRequest(requireOrigin: true)) return BrowserAuthProblem(403, "csrf_rejected", "Browser request rejected.");
         var challenge = await HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.BrowserMfaChallenge);
         if (!challenge.Succeeded || challenge.Principal is null) return Unauthorized();
         HttpContext.User = challenge.Principal;
@@ -207,17 +207,12 @@ public class AuthController(
         if (string.IsNullOrEmpty(result.AccessToken) || string.IsNullOrEmpty(result.RefreshToken))
             return Unauthorized();
 
-        // These tokens were generated internally by the existing credential service,
-        // not supplied by the caller. Neither token is returned or put in the cookie.
+        // The protected refresh ticket carries only a session reference and refresh ID.
+        // Neither JWT is returned during the initial browser sign-in.
         var jwt = new JwtSecurityTokenHandler();
         var access = jwt.ReadJwtToken(result.AccessToken);
         var refresh = jwt.ReadJwtToken(result.RefreshToken);
-        var claims = access.Claims.Where(claim =>
-            claim.Type is JwtRegisteredClaimNames.Sub or JwtRegisteredClaimNames.Typ or
-                JwtRegisteredClaimNames.Email or JwtRegisteredClaimNames.UniqueName or ClaimTypes.Role or "role_id" or
-                AuthService.SessionIdClaim or AuthService.SecurityVersionClaim or
-                AuthService.PasswordChangeRequiredClaim or AuthService.MfaEnrollmentRequiredClaim)
-            .Append(new Claim(BrowserAdminAuthentication.MountClaim, BrowserAdminAuthentication.PublicPrefix(HttpContext)));
+        var claims = BrowserRefreshClaims(refresh);
         var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, HsSqlAgentAuthenticationSchemes.BrowserSession));
         if (!int.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Sub), out var memberId) ||
             !int.TryParse(principal.FindFirstValue(AuthService.SecurityVersionClaim), out var securityVersion) ||
@@ -251,7 +246,76 @@ public class AuthController(
         {
             result.UserName, result.Email, result.Roles, result.Permissions,
             requiresMfa = false,
-            requiresPasswordChange = principal.FindFirstValue(AuthService.PasswordChangeRequiredClaim) == "true",
+            requiresPasswordChange = access.Claims.Any(claim => claim.Type == AuthService.PasswordChangeRequiredClaim && claim.Value == "true"),
+            result.RequiresMfaEnrollment
+        });
+    }
+
+    private IEnumerable<Claim> BrowserRefreshClaims(JwtSecurityToken refresh) =>
+        refresh.Claims.Where(claim =>
+            claim.Type is JwtRegisteredClaimNames.Sub or JwtRegisteredClaimNames.Typ or
+                JwtRegisteredClaimNames.Email or JwtRegisteredClaimNames.UniqueName or ClaimTypes.Role or "role_id" or
+                AuthService.SessionIdClaim or AuthService.SecurityVersionClaim or
+                AuthService.PasswordChangeRequiredClaim or AuthService.MfaEnrollmentRequiredClaim)
+            .Append(new Claim(BrowserAdminAuthentication.RefreshIdClaim, refresh.Id))
+            .Append(new Claim(BrowserAdminAuthentication.MountClaim, BrowserAdminAuthentication.PublicPrefix(HttpContext)));
+
+    private ObjectResult BrowserAuthProblem(int status, string code, string title)
+    {
+        var problem = new ProblemDetails { Status = status, Title = title, Type = "urn:hs-sql-agent:auth:" + code };
+        problem.Extensions["code"] = code;
+        problem.Extensions["traceId"] = HttpContext.TraceIdentifier;
+        return new ObjectResult(problem) { StatusCode = status, ContentTypes = { "application/problem+json" } };
+    }
+
+    [HttpPost("browser/refresh")]
+    [AllowAnonymous]
+    public async Task<IActionResult> BrowserRefreshAsync(CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "no-store";
+        if (!IsBrowserSessionRequest(requireOrigin: true))
+            return BrowserAuthProblem(403, "csrf_rejected", "Browser request rejected.");
+
+        var ticket = await HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
+        var principal = ticket.Principal;
+        if (!ticket.Succeeded || principal is null ||
+            principal.FindFirstValue(JwtRegisteredClaimNames.Sub) is not { Length: > 0 } id ||
+            !int.TryParse(principal.FindFirstValue(AuthService.SecurityVersionClaim), out var securityVersion) ||
+            !Guid.TryParse(principal.FindFirstValue(AuthService.SessionIdClaim), out var sessionId) ||
+            principal.FindFirstValue(BrowserAdminAuthentication.RefreshIdClaim) is not { Length: > 0 } refreshId ||
+            ticket.Properties?.ExpiresUtc is not { } expires)
+            return BrowserAuthProblem(401, "refresh_token_invalid", "Browser refresh credential is no longer valid.");
+
+        AuthResult result;
+        try
+        {
+            result = await authService.RefreshBrowserTokenAsync(id, securityVersion, sessionId, refreshId,
+                BrowserAdminAuthentication.PublicPrefix(HttpContext), cancellationToken);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return BrowserAuthProblem(401, "refresh_token_invalid", "Browser refresh credential is no longer valid.");
+        }
+
+        var jwt = new JwtSecurityTokenHandler();
+        var access = jwt.ReadJwtToken(result.AccessToken!);
+        var refresh = jwt.ReadJwtToken(result.RefreshToken!);
+        await HttpContext.SignInAsync(HsSqlAgentAuthenticationSchemes.BrowserSession,
+            new ClaimsPrincipal(new ClaimsIdentity(BrowserRefreshClaims(refresh), HsSqlAgentAuthenticationSchemes.BrowserSession)),
+            new AuthenticationProperties
+            {
+                IsPersistent = ticket.Properties!.IsPersistent,
+                AllowRefresh = false,
+                ExpiresUtc = expires
+            });
+        return Ok(new
+        {
+            result.AccessToken,
+            userId = int.Parse(id, System.Globalization.CultureInfo.InvariantCulture),
+            sessionId,
+            result.UserName, result.Email, result.Roles, result.Permissions,
+            requiresMfa = false,
+            requiresPasswordChange = access.Claims.Any(claim => claim.Type == AuthService.PasswordChangeRequiredClaim && claim.Value == "true"),
             result.RequiresMfaEnrollment
         });
     }
@@ -280,12 +344,17 @@ public class AuthController(
     }
 
     [HttpPost("browser/sign-out")]
-    [BrowserSessionAuthorize]
+    [AllowAnonymous]
     public async Task<IActionResult> BrowserSignOutAsync(CancellationToken cancellationToken)
     {
         Response.Headers.CacheControl = "no-store";
-        if (!IsBrowserSessionRequest(requireOrigin: true)) return StatusCode(StatusCodes.Status403Forbidden);
-        if (!TryGetSessionIdentity(out var memberId, out var sessionId)) return Unauthorized();
+        if (!IsBrowserSessionRequest(requireOrigin: true)) return BrowserAuthProblem(403, "csrf_rejected", "Browser request rejected.");
+        var ticket = await HttpContext.AuthenticateAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
+        if (!ticket.Succeeded || ticket.Principal is null)
+            return BrowserAuthProblem(401, "refresh_token_invalid", "Browser refresh credential is no longer valid.");
+        HttpContext.User = ticket.Principal;
+        if (!TryGetSessionIdentity(out var memberId, out var sessionId))
+            return BrowserAuthProblem(401, "refresh_token_invalid", "Browser refresh credential is no longer valid.");
         await authService.RevokeSessionAsync(memberId, sessionId, "Browser session signed out.", cancellationToken);
         await HttpContext.SignOutAsync(HsSqlAgentAuthenticationSchemes.BrowserSession);
         await auditService.WriteLogAsync("admin.signout", memberId.ToString(), "success", cancellationToken: cancellationToken);

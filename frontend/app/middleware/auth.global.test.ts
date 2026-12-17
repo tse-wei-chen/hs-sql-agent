@@ -13,6 +13,9 @@ type RouteMiddleware = (to: TestRoute, from: TestRoute) => unknown;
 const navigate = vi.fn((path: string) => path);
 let middleware: RouteMiddleware;
 const session = {
+  accessToken: "short-lived-access",
+  userId: 42,
+  sessionId: "session-42",
   userName: "Operator", email: "operator@example.com", roles: ["Operator"],
   requiresMfa: false, requiresPasswordChange: false, requiresMfaEnrollment: false,
   permissions: [{ permissionId: 1, name: "Role Management", path: "/auth/role",
@@ -35,7 +38,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   navigate.mockClear();
   vi.resetAllMocks();
-  vi.mocked(getBrowserSession).mockRejectedValue({ response: { status: 401 } });
+  vi.mocked(getBrowserSession).mockRejectedValue({ response: { status: 401, data: { code: "refresh_token_invalid" } } });
 });
 afterEach(() => useAuthStore().$dispose());
 afterAll(() => vi.unstubAllGlobals());

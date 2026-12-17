@@ -139,7 +139,13 @@ Release candidate only; no stable package or image has been published for this v
 - The new Compose deployment templates are a different configuration contract from the published v3.1.0 images: initialize or migrate configuration using [deployment instructions](deploy/README.md), not a fresh database. Preserve existing secrets and review trusted forwarding/TLS, allowed hosts and loopback binding before network exposure. The develop templates default to `hs-sql-agent:local`; use the build overlay for exact source or explicitly select a compatible released image. Do not point new templates at v3.1.0.
 - Existing SQL compatibility baselines and the completed v3.1.0 security acceptance remain unchanged. New publication requires separate owner-approved promotion and exact-main CI; passing develop CI does not authorize publication.
 
-### Built-in Admin browser sessions (#710–#717 and prerequisite backend changes)
+### Built-in Admin access/refresh lifecycle correction
+
+- Restore short-lived Bearer Access Tokens in browser memory and rotating refresh credentials in a narrow HttpOnly cookie; App initialization and eligible access failures exchange the cookie. The public Bearer API and host-owned mode remain separate.
+- Distinguish terminal refresh rejection from permission denial and transient verification failures. Automatically retry safe reads at most once, never replay mutations.
+- Preserve fixed absolute and idle deadlines, explicit Remember Me, durable revocation, MFA/SSO and mount/Origin isolation. Existing browser cookies require a fresh login after the protocol migration.
+
+### Built-in Admin browser sessions (#710–#717 and prerequisite backend changes) (superseded by the lifecycle correction above)
 
 - Replace browser JWT storage and automatic refresh interceptors with mount-scoped Secure, HttpOnly, SameSite=Strict cookies and a server-restored, in-memory Pinia identity projection. Login, first-run signup, MFA and OIDC exchange no longer return tokens to the browser UI. Remember Me defaults to off; explicit sign-out and identity changes notify sibling tabs without broadcasting credentials. Legacy browser auth storage for the active mount is cleared; stale requests and overlapping local identity mutations are fenced.
 - Enforce server-side request-idle expiry (30 minutes by default), fixed absolute expiry (12 hours; Remember Me 30 days, both capped by refresh validity), terminal observed expiry/revocation and same-origin UI request boundaries. Keep explicit Bearer, host-owned auth, management keys and MCP keys separate. Optional `JwtSettings:BearerSessionNotBeforeUtc` rejects access and refresh for older Bearer sessions without affecting browser cookies; it is not permanent row revocation. See [upgrade policy](docs/bearer-session-cutover.md).

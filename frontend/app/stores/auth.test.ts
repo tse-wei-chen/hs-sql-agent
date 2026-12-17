@@ -13,6 +13,9 @@ const grants = [{
   actions: [{ actionId: 1, code: "view", name: "View" }],
 }]
 const session = {
+  accessToken: "short-lived-access",
+  userId: 42,
+  sessionId: "session-42",
   userName: "Operator", email: "operator@example.com", permissions: grants,
   roles: ["Operator"], requiresMfa: false, requiresPasswordChange: false,
   requiresMfaEnrollment: false,
@@ -25,6 +28,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   setActivePinia(createPinia())
   auth = useAuthStore()
+  vi.mocked(getBrowserSession).mockResolvedValue(session)
 })
 afterEach(() => auth.$dispose())
 
@@ -44,7 +48,7 @@ describe("Browser Cookie session store", () => {
     vi.mocked(getBrowserSession).mockResolvedValueOnce({ ...session, permissions: [{}] })
     await expect(auth.restore()).rejects.toThrow("Invalid browser session response")
     expect(auth.permissions).toEqual([])
-    vi.mocked(getBrowserSession).mockRejectedValueOnce({ response: { status: 401 } })
+    vi.mocked(getBrowserSession).mockRejectedValueOnce({ response: { status: 401, data: { code: "refresh_token_invalid" } } })
     expect(await auth.restore()).toBe(false)
     expect(auth.isAuthenticated).toBe(false)
   })
@@ -91,10 +95,11 @@ describe("Browser Cookie session store", () => {
     expect(auth.permissions).toEqual([])
   })
 
-  it("signs in with explicit Remember Me and does not expose JWT fields", async () => {
+  it("signs in with explicit Remember Me and exchanges the refresh cookie", async () => {
     vi.mocked(signIn).mockResolvedValue(session)
     expect(await auth.login(" operator@example.com ", "secret", true)).toBe("authenticated")
     expect(signIn).toHaveBeenCalledWith("operator@example.com", "secret", true)
+    expect(getBrowserSession).toHaveBeenCalledTimes(1)
     expect(auth.userName).toBe("Operator")
     expect(auth.permissions).toEqual(grants)
     expect(localStorage.length + sessionStorage.length).toBe(0)
@@ -122,7 +127,7 @@ describe("Browser Cookie session store", () => {
     expect(sessionStorage.length).toBe(0)
   })
 
-  it("registers and exchanges SSO through the same token-free response contract", async () => {
+  it("registers and exchanges SSO through the same cookie refresh contract", async () => {
     vi.mocked(signUp).mockResolvedValue(session)
     expect(await auth.register("operator@example.com", "secret")).toBe(true)
     vi.mocked(exchangeOidcCode).mockResolvedValue({ requiresMfa: true })
