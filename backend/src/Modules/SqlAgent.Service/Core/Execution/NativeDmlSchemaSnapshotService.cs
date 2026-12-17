@@ -1,3 +1,7 @@
+using HsSqlAgent.Provider.PostgreSql;
+using HsSqlAgent.Provider.MySql;
+using HsSqlAgent.Provider.Oracle;
+using HsSqlAgent.Provider.SqlServer;
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
@@ -245,10 +249,10 @@ public sealed class NativeDmlSchemaSnapshotService :
 
             // Pin the source first and the target only when physically distinct.
             // Neither metadata read nor preview-row revalidation may race DDL.
-            await PinMySqlSchemaAsync(
+            await MySqlProvider.PinSchemaAsync(
                 connection, transaction, sourceParts[0], sourceParts[1], cancellationToken);
             if (mysqlDualSource)
-                await PinMySqlSchemaAsync(
+                await MySqlProvider.PinSchemaAsync(
                     connection, transaction, targetParts[0], targetParts[1], cancellationToken);
 
             var verified = new List<SqlSchemaSnapshot>(expectedSnapshot.Tables.Count);
@@ -301,7 +305,7 @@ public sealed class NativeDmlSchemaSnapshotService :
             foreach (var name in lockTables)
             {
                 var lockParts = name.Split('.');
-                await PinMsSqlServerSourceExclusiveAsync(
+                await MsSqlServerProvider.PinSourceExclusiveAsync(
                     connection, transaction, lockParts[0], lockParts[1], cancellationToken);
             }
             // With self-source, reattest one actual table and hold one X lock.
@@ -340,7 +344,7 @@ public sealed class NativeDmlSchemaSnapshotService :
 
             // Self-source proof must block all concurrent source writers BEFORE
             // the first catalog read / SERIALIZABLE snapshot is established.
-            await PinPostgresInsertSelectAsync(
+            await PostgresProvider.PinInsertSelectAsync(
                 connection, transaction, expectedTable, expectedTable, cancellationToken);
             var selfSourceMetadata = await ForProvider(provider).Commit.GetDmlPlanningMetadataInTransactionAsync(
                 connection, transaction, names[0], names[1], includeColumns: true,
@@ -373,7 +377,7 @@ public sealed class NativeDmlSchemaSnapshotService :
             // Conflicts with concurrent ROW EXCLUSIVE writes. NOWAIT fails
             // closed instead of waiting on a writer with an older snapshot.
             // Lock the target too, preventing DDL replacement until commit.
-            await PinPostgresInsertSelectAsync(
+            await PostgresProvider.PinInsertSelectAsync(
                 connection, transaction, tables[1].Name, tables[0].Name, cancellationToken);
             var verified = new List<SqlSchemaSnapshot>(2);
             var nativeReaders = ForProvider(provider);
@@ -441,19 +445,19 @@ public sealed class NativeDmlSchemaSnapshotService :
         switch (provider)
         {
             case SqlAgentToolType.Postgres:
-                await PinPostgresSchemaAsync(
+                await PostgresProvider.PinSchemaAsync(
                     connection, transaction, schema, table, cancellationToken);
                 break;
             case SqlAgentToolType.MySQL:
-                await PinMySqlSchemaAsync(
+                await MySqlProvider.PinSchemaAsync(
                     connection, transaction, schema, table, cancellationToken);
                 break;
             case SqlAgentToolType.MsSqlServer:
-                await PinMsSqlServerSchemaAsync(
+                await MsSqlServerProvider.PinSchemaAsync(
                     connection, transaction, schema, table, cancellationToken);
                 break;
             case SqlAgentToolType.Oracle:
-                await PinOracleSchemaAsync(
+                await OracleProvider.PinSchemaAsync(
                     connection, transaction, schema, table, cancellationToken);
                 break;
         }
@@ -518,131 +522,6 @@ public sealed class NativeDmlSchemaSnapshotService :
                 matches[0].Table, cancellationToken);
 
         return snapshot?.Sha256;
-    }
-
-    private static async Task PinPostgresInsertSelectAsync(
-        DbConnection connection, DbTransaction transaction, string source, string target,
-        CancellationToken token)
-    {
-        static string QuoteQualified(string physical)
-        {
-            var parts = physical.Split('.');
-            if (parts.Length != 2 || parts.Any(string.IsNullOrWhiteSpace))
-                throw new InvalidOperationException("Unproven PostgreSQL physical table.");
-            return string.Join(".", parts.Select(part =>
-                "\"" + part.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""));
-        }
-        await using var lockSource = connection.CreateCommand();
-        lockSource.Transaction = transaction;
-        lockSource.CommandText =
-            $"LOCK TABLE ONLY {QuoteQualified(source)} IN SHARE ROW EXCLUSIVE MODE NOWAIT";
-        await lockSource.ExecuteNonQueryAsync(token);
-
-        // One physical table is one lock, not two round trips or two proof
-        // identities. The source lock already excludes DDL on that table.
-        if (string.Equals(source, target, StringComparison.Ordinal))
-            return;
-
-        await using var lockTarget = connection.CreateCommand();
-        lockTarget.Transaction = transaction;
-        lockTarget.CommandText =
-            $"LOCK TABLE ONLY {QuoteQualified(target)} IN ACCESS SHARE MODE NOWAIT";
-        await lockTarget.ExecuteNonQueryAsync(token);
-    }
-
-    private static async Task PinPostgresSchemaAsync(
-        DbConnection connection,
-        DbTransaction transaction,
-        string schema,
-        string table,
-        CancellationToken cancellationToken)
-    {
-        // Each identifier is a *single catalog-returned name*, never SQL text.
-        // Dot/empty names are already rejected by BuildSnapshot and the caller.
-        static string Quote(string identifier) =>
-            "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
-
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText =
-            $"LOCK TABLE {Quote(schema)}.{Quote(table)} IN ACCESS SHARE MODE";
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    private static async Task PinOracleSchemaAsync(
-        DbConnection connection,
-        DbTransaction transaction,
-        string schema,
-        string table,
-        CancellationToken cancellationToken)
-    {
-        // Oracle dictionary SELECTs do not protect against concurrent ALTER
-        // or DROP: obtain a transaction-held TM row-share table lock first.
-        // ROW SHARE permits concurrent ordinary DML but conflicts with
-        // exclusive DDL locks. NOWAIT turns contested DDL into fail-closed
-        // revalidation rather than an unbounded worker wait.
-        // Quote each *catalog-attested* identifier independently.
-        static string Quote(string identifier) =>
-            "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
-
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText =
-            $"LOCK TABLE {Quote(schema)}.{Quote(table)} IN ROW SHARE MODE NOWAIT";
-        await command.ExecuteNonQueryAsync(cancellationToken);
-    }
-
-    private static async Task PinMySqlSchemaAsync(
-        DbConnection connection,
-        DbTransaction transaction,
-        string schema,
-        string table,
-        CancellationToken cancellationToken)
-    {
-        // MySQL's normal table reference takes a shared metadata lock (MDL),
-        // retained for the current explicit transaction. NEVER use LOCK TABLES:
-        // that statement can implicitly commit the already-approved DML transaction.
-        static string Quote(string identifier) =>
-            "`" + identifier.Replace("`", "``", StringComparison.Ordinal) + "`";
-
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText =
-            $"SELECT 1 FROM {Quote(schema)}.{Quote(table)} LIMIT 1";
-        await command.ExecuteScalarAsync(cancellationToken);
-    }
-
-    private static async Task PinMsSqlServerSourceExclusiveAsync(
-        DbConnection connection, DbTransaction transaction, string schema, string table,
-        CancellationToken cancellationToken)
-    {
-        static string Quote(string name) => "[" + name.Replace("]", "]]", StringComparison.Ordinal) + "]";
-        await using var cmd = connection.CreateCommand();
-        cmd.Transaction = transaction;
-        cmd.CommandTimeout = 10;
-        cmd.CommandText = $"SELECT TOP (1) 1 FROM {Quote(schema)}.{Quote(table)} WITH (TABLOCKX, HOLDLOCK)";
-        await cmd.ExecuteScalarAsync(cancellationToken);
-    }
-
-    private static async Task PinMsSqlServerSchemaAsync(
-        DbConnection connection,
-        DbTransaction transaction,
-        string schema,
-        string table,
-        CancellationToken cancellationToken)
-    {
-        // SQL Server Sch-S locks used during statement execution are not enough:
-        // they are released at statement completion. TABLOCK + HOLDLOCK retains
-        // a TABLE S lock until commit/rollback, conflicting with DDL's Sch-M.
-        // This may also block other sessions' DML. Strict mode is opt-in.
-        static string Quote(string identifier) =>
-            "[" + identifier.Replace("]", "]]", StringComparison.Ordinal) + "]";
-
-        await using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText =
-            $"SELECT TOP (1) 1 FROM {Quote(schema)}.{Quote(table)} WITH (TABLOCK, HOLDLOCK)";
-        await command.ExecuteScalarAsync(cancellationToken);
     }
 
     /// <summary>

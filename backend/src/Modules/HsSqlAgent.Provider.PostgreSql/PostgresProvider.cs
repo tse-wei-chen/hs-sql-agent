@@ -320,4 +320,56 @@ public class PostgresProvider : SqlProviderBase, IProviderConnectionMetadataRead
             throw new Exception($"Error getting unique keys: {ex.Message}, please try again !!");
         }
     }
+
+    public static async Task PinInsertSelectAsync(
+        DbConnection connection, DbTransaction transaction, string source, string target,
+        CancellationToken token)
+    {
+        RequireTransactionConnection(connection, transaction);
+        static string QuoteQualified(string physical)
+        {
+            var parts = physical.Split('.');
+            if (parts.Length != 2 || parts.Any(string.IsNullOrWhiteSpace))
+                throw new InvalidOperationException("Unproven PostgreSQL physical table.");
+            return string.Join(".", parts.Select(part =>
+                "\"" + part.Replace("\"", "\"\"", StringComparison.Ordinal) + "\""));
+        }
+        await using var lockSource = connection.CreateCommand();
+        lockSource.Transaction = transaction;
+        lockSource.CommandText =
+            $"LOCK TABLE ONLY {QuoteQualified(source)} IN SHARE ROW EXCLUSIVE MODE NOWAIT";
+        await lockSource.ExecuteNonQueryAsync(token);
+
+        // One physical table is one lock, not two round trips or two proof
+        // identities. The source lock already excludes DDL on that table.
+        if (string.Equals(source, target, StringComparison.Ordinal))
+            return;
+
+        await using var lockTarget = connection.CreateCommand();
+        lockTarget.Transaction = transaction;
+        lockTarget.CommandText =
+            $"LOCK TABLE ONLY {QuoteQualified(target)} IN ACCESS SHARE MODE NOWAIT";
+        await lockTarget.ExecuteNonQueryAsync(token);
+    }
+
+    public static async Task PinSchemaAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string schema,
+        string table,
+        CancellationToken cancellationToken)
+    {
+        RequireTransactionConnection(connection, transaction);
+        // Each identifier is a *single catalog-returned name*, never SQL text.
+        // Dot/empty names are already rejected by BuildSnapshot and the caller.
+        static string Quote(string identifier) =>
+            "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText =
+            $"LOCK TABLE {Quote(schema)}.{Quote(table)} IN ACCESS SHARE MODE";
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
 }

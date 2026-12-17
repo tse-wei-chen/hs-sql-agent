@@ -309,4 +309,29 @@ public class OracleProvider : SqlProviderBase, IProviderConnectionMetadataReader
                 IsEnforced: Convert.ToInt32(first.IS_ENFORCED) != 0);
         })];
     }
+
+    public static async Task PinSchemaAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string schema,
+        string table,
+        CancellationToken cancellationToken)
+    {
+        RequireTransactionConnection(connection, transaction);
+        // Oracle dictionary SELECTs do not protect against concurrent ALTER
+        // or DROP: obtain a transaction-held TM row-share table lock first.
+        // ROW SHARE permits concurrent ordinary DML but conflicts with
+        // exclusive DDL locks. NOWAIT turns contested DDL into fail-closed
+        // revalidation rather than an unbounded worker wait.
+        // Quote each *catalog-attested* identifier independently.
+        static string Quote(string identifier) =>
+            "\"" + identifier.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText =
+            $"LOCK TABLE {Quote(schema)}.{Quote(table)} IN ROW SHARE MODE NOWAIT";
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
 }
