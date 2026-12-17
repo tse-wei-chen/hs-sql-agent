@@ -2,16 +2,16 @@ using System.Collections;
 using System.Data.Common;
 using System.Reflection;
 
-namespace SqlAgent.Service.Core.Execution;
+namespace HsSqlAgent.Provider.Abstractions;
 
 /// <summary>
 /// Only vendor-specific UNIQUE/PRIMARY KEY errors are evidence of a physical
 /// uniqueness constraint. Permission, network, FK, CHECK, trigger and generic
 /// DbException failures MUST NOT pass target-readiness proof.
 /// </summary>
-internal static class DmlTargetUniqueKeyErrors
+public static class ProviderUniqueKeyErrors
 {
-    internal static bool IsUniqueViolation(SqlAgentToolType provider, DbException error)
+    public static bool IsUniqueViolation(SqlAgentToolType provider, DbException error)
     {
         var type = error.GetType().FullName;
         return provider switch
