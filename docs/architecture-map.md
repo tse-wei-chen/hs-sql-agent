@@ -44,7 +44,7 @@ flowchart TD
 | Hosting | Server, Common, Approvals.Webhook | [StandardHostExtensions](../backend/src/Modules/HsSqlAgent.Hosting/HsSqlAgentStandardHostExtensions.cs) |
 | Server | 15: Common, Infrastructure, Admin, Auth, both migration projects, Approvals.Abstractions, Provider.Abstractions, six Providers, SqlAgent.Service | [Server.csproj](../backend/src/Modules/HsSqlAgent.Server/HsSqlAgent.Server.csproj), [Runtime registration](../backend/src/Modules/HsSqlAgent.Server/Extensions/HsSqlAgentRuntimeServiceExtensions.cs) |
 | SqlAgent.Service | Common, Provider.Abstractions, six Providers | [SqlAgent.Service.csproj](../backend/src/Modules/SqlAgent.Service/SqlAgent.Service.csproj), [Core/Execution](../backend/src/Modules/SqlAgent.Service/Core/Execution) |
-| HsSqlCore.Compiler (external package) | Version pinned in [Directory.Packages.props](../backend/Directory.Packages.props) | [HsSqlCore.Compiler.fsproj](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/HsSqlCore.Compiler.fsproj), [Facade.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/Facade.fs) |
+| HsSqlCore.Compiler (external package) | Version pinned in [Directory.Packages.props](../backend/Directory.Packages.props) | [HsSqlCore.Compiler.fsproj](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/HsSqlCore.Compiler.fsproj), [Facade.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/Api/Facade.fs) |
 | Six Providers | Provider.Abstractions (each) | [Provider.Abstractions](../backend/src/Modules/HsSqlAgent.Provider.Abstractions), [PostgreSql example](../backend/src/Modules/HsSqlAgent.Provider.PostgreSql) |
 | Provider.Abstractions | None | [Provider.Abstractions.csproj](../backend/src/Modules/HsSqlAgent.Provider.Abstractions/HsSqlAgent.Provider.Abstractions.csproj) |
 | Approvals.Webhook | Approvals.Abstractions | [Webhook](../backend/src/Modules/HsSqlAgent.Approvals.Webhook) |
@@ -197,16 +197,16 @@ Inspect the provider implementation and its physical tests before changing it.
 
 ## 4. Compiler and runtime are distinct authorities
 
-Start at [Facade.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/Facade.fs)
+Start at [Facade.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/Api/Facade.fs)
 for ParseScript, AnalyzeScript, CompileQuery, CompileDml, CompileDdl and
 CompileDdlBatch entry points. Parsing and analysis are not execution approval.
 
-For query and mutation compilation, [RewritePipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RewritePipeline.fs)
-dispatches statement intent; [RewriteQueryPipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RewriteQueryPipeline.fs)
-and [RewriteMutationPipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RewriteMutationPipeline.fs)
+For query and mutation compilation, [Pipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/Pipeline/Pipeline.fs)
+dispatches statement intent; [QueryPipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/Pipeline/QueryPipeline.fs)
+and [MutationPipeline.fs](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/Pipeline/MutationPipeline.fs)
 expose typed bind, normalize, validate, authorize and render transitions.
 The compiler file order in HsSqlCore.Compiler.fsproj is significant in F#.
-Read [RELEASE-COMPATIBILITY.md](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.1.0/src/HsSqlCore.Compiler/RELEASE-COMPATIBILITY.md)
+Read [RELEASE-COMPATIBILITY.md](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.3.0/src/HsSqlCore.Compiler/RELEASE-COMPATIBILITY.md)
 before deleting a compatibility API. File prefixes alone do not prove dead code.
 
 Separate the following questions when diagnosing a SQL rejection:
@@ -215,17 +215,17 @@ Separate the following questions when diagnosing a SQL rejection:
 - Is compilation/lowering supported for the verified target?
 - Does the Host grant this operation and satisfy its physical execution policy?
 
-The View JOIN graph proof is owned by `RewriteViewJoinProof.fs`: both repeated
+The View JOIN graph proof is owned by `Analysis/ViewJoinProof.fs`: both repeated
 FROM instances and distinct-relation multi-USING graphs use one stage-local
 binding, comparison, null-extension and physical-lineage algorithm. The Script
 analyzer retains Catalog coordination and final projection; simple legacy JOIN
 paths retain their existing contract. FROM instance identity is not a physical
 Catalog relation identity.
 
-DML cardinality and physical target proof is owned by `RewriteDmlCardinalityProof.fs`.
+DML cardinality and physical target proof is owned by `Analysis/DmlCardinalityProof.fs`.
 SQLite and SQL Server share the bounded singleton CTE traversal, not provider-specific
 name or shape rules. Live key assurance stays provider-local and unchanged; pipeline
-ordering, policy checks and diagnostic stages remain in `RewriteStages.fs`.
+ordering, policy checks and diagnostic stages remain in `Pipeline/Stages.fs`.
 
 The public CLR single-statement and batch parsers share source-profile validation.
 Batch splitting uses the same base lexical semantics as the core facade; script-only
