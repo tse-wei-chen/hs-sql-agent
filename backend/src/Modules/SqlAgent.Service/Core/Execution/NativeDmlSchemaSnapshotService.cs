@@ -1,3 +1,7 @@
+using HsSqlAgent.Provider.PostgreSql;
+using HsSqlAgent.Provider.MySql;
+using HsSqlAgent.Provider.Oracle;
+using HsSqlAgent.Provider.SqlServer;
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;

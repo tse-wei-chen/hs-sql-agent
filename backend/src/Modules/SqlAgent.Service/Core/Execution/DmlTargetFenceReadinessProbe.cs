@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Security.Cryptography;
+using HsSqlAgent.Provider.Abstractions;
 
 namespace SqlAgent.Service.Core.Execution;
 
@@ -123,7 +124,7 @@ public sealed class DmlTargetFenceReadinessProbe
                         conflictingEvidence,
                         cancellationToken);
                 }
-                catch (DbException ex) when (DmlTargetUniqueKeyErrors.IsUniqueViolation(provider, ex))
+                catch (DbException ex) when (ProviderUniqueKeyErrors.IsUniqueViolation(provider, ex))
                 {
                     duplicateRejected = true;
                 }
@@ -166,7 +167,7 @@ public sealed class DmlTargetFenceReadinessProbe
                 await ((RelationalDmlTargetExecutionFence)fence).VerifyOpposingKindUniqueAsync(
                     openConnection, transaction, provider, conflictingEvidence, cancellationToken);
             }
-            catch (DbException ex) when (DmlTargetUniqueKeyErrors.IsUniqueViolation(provider, ex))
+            catch (DbException ex) when (ProviderUniqueKeyErrors.IsUniqueViolation(provider, ex))
             {
                 return;
             }
