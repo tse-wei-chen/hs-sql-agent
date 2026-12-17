@@ -143,6 +143,32 @@ public sealed class SqlCoreOracle21SetAllCapabilityTests
     }
 
     [Fact]
+    public void OracleSetAllEvidenceBindsBothDeclaredSortProfilesWithoutLeakingUnrelatedSettings()
+    {
+        var profile = new SqlProviderCapabilityProfile(SqlAgentToolType.Oracle,
+            new Version(21, 0), new HashSet<string>(),
+            new Dictionary<string, string>
+            {
+                ["nls_sort"] = "BINARY",
+                ["password"] = "must-not-enter-compile-evidence"
+            });
+
+        var command = Compile("SELECT id FROM alpha MINUS ALL SELECT id FROM beta",
+            SqlAgentToolType.Oracle, SqlAgentToolType.Oracle, profile, profile);
+        var evidence = Assert.IsType<SqlCompileEvidence>(command.CompileEvidence);
+        foreach (var side in new[] { evidence.SourceProfile, evidence.TargetProfile })
+        {
+            var setting = Assert.Single(side.SessionSettings);
+            Assert.Equal("NLS_SORT", setting.Name);
+            Assert.Equal("BINARY", setting.Value);
+        }
+
+        var identical = Compile("SELECT id FROM alpha MINUS ALL SELECT id FROM beta",
+            SqlAgentToolType.Oracle, SqlAgentToolType.Oracle, Oracle(21), Oracle(21));
+        Assert.Equal(evidence.EvidenceFingerprint, identical.CompileEvidence!.EvidenceFingerprint);
+    }
+
+    [Fact]
     public void Oracle21SetAllMixedPrecedenceStillRefusesDangerousAssociativity()
     {
         var p = Oracle(21);

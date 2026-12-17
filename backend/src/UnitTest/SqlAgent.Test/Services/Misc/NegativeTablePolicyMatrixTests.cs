@@ -187,6 +187,35 @@ public sealed class NegativeTablePolicyMatrixTests
             SyntaxGrammarMatrix.RequireTypedDiagnostic(error).Code);
     }
 
+    [Fact]
+    public void ValidationContextRetainsOriginalTablePolicyAfterCallerMutation()
+    {
+        var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "users" };
+        var context = new SqlPlanValidationContext("immutable-table-policy", allowed);
+        var derived = context.WithSchemaSnapshot(new SqlSchemaSnapshot(
+            SqlAgentToolType.Postgres, "catalog-v1",
+            [new SqlSchemaTable("users", ["id"]), new SqlSchemaTable("orders", ["id"])]));
+
+        allowed.Clear();
+        allowed.Add("orders");
+
+        foreach (var validation in new[] { context, derived })
+        {
+            Assert.NotEmpty(SqlCoreFacade.CompileQuery("SELECT id FROM users",
+                SqlAgentToolType.Postgres, SqlAgentToolType.Postgres,
+                validation, new SqlExecutionPlanPolicy()).Sql);
+            var error = Assert.Throws<UnauthorizedAccessException>(() =>
+                SqlCoreFacade.CompileQuery("SELECT id FROM orders",
+                    SqlAgentToolType.Postgres, SqlAgentToolType.Postgres,
+                    validation, new SqlExecutionPlanPolicy()));
+            Assert.Equal("SQL_POLICY_TABLE_NOT_ALLOWED",
+                SyntaxGrammarMatrix.RequireTypedDiagnostic(error).Code);
+            Assert.Throws<UnauthorizedAccessException>(() => SqlCoreFacade.CompileDml(
+                "DELETE FROM orders WHERE id = 1", SqlAgentToolType.Postgres,
+                SqlAgentToolType.Postgres, validation));
+        }
+    }
+
     private static CompiledSqlCommand Compile(
         string sql,
         SqlAgentToolType dialect,
