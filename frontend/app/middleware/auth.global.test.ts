@@ -27,6 +27,7 @@ const visit = async (path: string, permission?: string) =>
 beforeAll(async () => {
   vi.stubGlobal("defineNuxtRouteMiddleware", (handler: RouteMiddleware) => handler);
   vi.stubGlobal("navigateTo", navigate);
+  vi.stubGlobal("createError", (options: { statusMessage: string }) => new Error(options.statusMessage));
   middleware = (await import("./auth.global")).default as unknown as RouteMiddleware;
 });
 beforeEach(() => {
@@ -34,7 +35,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   navigate.mockClear();
   vi.resetAllMocks();
-  vi.mocked(getBrowserSession).mockRejectedValue(new Error("anonymous"));
+  vi.mocked(getBrowserSession).mockRejectedValue({ response: { status: 401 } });
 });
 afterEach(() => useAuthStore().$dispose());
 afterAll(() => vi.unstubAllGlobals());
@@ -44,6 +45,12 @@ describe("production Cookie route middleware", () => {
     localStorage.setItem("accessToken", "legacy");
     expect(await visit("/runtime/db-management")).toBe("/login");
     expect(localStorage.getItem("accessToken")).toBeNull();
+  });
+  it("reports a failed session request instead of redirecting a protected deep link to login", async () => {
+    vi.mocked(getBrowserSession).mockRejectedValueOnce({ response: { status: 503 } });
+    await expect(visit("/runtime/db-management")).rejects.toThrow("Unable to verify your session");
+    expect(navigate).not.toHaveBeenCalled();
+    expect(useAuthStore().isAuthenticated).toBe(false);
   });
   it("leaves MFA and SSO callback routes reachable without a browser session", async () => {
     expect(await visit("/mfa")).toBeUndefined();

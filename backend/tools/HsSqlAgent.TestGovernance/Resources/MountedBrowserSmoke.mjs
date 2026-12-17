@@ -219,6 +219,9 @@ try {
     const transient = (await context.cookies()).find(value => value.name.startsWith("hs-sql-agent.browser."));
     assert.ok(transient?.httpOnly && transient.secure && transient.sameSite === "Strict");
     assert.equal(transient.expires, -1, "unchecked Remember Me must not persist a cookie");
+    await page.reload();
+    await page.waitForURL(at("/home"));
+    await visible(page.getByRole("button", { name: /mounted-ui/i }));
     await page.getByRole("button", { name: /mounted-ui/i }).click();
     await page.getByText("Log out", { exact: true }).click();
     await page.waitForURL(at("/login"));

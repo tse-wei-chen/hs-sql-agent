@@ -7,6 +7,7 @@ import { toast } from "vue-sonner";
 const options = {
   baseURL: mountedPath("/api"),
   timeout: 10000,
+  credentials: "same-origin" as const,
   headers: { "X-HsSqlAgent-Ui": "1" },
 };
 

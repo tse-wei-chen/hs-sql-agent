@@ -42,11 +42,19 @@ describe("Browser Cookie session store", () => {
     vi.mocked(getBrowserSession).mockResolvedValueOnce(session)
     await auth.restore()
     vi.mocked(getBrowserSession).mockResolvedValueOnce({ ...session, permissions: [{}] })
-    expect(await auth.restore()).toBe(false)
+    await expect(auth.restore()).rejects.toThrow("Invalid browser session response")
     expect(auth.permissions).toEqual([])
-    vi.mocked(getBrowserSession).mockRejectedValueOnce(new Error("revoked"))
+    vi.mocked(getBrowserSession).mockRejectedValueOnce({ response: { status: 401 } })
     expect(await auth.restore()).toBe(false)
     expect(auth.isAuthenticated).toBe(false)
+  })
+
+  it("reports a temporary restore failure without granting access and allows a subsequent retry", async () => {
+    vi.mocked(getBrowserSession).mockRejectedValueOnce(new Error("network unavailable")).mockResolvedValueOnce(session)
+    await expect(auth.restore()).rejects.toThrow("network unavailable")
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.permissions).toEqual([])
+    expect(await auth.restore()).toBe(true)
   })
 
   it("does not restore an in-flight session response after clearing the identity", async () => {

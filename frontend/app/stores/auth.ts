@@ -114,16 +114,22 @@ export const useAuthStore = defineStore("auth", () => {
       try {
         const session = await getBrowserSession()
         if (version !== generation) return false
-        if (!isBrowserSession(session)) { reset(); return false }
+        if (!isBrowserSession(session)) throw new Error("Invalid browser session response.")
         apply(session)
         return true
-      } catch {
-        if (version === generation) reset()
-        return false
+      } catch (error: unknown) {
+        if (version !== generation) return false
+        reset()
+        // A transport failure or server error is not proof of logout.
+        // Keep authorization fail-closed, but let navigation report the failure.
+        if ((error as { response?: { status?: number } } | null)?.response?.status === 401)
+          return false
+        throw error
       }
     })()
     restoring = pending
-    void pending.finally(() => { if (restoring === pending) restoring = null })
+    const finish = () => { if (restoring === pending) restoring = null }
+    void pending.then(finish, finish)
     return pending
   }
 
