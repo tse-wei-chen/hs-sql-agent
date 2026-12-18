@@ -21,7 +21,6 @@ public class AuthService(
     public const string SuperUserRoleName = "SuperUser";
     public const string SecurityVersionClaim = "security_version";
     public const string SessionIdClaim = "session_id";
-    public const string BrowserMountClaim = "hsa_browser_mount";
     public const string PasswordChangeRequiredClaim = "password_change_required";
     public const string MfaEnrollmentRequiredClaim = "mfa_enrollment_required";
 
@@ -134,20 +133,12 @@ public class AuthService(
         return await CreateSessionAndBuildAuthResultAsync(memberId, ipAddress, userAgent, cancellationToken);
     }
 
-    public Task<AuthResult> RefreshTokenAsync(
-        string id, int securityVersion, Guid sessionId, string refreshTokenId,
-        CancellationToken cancellationToken = default) =>
-        RefreshTokenCoreAsync(id, securityVersion, sessionId, refreshTokenId, null, cancellationToken);
-
-    public Task<AuthResult> RefreshBrowserTokenAsync(
-        string id, int securityVersion, Guid sessionId, string refreshTokenId, string mount,
-        CancellationToken cancellationToken = default) =>
-        RefreshTokenCoreAsync(id, securityVersion, sessionId, refreshTokenId,
-            mount ?? throw new ArgumentNullException(nameof(mount)), cancellationToken);
-
-    private async Task<AuthResult> RefreshTokenCoreAsync(
-        string id, int securityVersion, Guid sessionId, string refreshTokenId,
-        string? browserMount, CancellationToken cancellationToken)
+    public async Task<AuthResult> RefreshTokenAsync(
+        string id,
+        int securityVersion,
+        Guid sessionId,
+        string refreshTokenId,
+        CancellationToken cancellationToken = default)
     {
         if (!int.TryParse(id?.Trim(), out var memberId))
         {
@@ -167,7 +158,7 @@ public class AuthService(
             .FirstOrDefaultAsync(x => x.Id == sessionId && x.MemberId == memberId, cancellationToken);
         var now = DateTime.UtcNow;
         if (session is null || session.RevokedAt is not null || session.ExpiresAt <= now ||
-            (browserMount is null && _jwtSettings.BearerSessionNotBeforeUtc is { } cutoff && session.CreatedAt < cutoff.UtcDateTime))
+            (_jwtSettings.BearerSessionNotBeforeUtc is { } cutoff && session.CreatedAt < cutoff.UtcDateTime))
             throw new UnauthorizedAccessException("Session is no longer valid.");
 
         if (!CryptographicOperations.FixedTimeEquals(
@@ -187,9 +178,7 @@ public class AuthService(
         var nextRefreshTokenId = Guid.NewGuid().ToString();
         session.CurrentRefreshTokenHash = HashTokenId(nextRefreshTokenId);
         session.LastUsedAt = now;
-        // Browser refresh never extends the absolute browser-session lifetime.
-        if (browserMount is null)
-            session.ExpiresAt = now.AddDays(_jwtSettings.RefreshTokenExpirationDays);
+        session.ExpiresAt = now.AddDays(_jwtSettings.RefreshTokenExpirationDays);
 
         try
         {
@@ -201,7 +190,7 @@ public class AuthService(
         }
         await InvalidateRuntimeStateAsync(memberId);
 
-        return await BuildAuthResultAsync(memberId, session.Id, nextRefreshTokenId, cancellationToken, browserMount);
+        return await BuildAuthResultAsync(memberId, session.Id, nextRefreshTokenId, cancellationToken);
     }
 
     public async Task<IReadOnlyCollection<AuthSessionVM>> GetSessionsAsync(
@@ -329,7 +318,7 @@ public class AuthService(
         return await BuildAuthResultAsync(memberId, session.Id, refreshTokenId, cancellationToken);
     }
 
-    private async Task<AuthResult> BuildAuthResultAsync(int memberId, Guid sessionId, string refreshTokenId, CancellationToken cancellationToken, string? browserMount = null)
+    private async Task<AuthResult> BuildAuthResultAsync(int memberId, Guid sessionId, string refreshTokenId, CancellationToken cancellationToken)
     {
         var member = await _context.Members
             .AsNoTracking()
@@ -361,7 +350,7 @@ public class AuthService(
             Roles = roleNames,
             Permissions = permissions,
             RequiresMfaEnrollment = requiresMfaEnrollment,
-            AccessToken = GenerateAccessToken(member.Id, member.Username, member.Mail, member.SecurityVersion, member.RequirePasswordChangeAtNextSignIn, requiresMfaEnrollment, sessionId, roleIds, roleNames, browserMount),
+            AccessToken = GenerateAccessToken(member.Id, member.Username, member.Mail, member.SecurityVersion, member.RequirePasswordChangeAtNextSignIn, requiresMfaEnrollment, sessionId, roleIds, roleNames),
             RefreshToken = GenerateRefreshToken(member.Id, member.Username, member.Mail, member.SecurityVersion, member.RequirePasswordChangeAtNextSignIn, requiresMfaEnrollment, sessionId, refreshTokenId, roleIds, roleNames)
         };
     }
@@ -409,8 +398,8 @@ public class AuthService(
         string ActionCode,
         string ActionName);
 
-    private string GenerateAccessToken(int memberId, string userName, string email, int securityVersion, bool passwordChangeRequired, bool mfaEnrollmentRequired, Guid sessionId, IReadOnlyCollection<int> roleIds, IReadOnlyCollection<string> roleNames, string? browserMount = null)
-        => GenerateToken(memberId, userName, email, securityVersion, passwordChangeRequired, mfaEnrollmentRequired, sessionId, Guid.NewGuid().ToString(), roleIds, roleNames, "access", DateTime.UtcNow.AddMinutes(_jwtSettings.AccessTokenExpirationMinutes), browserMount);
+    private string GenerateAccessToken(int memberId, string userName, string email, int securityVersion, bool passwordChangeRequired, bool mfaEnrollmentRequired, Guid sessionId, IReadOnlyCollection<int> roleIds, IReadOnlyCollection<string> roleNames)
+        => GenerateToken(memberId, userName, email, securityVersion, passwordChangeRequired, mfaEnrollmentRequired, sessionId, Guid.NewGuid().ToString(), roleIds, roleNames, "access", DateTime.UtcNow.AddMinutes(_jwtSettings.AccessTokenExpirationMinutes));
 
     private string GenerateRefreshToken(int memberId, string userName, string email, int securityVersion, bool passwordChangeRequired, bool mfaEnrollmentRequired, Guid sessionId, string refreshTokenId, IReadOnlyCollection<int> roleIds, IReadOnlyCollection<string> roleNames)
         => GenerateToken(memberId, userName, email, securityVersion, passwordChangeRequired, mfaEnrollmentRequired, sessionId, refreshTokenId, roleIds, roleNames, "refresh", DateTime.UtcNow.AddDays(_jwtSettings.RefreshTokenExpirationDays));
@@ -427,7 +416,7 @@ public class AuthService(
         IReadOnlyCollection<int> roleIds,
         IReadOnlyCollection<string> roleNames,
         string tokenType,
-        DateTime expires, string? browserMount = null)
+        DateTime expires)
     {
         if (string.IsNullOrWhiteSpace(_jwtSettings.SecretKey))
         {
@@ -448,9 +437,6 @@ public class AuthService(
             new(PasswordChangeRequiredClaim, passwordChangeRequired.ToString().ToLowerInvariant()),
             new(MfaEnrollmentRequiredClaim, mfaEnrollmentRequired.ToString().ToLowerInvariant())
         };
-
-        if (browserMount is not null)
-            claims.Add(new Claim(BrowserMountClaim, browserMount));
 
         claims.AddRange(roleNames.Select(n => new Claim(ClaimTypes.Role, n)));
         claims.AddRange(roleIds.Select(id => new Claim("role_id", id.ToString())));

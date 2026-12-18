@@ -1,28 +1,27 @@
 import { onScopeDispose, ref, watch } from "vue"
 import { defineStore } from "pinia"
 import {
-  exchangeOidcCode, refreshBrowserSession,
+  exchangeOidcCode, getBrowserSession,
   signIn as requestSignIn, signOut as requestSignOut,
   signUp as requestSignUp, verifyMfa as requestVerifyMfa,
 } from "@/api/auth"
-import { advanceAuthRequestEpoch, authSessionRevision, clearLegacyAuthStorage, setAccessToken } from "@/lib/auth-session"
+import { advanceAuthRequestEpoch, authSessionRevision, clearLegacyAuthStorage } from "@/lib/auth-session"
 import { mountedPath } from "@/lib/mountPath"
 import { fetchHostSession, hostSessionMode } from "@/lib/hostAdminSession"
 import type { PermissionGrant } from "@/lib/permissions"
 
 export type SignInOutcome = "authenticated" | "mfa" | "invalid"
 type BrowserSession = {
+  userId?: number
   userName: string
   email: string
-  userId?: number
-  sessionId?: string
   permissions: PermissionGrant[]
   requiresMfa: false
   requiresPasswordChange: boolean
   requiresMfaEnrollment: boolean
 }
 
-function isBrowserSession(value: unknown): value is BrowserSession & { accessToken?: string } {
+function isBrowserSession(value: unknown): value is BrowserSession {
   if (!value || typeof value !== "object") return false
   const session = value as Record<string, unknown>
   return typeof session.userName === "string" && typeof session.email === "string"
@@ -34,21 +33,17 @@ function isBrowserSession(value: unknown): value is BrowserSession & { accessTok
       grant && typeof grant.path === "string" && Array.isArray(grant.actions)
       && grant.actions.every((action: unknown) =>
         action && typeof action === "object" && typeof (action as { code?: unknown }).code === "string"))
-    && (!("accessToken" in session) || (typeof session.accessToken === "string" && session.accessToken.length > 0))
-    && !("refreshToken" in session) && !("mfaToken" in session)
+    && !("accessToken" in session) && !("refreshToken" in session) && !("mfaToken" in session)
 }
 
 export const useAuthStore = defineStore("auth", () => {
   const isAuthenticated = ref(false)
-  const refreshRejected = ref(false)
   const permissions = ref<PermissionGrant[]>([])
+  const userId = ref<number | null>(null)
   const userName = ref("")
   const userEmail = ref("")
-  const userId = ref<number | null>(null)
   const requiresPasswordChange = ref(false)
   const requiresMfaEnrollment = ref(false)
-  let identitySessionId: string | null = null
-  setAccessToken(null)
   let generation = 0
   let restoring: Promise<boolean> | null = null
   let mutating = false
@@ -63,11 +58,8 @@ export const useAuthStore = defineStore("auth", () => {
   function reset(advanceEpoch = true) {
     fence(advanceEpoch)
     isAuthenticated.value = false
-    refreshRejected.value = false
-    setAccessToken(null)
-    userId.value = null
-    identitySessionId = null
     permissions.value = []
+    userId.value = null
     userName.value = ""
     userEmail.value = ""
     requiresPasswordChange.value = false
@@ -93,17 +85,14 @@ export const useAuthStore = defineStore("auth", () => {
   // it recursively; explicit identity changes/logout do broadcast.
   watch(authSessionRevision, () => reset(), { flush: "sync" })
 
-  function apply(session: BrowserSession & { accessToken: string }) {
-    setAccessToken(session.accessToken)
-    userId.value = typeof session.userId === "number" ? session.userId : null
-    identitySessionId = session.sessionId ?? null
+  function apply(session: BrowserSession) {
+    userId.value = session.userId ?? null
     permissions.value = session.permissions
     userName.value = session.userName
     userEmail.value = session.email
     requiresPasswordChange.value = session.requiresPasswordChange
     requiresMfaEnrollment.value = session.requiresMfaEnrollment
     isAuthenticated.value = true
-    refreshRejected.value = false
   }
 
   async function loadHostSession() {
@@ -121,67 +110,37 @@ export const useAuthStore = defineStore("auth", () => {
     } catch { return false }
   }
 
-  // All cookie-mutating requests share a mount-scoped Web Lock across tabs.
-  // The backend still enforces rotation/revocation if Web Locks are unavailable.
-  async function withBrowserLock<T>(operation: () => Promise<T>): Promise<T> {
-    if (typeof navigator !== "undefined" && navigator.locks)
-      return navigator.locks.request("hs-sql-agent:refresh:" + mountedPath("/"), operation)
-    return operation()
-  }
-
   function restore(): Promise<boolean> {
     if (mutating) return Promise.resolve(false)
     if (restoring) return restoring
     const version = generation
-    const previousIdentity = identitySessionId
     const pending = (async () => {
       try {
-        const session = await withBrowserLock(() => {
-          if (version !== generation) return Promise.resolve(null)
-          return refreshBrowserSession()
-        })
+        const session = await getBrowserSession()
         if (version !== generation) return false
-        if (!isBrowserSession(session) || !session.accessToken || typeof session.userId !== "number" ||
-            typeof session.sessionId !== "string" || !session.sessionId) throw new Error("Invalid browser session response.")
-        if (previousIdentity !== null && session.sessionId !== previousIdentity)
-          throw new Error("Browser identity changed during refresh.")
-        apply({ ...session, accessToken: session.accessToken })
+        if (!isBrowserSession(session)) throw new Error("Invalid session response.")
+        apply(session)
         return true
-      } catch (error: unknown) {
+      } catch (error) {
         if (version !== generation) return false
         reset()
-        // A transport failure or server error is not proof of logout.
-        // Keep authorization fail-closed, but let navigation report the failure.
-        const response = (error as { response?: { status?: number; data?: { code?: string } } } | null)?.response
-        if (response?.status === 401 && response.data?.code === "refresh_token_invalid") {
-          refreshRejected.value = true
-          return false
-        }
+        if ((error as { response?: { status?: number } })?.response?.status === 401) return false
         throw error
       }
     })()
     restoring = pending
-    const finish = () => { if (restoring === pending) restoring = null }
-    void pending.then(finish, finish)
+    const release = () => { if (restoring === pending) restoring = null }
+    void pending.then(release, release)
     return pending
   }
 
-  async function complete(response: unknown, version: number): Promise<SignInOutcome> {
+  function complete(response: unknown): SignInOutcome {
+    reset()
     if (isBrowserSession(response)) {
-      // Credential entry points set the HttpOnly refresh cookie. Exchange it
-      // before publishing authenticated state; no access token is persisted.
-      let session: unknown
-      try { session = await refreshBrowserSession() }
-      catch (error) { if (version === generation) reset(); throw error }
-      if (version !== generation) return "invalid"
-      if (!isBrowserSession(session) || !session.accessToken || typeof session.userId !== "number" ||
-          typeof session.sessionId !== "string" || !session.sessionId) { reset(); return "invalid" }
-      reset()
-      apply({ ...session, accessToken: session.accessToken })
+      apply(response)
       channel?.postMessage("changed")
       return "authenticated"
     }
-    reset()
     if (response && typeof response === "object" && "requiresMfa" in response
       && response.requiresMfa === true && !("mfaToken" in response)) {
       channel?.postMessage("changed")
@@ -193,7 +152,6 @@ export const useAuthStore = defineStore("auth", () => {
   function beginMutation() {
     if (mutating) throw new Error("Authentication operation already in progress.")
     mutating = true
-    refreshRejected.value = false
     fence()
     return generation
   }
@@ -201,12 +159,9 @@ export const useAuthStore = defineStore("auth", () => {
   async function authenticate(request: () => Promise<unknown>): Promise<SignInOutcome> {
     const version = beginMutation()
     try {
-      return await withBrowserLock(async () => {
-        if (version !== generation) return "invalid"
-        const response = await request()
-        if (version !== generation) return "invalid"
-        return complete(response, version)
-      })
+      const response = await request()
+      if (version !== generation) return "invalid"
+      return complete(response)
     } finally { mutating = false }
   }
 
@@ -226,17 +181,14 @@ export const useAuthStore = defineStore("auth", () => {
   async function logout() {
     const version = beginMutation()
     try {
-      await withBrowserLock(async () => {
-        if (version !== generation) throw new Error("Session changed during sign-out.")
-        await requestSignOut()
-        if (version !== generation) throw new Error("Session changed during sign-out.")
-        clear()
-      })
+      await requestSignOut()
+      if (version !== generation) throw new Error("Session changed during sign-out.")
+      clear()
     } finally { mutating = false }
   }
   return {
-    permissions, userName, userEmail, userId, requiresPasswordChange, requiresMfaEnrollment,
-    isAuthenticated, refreshRejected, restore, clear, loadHostSession,
+    permissions, userId, userName, userEmail, requiresPasswordChange, requiresMfaEnrollment,
+    isAuthenticated, restore, clear, loadHostSession,
     login, register, completeMfa, completeSso, logout,
   }
 })

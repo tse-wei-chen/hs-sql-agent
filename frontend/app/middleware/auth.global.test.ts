@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { refreshBrowserSession } from "@/api/auth";
+import { getBrowserSession } from "@/api/auth";
 import { useAuthStore } from "@/stores/auth";
 
 vi.mock("@/api/auth", () => ({
-  refreshBrowserSession: vi.fn(), exchangeOidcCode: vi.fn(), signIn: vi.fn(),
+  getBrowserSession: vi.fn(), exchangeOidcCode: vi.fn(), signIn: vi.fn(),
   signOut: vi.fn(), signUp: vi.fn(), verifyMfa: vi.fn(),
 }));
 
@@ -13,9 +13,7 @@ type RouteMiddleware = (to: TestRoute, from: TestRoute) => unknown;
 const navigate = vi.fn((path: string) => path);
 let middleware: RouteMiddleware;
 const session = {
-  accessToken: "short-lived-access",
   userId: 42,
-  sessionId: "session-42",
   userName: "Operator", email: "operator@example.com", roles: ["Operator"],
   requiresMfa: false, requiresPasswordChange: false, requiresMfaEnrollment: false,
   permissions: [{ permissionId: 1, name: "Role Management", path: "/auth/role",
@@ -38,7 +36,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   navigate.mockClear();
   vi.resetAllMocks();
-  vi.mocked(refreshBrowserSession).mockRejectedValue({ response: { status: 401, data: { code: "refresh_token_invalid" } } });
+  vi.mocked(getBrowserSession).mockRejectedValue({ response: { status: 401 } });
 });
 afterEach(() => useAuthStore().$dispose());
 afterAll(() => vi.unstubAllGlobals());
@@ -50,7 +48,7 @@ describe("production Cookie route middleware", () => {
     expect(localStorage.getItem("accessToken")).toBeNull();
   });
   it("reports a failed session request instead of redirecting a protected deep link to login", async () => {
-    vi.mocked(refreshBrowserSession).mockRejectedValueOnce({ response: { status: 503 } });
+    vi.mocked(getBrowserSession).mockRejectedValueOnce({ response: { status: 503 } });
     await expect(visit("/runtime/db-management")).rejects.toThrow("Unable to verify your session");
     expect(navigate).not.toHaveBeenCalled();
     expect(useAuthStore().isAuthenticated).toBe(false);
@@ -61,19 +59,19 @@ describe("production Cookie route middleware", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
   it("restores authenticated deep links and redirects the login route to home", async () => {
-    vi.mocked(refreshBrowserSession).mockResolvedValue(session);
+    vi.mocked(getBrowserSession).mockResolvedValue(session);
     expect(await visit("/auth/role", "/auth/role.view")).toBeUndefined();
     expect(await visit("/login")).toBe("/home");
   });
   it.each(["requiresPasswordChange", "requiresMfaEnrollment"] as const)(
     "honors required account setup: %s", async flag => {
-      vi.mocked(refreshBrowserSession).mockResolvedValue({ ...session, [flag]: true });
+      vi.mocked(getBrowserSession).mockResolvedValue({ ...session, [flag]: true });
       expect(await visit("/home")).toBe("/account");
       expect(await visit("/account")).toBeUndefined();
     },
   );
   it("rejects a missing canonical grant despite successful cookie authentication", async () => {
-    vi.mocked(refreshBrowserSession).mockResolvedValue(session);
+    vi.mocked(getBrowserSession).mockResolvedValue(session);
     expect(await visit("/auth/role", "/auth/role.delete")).toBe("/403");
   });
 });

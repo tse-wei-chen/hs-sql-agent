@@ -20,7 +20,9 @@ public abstract class HsSqlAgentAuthenticationAttribute(
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var scheme = authenticationScheme;
+        var scheme = authenticationScheme == HsSqlAgentAuthenticationSchemes.Bearer && requiredTokenType == "access"
+            ? BrowserAdminAuthentication.SelectAccessScheme(context.HttpContext)
+            : authenticationScheme;
         var authentication = await context.HttpContext.AuthenticateAsync(scheme);
         if (!authentication.Succeeded || authentication.Principal is null)
         {
