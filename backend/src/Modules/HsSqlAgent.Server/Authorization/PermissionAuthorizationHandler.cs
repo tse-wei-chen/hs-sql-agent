@@ -30,7 +30,11 @@ public class PermissionAuthorizationHandler(IAuthContext context, ICacheService 
         // an IAuthenticationService; real ASP.NET Core requests always have one after AddAuthentication().
         if (httpContext.RequestServices?.GetService(typeof(IAuthenticationService)) is IAuthenticationService authenticationService)
         {
-            var authentication = await authenticationService.AuthenticateAsync(httpContext, HsSqlAgentAuthenticationSchemes.Bearer);
+            var scheme = BrowserAdminAuthentication.SelectAccessScheme(httpContext);
+            if (scheme == HsSqlAgentAuthenticationSchemes.BrowserSession &&
+                !BrowserAdminAuthentication.IsAllowed(httpContext.Request))
+                return false;
+            var authentication = await authenticationService.AuthenticateAsync(httpContext, scheme);
             if (!authentication.Succeeded || authentication.Principal is null)
                 return false;
 

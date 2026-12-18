@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { chromium } from "playwright";
 
 const [mode, origin, prefix] = process.argv.slice(2);
@@ -90,11 +89,6 @@ try {
     const password = process.env.HSSQLAGENT_SMOKE_PASSWORD;
     assert.ok(password, "fixture password required");
     stage = "anonymous built-in deep link and login rendering";
-    const legacyName = "hs-sql-agent.browser." + createHash("sha256").update(prefix).digest("hex");
-    const legacyCookie = { name: legacyName, value: "obsolete-fixture", domain: new URL(origin).hostname,
-      path: prefix + "/api", httpOnly: true, secure: true, sameSite: "Strict", expires: Math.floor(Date.now() / 1000) + 3600 };
-    const unrelatedCookie = { ...legacyCookie, name: "unrelated-host-fixture", path: "/" };
-    await context.addCookies([legacyCookie, unrelatedCookie]);
     await context.addInitScript(({ prefix, origin }) => {
       // Only the Admin UI origin owns this legacy storage fixture.
       if (location.origin !== origin || sessionStorage.getItem("legacy-fixture-seeded")) return;
@@ -104,15 +98,15 @@ try {
       sessionStorage.setItem("hs-sql-agent:" + prefix + "/:mfaToken", "obsolete-fixture");
       sessionStorage.setItem("legacy-fixture-seeded", "1");
     }, { prefix, origin });
+    let sessionChecks = 0;
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === prefix + "/api/auth/browser/session") sessionChecks++;
+    });
     await page.goto(at(databases));
     await page.waitForURL(at("/login"));
     await visible(page.getByRole("heading", { name: "HS Admin Panel" }));
     assert.equal(await page.locator('meta[name="hs-sql-agent-base"]').getAttribute("content"), prefix + "/",
       "hydrated login must retain the public mount marker");
-    assert.ok(!(await context.cookies()).some(value => value.name === legacyName),
-      "obsolete v1 cookie survived bootstrap");
-    assert.ok((await context.cookies()).some(value => value.name === unrelatedCookie.name),
-      "upgrade cleanup removed an unrelated host cookie");
     stage = "built-in form login";
     await page.locator("input#email").fill("mounted-ui@example.test");
     await page.locator("input#password").fill(password);
@@ -125,34 +119,37 @@ try {
     const response = dbResponse();
     await nav.getByRole("link", { name: "Databases", exact: true }).click();
     await checkDatabasePage(response);
+    assert.equal(sessionChecks, 1, "login and navigation must reuse the initial session projection");
     const authKeys = () => page.evaluate(() =>
       [...Object.keys(localStorage), ...Object.keys(sessionStorage)]
         .filter(key => /(?:accessToken|refreshToken|permissions|userEmail|userName|mfaToken)$/.test(key)));
     assert.deepEqual(await authKeys(), [], "web storage contains authentication artifacts");
     const cookie = (await context.cookies()).find(value => value.name.startsWith("hs-sql-agent.browser."));
     assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === "Strict");
-    assert.equal(cookie.path, prefix + "/api/auth/browser");
+    assert.equal(cookie.path, prefix + "/api");
     assert.ok(cookie.expires > Date.now() / 1000, "Remember Me did not persist the cookie");
     const headers = await (await response).request().allHeaders();
-    assert.ok(headers.authorization?.startsWith("Bearer "), "business API omitted the memory access token");
-    assert.ok(!(headers.cookie ?? "").includes(cookie.name), "refresh cookie reached a business API");
+    assert.equal(headers.authorization, undefined);
     assert.equal(headers["x-hssqlagent-ui"], "1");
     assert.ok(!(await page.evaluate(() => document.cookie)).includes(cookie.name));
-    // A leftover v1 cookie must also be removed while v2 is authenticated.
-    await context.addCookies([legacyCookie]);
     const reload = dbResponse();
-    const refreshOnReload = page.waitForResponse(response => response.url() === origin + prefix + "/api/auth/browser/refresh");
     await page.reload();
     await checkDatabasePage(reload);
-    const renewed = await refreshOnReload;
-    assert.equal(renewed.status(), 200, "reload did not exchange the refresh cookie");
-    const renewedBody = await renewed.json();
-    assert.ok(typeof renewedBody.accessToken === "string" && !("refreshToken" in renewedBody));
-    assert.ok(!(await context.cookies()).some(value => value.name === legacyName),
-      "obsolete v1 cookie survived authenticated refresh");
-    assert.ok((await context.cookies()).some(value => value.name === cookie.name),
-      "upgrade cleanup removed the active v2 cookie");
+    assert.equal(sessionChecks, 2, "reload must restore the browser session exactly once");
     assert.deepEqual(await authKeys(), []);
+
+    stage = "retry mounted session after temporary outage";
+    const protectedUrl = page.url();
+    await page.route(origin + prefix + "/api/auth/browser/session",
+      route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+    await page.reload();
+    const retry = page.getByRole("button", { name: "Try again", exact: true });
+    await visible(retry);
+    assert.equal(page.url(), protectedUrl);
+    const recovered = dbResponse();
+    await retry.click();
+    await checkDatabasePage(recovered);
+    assert.equal(page.url(), protectedUrl);
 
     // A quiet page must not silently keep the durable idle deadline alive.
     // Use a separate page and a virtual five-minute timer advance; the server
@@ -215,12 +212,6 @@ try {
       const restoredPage = await restoredContext.newPage();
       await restoredPage.goto(at(databases));
       await visible(restoredPage.getByText("Registered Database Connections", { exact: true }));
-      // A copied storage snapshot represents a restart, not two independent
-      // clients entitled to reuse the same rotating credential. Transfer only
-      // the newly rotated cookie back before exercising same-context tabs.
-      const rotated = (await restoredContext.cookies()).find(value => value.name.startsWith("hs-sql-agent.browser."));
-      assert.ok(rotated);
-      await context.addCookies([rotated]);
       const sibling = await context.newPage();
       try {
         await sibling.goto(at(databases));
@@ -230,13 +221,9 @@ try {
         await sibling.getByText("Log out", { exact: true }).click();
         await sibling.waitForURL(at("/login"));
         await invalidated; // BroadcastChannel must clear the first tab without a manual reload.
-        assert.ok(!(await context.cookies()).some(value => value.name.startsWith("hs-sql-agent.browser.")),
-          "logout left the persistent refresh cookie behind");
         // Independent context retains the original cookie, now revoked on the server.
         await restoredPage.reload();
         await restoredPage.waitForURL(at("/login"));
-        assert.ok(!(await restoredContext.cookies()).some(value => value.name.startsWith("hs-sql-agent.browser.")),
-          "terminal refresh rejection left an invalid cookie behind");
         assert.deepEqual(await authKeys(), []);
       } finally { await sibling.close(); }
     } finally { await restoredContext.close(); }
@@ -251,14 +238,9 @@ try {
     const transient = (await context.cookies()).find(value => value.name.startsWith("hs-sql-agent.browser."));
     assert.ok(transient?.httpOnly && transient.secure && transient.sameSite === "Strict");
     assert.equal(transient.expires, -1, "unchecked Remember Me must not persist a cookie");
-    await page.reload();
-    await page.waitForURL(at("/home"));
-    await visible(page.getByRole("button", { name: /mounted-ui/i }));
     await page.getByRole("button", { name: /mounted-ui/i }).click();
     await page.getByText("Log out", { exact: true }).click();
     await page.waitForURL(at("/login"));
-    assert.ok(!(await context.cookies()).some(value => value.name.startsWith("hs-sql-agent.browser.")),
-      "logout left the transient refresh cookie behind");
 
     if (origin.startsWith("https:")) {
       stage = "actual browser SSO authorization and MFA challenge";
@@ -304,9 +286,6 @@ try {
       assert.equal((await invalid).status(), 401);
       await page.getByLabel("Verification code").fill(recovery);
       const valid = verifyResponse();
-      const mfaRefresh = page.waitForResponse(response =>
-        new URL(response.url()).pathname === prefix + "/api/auth/browser/refresh" &&
-        response.request().method() === "POST");
       await page.getByRole("button", { name: "Verify" }).click();
       const verified = await valid;
       assert.equal(verified.status(), 200);
@@ -319,18 +298,9 @@ try {
       assert.ok(remembered?.httpOnly && remembered.secure && remembered.expires > Date.now() / 1000);
       assert.ok(!(await context.cookies()).some(value => value.name.startsWith("hs-sql-agent.mfa.")));
       assert.deepEqual(await authKeys(), []);
-      const refreshed = await mfaRefresh;
-      assert.equal(refreshed.status(), 200);
-      const { accessToken } = await refreshed.json();
-      assert.ok(typeof accessToken === "string" && accessToken.length > 0);
-      const denial = await page.evaluate(async ({ path, token }) => {
-        const response = await fetch(path, {
-          headers: { "X-HsSqlAgent-Ui": "1", Authorization: "Bearer " + token },
-        });
-        return { status: response.status, code: (await response.json()).code };
-      }, { path: dbApi, token: accessToken });
-      assert.equal(denial.status, 403, "unmapped SSO identity must be authenticated but not authorized");
-      assert.equal(denial.code, "permission_denied");
+      const deniedAdmin = await page.evaluate(async path =>
+        (await fetch(path, { headers: { "X-HsSqlAgent-Ui": "1" } })).status, dbApi);
+      assert.equal(deniedAdmin, 403, "unmapped SSO identity gained administrator permissions");
     }
   } else {
     stage = "anonymous host deep link";

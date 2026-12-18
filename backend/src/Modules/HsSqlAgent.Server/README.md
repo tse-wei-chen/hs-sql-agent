@@ -926,11 +926,8 @@ app.UseHsSqlAgentAdminUi();
 The packaged UI serves a relocated shell for deep links under the prefix, with
 API/MCP and browser cookies scoped to the public mount. Built-in browser identity
 is restored from the server into memory; legacy auth storage for the active
-mount is cleared. Both root and mounted Admin UI use a rotating Secure,
-HttpOnly, SameSite=Strict refresh cookie scoped to /api/auth/browser and a
-short-lived Access Token held in memory. The cookie cannot authorize ordinary
-business APIs; POST /api/auth/browser/refresh exchanges it during startup and
-eligible token failures. Browser API requests require the explicit UI marker,
+mount is cleared. Both root and mounted Admin UI use Secure, HttpOnly,
+SameSite=Strict cookies. Browser API requests require the explicit UI marker,
 matching Origin on unsafe methods, and HTTPS unless an explicit local-only
 loopback exception is enabled. The Admin Store remains authoritative for
 revocation and request-idle/absolute expiry; the configured Cache provider
