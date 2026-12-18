@@ -7,6 +7,7 @@ import { toast } from "vue-sonner";
 const options = {
   baseURL: mountedPath("/api"),
   timeout: 10000,
+  credentials: "same-origin" as const,
   headers: { "X-HsSqlAgent-Ui": "1" },
 };
 
@@ -35,7 +36,11 @@ xiorInstanceSession.interceptors.response.use(
       const destination = mountedPath(hostSessionMode ? "/403" : "/login");
       if (window.location.pathname !== destination) window.location.replace(destination);
     } else if (error.response?.status === 403) {
-      toast.error(hostSessionMode ? "Host permission denied." : "Permission denied.");
+      const code = error.response.data?.code;
+      if (!hostSessionMode && ["password_change_required", "mfa_enrollment_required"].includes(code)) {
+        const destination = mountedPath("/account");
+        if (window.location.pathname !== destination) window.location.replace(destination);
+      } else toast.error(hostSessionMode ? "Host permission denied." : "Permission denied.");
     }
     return Promise.reject(error);
   },

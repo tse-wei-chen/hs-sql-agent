@@ -13,6 +13,7 @@ const grants = [{
   actions: [{ actionId: 1, code: "view", name: "View" }],
 }]
 const session = {
+  userId: 42,
   userName: "Operator", email: "operator@example.com", permissions: grants,
   roles: ["Operator"], requiresMfa: false, requiresPasswordChange: false,
   requiresMfaEnrollment: false,
@@ -33,6 +34,7 @@ describe("Browser Cookie session store", () => {
     vi.mocked(getBrowserSession).mockResolvedValue({ ...session, requiresPasswordChange: true })
     expect(await auth.restore()).toBe(true)
     expect(auth.isAuthenticated).toBe(true)
+    expect(auth.userId).toBe(42)
     expect(auth.requiresPasswordChange).toBe(true)
     expect(auth.permissions).toEqual(grants)
     expect(localStorage.length + sessionStorage.length).toBe(0)
@@ -42,11 +44,23 @@ describe("Browser Cookie session store", () => {
     vi.mocked(getBrowserSession).mockResolvedValueOnce(session)
     await auth.restore()
     vi.mocked(getBrowserSession).mockResolvedValueOnce({ ...session, permissions: [{}] })
-    expect(await auth.restore()).toBe(false)
+    await expect(auth.restore()).rejects.toThrow("Invalid session response")
     expect(auth.permissions).toEqual([])
-    vi.mocked(getBrowserSession).mockRejectedValueOnce(new Error("revoked"))
+    vi.mocked(getBrowserSession).mockRejectedValueOnce({ response: { status: 401 } })
     expect(await auth.restore()).toBe(false)
     expect(auth.isAuthenticated).toBe(false)
+  })
+
+  it.each([undefined, 403, 500, 502, 503])("can retry after verification failure %s without signing out", async status => {
+    vi.mocked(getBrowserSession).mockResolvedValueOnce(session)
+      .mockRejectedValueOnce(status ? { response: { status } } : new Error("timeout"))
+      .mockResolvedValueOnce(session)
+    await auth.restore()
+    await expect(auth.restore()).rejects.toBeDefined()
+    expect(auth.permissions).toEqual([])
+    expect(auth.userId).toBeNull()
+    expect(signOut).not.toHaveBeenCalled()
+    expect(await auth.restore()).toBe(true)
   })
 
   it("does not restore an in-flight session response after clearing the identity", async () => {

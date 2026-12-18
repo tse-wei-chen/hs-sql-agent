@@ -20,7 +20,17 @@ export default defineNuxtRouteMiddleware(async (to, _from) => {
   }
   if (to.path === "/mfa" || to.path === "/sso-callback" ||
       to.path === "/forgot-password" || to.path === "/reset-password" || to.path === "/403") return;
-  if (!await auth.restore()) {
+  let authenticated: boolean;
+  try {
+    authenticated = auth.initialized ? auth.isAuthenticated : await auth.restore();
+  } catch {
+    throw createError({
+      statusCode: 503,
+      statusMessage: "Unable to verify your session. Reload the page to try again.",
+      fatal: true,
+    });
+  }
+  if (!authenticated) {
     if (!publicRoutes.includes(to.path)) return navigateTo("/login");
     return;
   }

@@ -98,6 +98,10 @@ try {
       sessionStorage.setItem("hs-sql-agent:" + prefix + "/:mfaToken", "obsolete-fixture");
       sessionStorage.setItem("legacy-fixture-seeded", "1");
     }, { prefix, origin });
+    let sessionChecks = 0;
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === prefix + "/api/auth/browser/session") sessionChecks++;
+    });
     await page.goto(at(databases));
     await page.waitForURL(at("/login"));
     await visible(page.getByRole("heading", { name: "HS Admin Panel" }));
@@ -115,6 +119,7 @@ try {
     const response = dbResponse();
     await nav.getByRole("link", { name: "Databases", exact: true }).click();
     await checkDatabasePage(response);
+    assert.equal(sessionChecks, 1, "login and navigation must reuse the initial session projection");
     const authKeys = () => page.evaluate(() =>
       [...Object.keys(localStorage), ...Object.keys(sessionStorage)]
         .filter(key => /(?:accessToken|refreshToken|permissions|userEmail|userName|mfaToken)$/.test(key)));
@@ -130,7 +135,21 @@ try {
     const reload = dbResponse();
     await page.reload();
     await checkDatabasePage(reload);
+    assert.equal(sessionChecks, 2, "reload must restore the browser session exactly once");
     assert.deepEqual(await authKeys(), []);
+
+    stage = "retry mounted session after temporary outage";
+    const protectedUrl = page.url();
+    await page.route(origin + prefix + "/api/auth/browser/session",
+      route => route.fulfill({ status: 503, json: {} }), { times: 1 });
+    await page.reload();
+    const retry = page.getByRole("button", { name: "Try again", exact: true });
+    await visible(retry);
+    assert.equal(page.url(), protectedUrl);
+    const recovered = dbResponse();
+    await retry.click();
+    await checkDatabasePage(recovered);
+    assert.equal(page.url(), protectedUrl);
 
     // A quiet page must not silently keep the durable idle deadline alive.
     // Use a separate page and a virtual five-minute timer advance; the server

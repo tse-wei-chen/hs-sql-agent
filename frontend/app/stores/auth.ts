@@ -12,6 +12,8 @@ import type { PermissionGrant } from "@/lib/permissions"
 
 export type SignInOutcome = "authenticated" | "mfa" | "invalid"
 type BrowserSession = {
+  userId?: number
+  roles: string[]
   userName: string
   email: string
   permissions: PermissionGrant[]
@@ -24,6 +26,8 @@ function isBrowserSession(value: unknown): value is BrowserSession {
   if (!value || typeof value !== "object") return false
   const session = value as Record<string, unknown>
   return typeof session.userName === "string" && typeof session.email === "string"
+    && (session.userId === undefined || Number.isSafeInteger(session.userId))
+    && Array.isArray(session.roles) && session.roles.every(role => typeof role === "string")
     && session.requiresMfa === false
     && typeof session.requiresPasswordChange === "boolean"
     && typeof session.requiresMfaEnrollment === "boolean"
@@ -36,8 +40,11 @@ function isBrowserSession(value: unknown): value is BrowserSession {
 }
 
 export const useAuthStore = defineStore("auth", () => {
+  const initialized = ref(false)
+  const roles = ref<string[]>([])
   const isAuthenticated = ref(false)
   const permissions = ref<PermissionGrant[]>([])
+  const userId = ref<number | null>(null)
   const userName = ref("")
   const userEmail = ref("")
   const requiresPasswordChange = ref(false)
@@ -55,8 +62,11 @@ export const useAuthStore = defineStore("auth", () => {
 
   function reset(advanceEpoch = true) {
     fence(advanceEpoch)
+    initialized.value = false
+    roles.value = []
     isAuthenticated.value = false
     permissions.value = []
+    userId.value = null
     userName.value = ""
     userEmail.value = ""
     requiresPasswordChange.value = false
@@ -75,6 +85,7 @@ export const useAuthStore = defineStore("auth", () => {
 
   function clear() {
     reset()
+    initialized.value = true
     clearLegacyAuthStorage()
     channel?.postMessage("changed")
   }
@@ -83,12 +94,15 @@ export const useAuthStore = defineStore("auth", () => {
   watch(authSessionRevision, () => reset(), { flush: "sync" })
 
   function apply(session: BrowserSession) {
+    userId.value = session.userId ?? null
+    roles.value = session.roles
     permissions.value = session.permissions
     userName.value = session.userName
     userEmail.value = session.email
     requiresPasswordChange.value = session.requiresPasswordChange
     requiresMfaEnrollment.value = session.requiresMfaEnrollment
     isAuthenticated.value = true
+    initialized.value = true
   }
 
   async function loadHostSession() {
@@ -114,16 +128,23 @@ export const useAuthStore = defineStore("auth", () => {
       try {
         const session = await getBrowserSession()
         if (version !== generation) return false
-        if (!isBrowserSession(session)) { reset(); return false }
+        if (!isBrowserSession(session)) throw new Error("Invalid session response.")
         apply(session)
         return true
-      } catch {
-        if (version === generation) reset()
-        return false
+      } catch (error) {
+        if (version !== generation) return false
+        reset()
+        if ((error as { response?: { status?: number } })?.response?.status === 401) {
+          // A confirmed anonymous session also completes startup (including /login redirects).
+          initialized.value = true
+          return false
+        }
+        throw error
       }
     })()
     restoring = pending
-    void pending.finally(() => { if (restoring === pending) restoring = null })
+    const release = () => { if (restoring === pending) restoring = null }
+    void pending.then(release, release)
     return pending
   }
 
@@ -180,7 +201,7 @@ export const useAuthStore = defineStore("auth", () => {
     } finally { mutating = false }
   }
   return {
-    permissions, userName, userEmail, requiresPasswordChange, requiresMfaEnrollment,
+    initialized, roles, permissions, userId, userName, userEmail, requiresPasswordChange, requiresMfaEnrollment,
     isAuthenticated, restore, clear, loadHostSession,
     login, register, completeMfa, completeSso, logout,
   }

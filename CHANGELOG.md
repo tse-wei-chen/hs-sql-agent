@@ -2,7 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
-## [3.3.0] - Unreleased
+## [3.3.1] - Unreleased
+
+- Initialize built-in Admin identity, roles and permissions once per app load. Sign-in fills Pinia directly and subsequent page changes reuse it. The server continues to authorize each protected API request.
+
+- Keep the existing built-in Admin HttpOnly session cookie. Failed session checks now offer a retry when the service is unavailable. A 401 still returns users to sign-in. Failed writes are never replayed automatically.
+- Show the current account in user management using the server session identity.
+
+## [3.3.0]
 
 ### SQL compiler and capabilities
 

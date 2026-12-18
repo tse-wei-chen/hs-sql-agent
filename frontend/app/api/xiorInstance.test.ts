@@ -1,8 +1,18 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { xiorInstanceSession } from "./xiorInstance"
 import { authSessionRevision, advanceAuthRequestEpoch } from "@/lib/auth-session"
 
 describe("session-scoped HTTP responses", () => {
+  it.each([403, 500, 502, 503])("does not invalidate the session or replay a failed write on %i", async status => {
+    const revision = authSessionRevision.value
+    const fetch = vi.fn(async () => new Response("{}", {
+      status, headers: { "Content-Type": "application/json" },
+    }))
+    await expect(xiorInstanceSession.post("/probe", {}, { fetch })).rejects.toBeDefined()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(authSessionRevision.value).toBe(revision)
+  })
+
   it.each([200, 401, 403])("rejects stale HTTP %i without invalidating the current identity", async status => {
     let resolve!: (response: Response) => void
     let started!: () => void

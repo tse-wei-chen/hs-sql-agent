@@ -249,6 +249,7 @@ public class AuthController(
             });
         return Ok(new
         {
+            userId = memberId,
             result.UserName, result.Email, result.Roles, result.Permissions,
             requiresMfa = false,
             requiresPasswordChange = principal.FindFirstValue(AuthService.PasswordChangeRequiredClaim) == "true",
@@ -269,6 +270,7 @@ public class AuthController(
         var permissions = await AuthService.GetPermissionGrantsAsync(context, roleIds, cancellationToken);
         return Ok(new
         {
+            userId = memberId,
             userName = account.Username,
             email = account.Mail,
             roles = User.FindAll(ClaimTypes.Role).Select(claim => claim.Value).ToArray(),

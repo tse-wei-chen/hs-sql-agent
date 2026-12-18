@@ -32,19 +32,13 @@ import {
 } from "~/api/role";
 import { toast } from "vue-sonner"
 import { useForm } from "vee-validate";
+import { useAuthStore } from "@/stores/auth";
+import { hasPermissionKey, Permissions } from "@/lib/permissions";
 
-const currentUserId = (() => {
-  try {
-    const token = localStorage.getItem("accessToken");
-    if (!token) return null;
-    const payloadBase64 = token.split(".")[1];
-    if (!payloadBase64) return null;
-    const payload = JSON.parse(atob(payloadBase64));
-    return payload.sub ? Number(payload.sub) : null;
-  } catch {
-    return null;
-  }
-})();
+const auth = useAuthStore();
+const currentUserId = computed(() => auth.userId);
+const canEdit = computed(() => hasPermissionKey(auth.permissions, Permissions.Auth.User.Edit));
+const canDelete = computed(() => hasPermissionKey(auth.permissions, Permissions.Auth.User.Delete));
 
 definePageMeta({
   layout: "default",
@@ -340,9 +334,9 @@ onMounted(load);
           <div
             v-for="member in members"
             :key="member.id"
-            class="group flex flex-col rounded-lg border bg-card p-4 shadow-sm transition-colors hover:border-primary/50"
+            class="flex min-w-0 flex-col rounded-lg border bg-card p-4 shadow-sm transition-colors hover:border-primary/50"
           >
-            <div class="mb-3 flex items-start justify-between gap-3">
+            <div class="mb-3 flex flex-col gap-3">
               <div class="min-w-0">
                 <div class="flex items-center gap-2">
                   <UserPlus class="size-4 text-muted-foreground" />
@@ -359,28 +353,33 @@ onMounted(load);
                   Created {{ new Date(member.createdAt).toLocaleString() }} · Last login {{ member.lastLoginAt ? new Date(member.lastLoginAt).toLocaleString() : "Never" }} · {{ member.activeSessionCount }} sessions
                 </p>
               </div>
-              <div v-if="member.id !== currentUserId" class="flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
-                <Button variant="ghost" size="icon" class="h-8 w-8" title="Sign out all sessions" @click="revokeSessions(member)" v-permission="'edit'">
+              <Button v-if="member.id === currentUserId" as-child variant="outline" size="sm" class="self-start">
+                <NuxtLink to="/account">My account</NuxtLink>
+              </Button>
+              <p v-else-if="!canEdit && !canDelete" class="text-xs text-muted-foreground">View only</p>
+              <div v-else class="flex flex-wrap items-center gap-1">
+                <Button variant="ghost" size="icon" class="h-8 w-8" title="Sign out all sessions" aria-label="Sign out all sessions" @click="revokeSessions(member)" v-if="canEdit">
                   <LogOut class="size-4" />
                 </Button>
-                <Button variant="ghost" size="sm" class="h-8" title="Require password change" @click="requirePasswordChange(member)" v-permission="'edit'">
-                  Reset password
+                <Button variant="ghost" size="sm" class="h-8" title="Require password change" @click="requirePasswordChange(member)" v-if="canEdit">
+                  Require password change
                 </Button>
                 <Button
                   variant="ghost"
                   size="icon"
                   class="h-8 w-8"
                   :title="member.isActive ? 'Disable user' : 'Enable user'"
+                  :aria-label="member.isActive ? 'Disable user' : 'Enable user'"
                   @click="toggleStatus(member)"
-                  v-permission="'edit'"
+                  v-if="canEdit"
                 >
                   <PowerOff v-if="member.isActive" class="size-4" />
                   <Power v-else class="size-4" />
                 </Button>
-                <Button variant="ghost" size="icon" class="h-8 w-8" @click="startEdit(member)" v-permission="'edit'">
+                <Button variant="ghost" size="icon" class="h-8 w-8" title="Edit user" aria-label="Edit user" @click="startEdit(member)" v-if="canEdit">
                   <Edit2 class="size-4" />
                 </Button>
-                <Button variant="ghost" size="icon" class="h-8 w-8 text-destructive" @click="remove(member)" v-permission="'delete'">
+                <Button variant="ghost" size="icon" class="h-8 w-8 text-destructive" title="Delete user" aria-label="Delete user" @click="remove(member)" v-if="canDelete">
                   <Trash2 class="size-4" />
                 </Button>
               </div>
