@@ -80,6 +80,18 @@ public sealed class ReleaseVersionGateTests
     }
 
     [Fact]
+    public void PackageApiBaseline_RequiresPublishedSameMajorAfterInitialMajorRelease()
+    {
+        using var fixture = new ReleaseFixture();
+        fixture.Write("backend/Directory.Build.props",
+            "<Project><PropertyGroup><PackageApiBaselineVersion>3.0.0</PackageApiBaselineVersion></PropertyGroup></Project>");
+        var packages = Path.Combine(fixture.Root, "packages-not-needed");
+        PackageCompatibility.VerifyApi(fixture.Root, packages, "4.0.0");
+        Assert.Throws<GovernanceException>(() => PackageCompatibility.VerifyApi(fixture.Root, packages, "4.0.1"));
+        Assert.Throws<GovernanceException>(() => PackageCompatibility.VerifyApi(fixture.Root, packages, "2.0.0"));
+    }
+
+    [Fact]
     public void BothReleasePublishers_VerifyVersionBeforeAnyArtifactPublication()
     {
         var root = LocateRepository();

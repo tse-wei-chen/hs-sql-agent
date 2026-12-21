@@ -30,8 +30,20 @@ public static class PackageCompatibility
     public static void VerifyApi(string root, string packageDirectory, string version)
     {
         var baselineVersion = ReleaseMetadata.Read(root, "PackageApiBaselineVersion");
-        if (version == baselineVersion || version.StartsWith(baselineVersion + "-", StringComparison.Ordinal)
-            || version.Split('.')[0] != baselineVersion.Split('.')[0]) return;
+        if (version == baselineVersion || version.StartsWith(baselineVersion + "-", StringComparison.Ordinal)) return;
+        var candidate = Version.Parse(version.Split('-')[0]);
+        var baselineRelease = Version.Parse(baselineVersion);
+        if (candidate.Major != baselineRelease.Major)
+        {
+            // Only the first release of a new major may deliberately break the previous ABI.
+            // Later releases must use the published baseline of their own major.
+            if (candidate.Major > baselineRelease.Major && candidate.Minor == 0 && candidate.Build == 0)
+            {
+                Console.WriteLine($"Major release {version}: deliberate ABI transition from {baselineVersion}. Set the published {candidate.Major}.0.0 baseline before the next release.");
+                return;
+            }
+            throw new GovernanceException($"Package API baseline {baselineVersion} must be published in the same major as {version}.");
+        }
         var packages = Directory.GetFiles(packageDirectory, $"HsSqlAgent.*.{version}.nupkg");
         if (packages.Length == 0) throw new GovernanceException($"No public packages for {version}");
         var temporary = Directory.CreateTempSubdirectory("hssqlagent-api-");
