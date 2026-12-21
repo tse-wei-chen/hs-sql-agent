@@ -634,9 +634,9 @@ public sealed class DmlCoordinator(
             ? SqlStatementKind.Merge
             : plan.Operation switch
             {
-                HsSqlAgent.SqlCore.Enums.DmlOperation.Insert => SqlStatementKind.Insert,
-                HsSqlAgent.SqlCore.Enums.DmlOperation.Update => SqlStatementKind.Update,
-                HsSqlAgent.SqlCore.Enums.DmlOperation.Delete => SqlStatementKind.Delete,
+                HsSqlCore.Compiler.Enums.DmlOperation.Insert => SqlStatementKind.Insert,
+                HsSqlCore.Compiler.Enums.DmlOperation.Update => SqlStatementKind.Update,
+                HsSqlCore.Compiler.Enums.DmlOperation.Delete => SqlStatementKind.Delete,
                 _ => throw new InvalidOperationException($"Unsupported DML operation {plan.Operation}.")
             };
         if (plan.MutationCommand.Kind != expectedKind)
@@ -797,7 +797,7 @@ public sealed class DmlCoordinator(
                 return;
 
             case DmlApprovalMode.InsertValues:
-                if (plan.Operation != HsSqlAgent.SqlCore.Enums.DmlOperation.Insert)
+                if (plan.Operation != HsSqlCore.Compiler.Enums.DmlOperation.Insert)
                     throw new InvalidOperationException("INSERT VALUES approval mode requires an INSERT operation.");
                 if (plan.MatchQueryCommand is not null)
                     throw new InvalidOperationException("INSERT VALUES approval must not carry a row-set match command.");
@@ -871,7 +871,7 @@ public sealed class DmlCoordinator(
                 if (plan.NativeInsertSelectProof is not null)
                     throw new InvalidOperationException(
                         "SQLite INSERT SELECT proof cannot be reused for row-set UPDATE/DELETE.");
-                if (plan.Operation == HsSqlAgent.SqlCore.Enums.DmlOperation.Insert)
+                if (plan.Operation == HsSqlCore.Compiler.Enums.DmlOperation.Insert)
                     throw new InvalidOperationException("INSERT cannot use row-set mutation approval mode.");
                 if (plan.MatchQueryCommand is null)
                     throw new InvalidOperationException("Row-set DML approval requires a SELECT match command.");

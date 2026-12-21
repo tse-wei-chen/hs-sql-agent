@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -130,8 +131,8 @@ public sealed class AdvancedJsonPathGrammarMatrixTests
         string sql,
         SqlAgentToolType source,
         SqlAgentToolType target) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, source),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, source),
             target,
             new SqlPlanValidationContext("advanced-json-path-grammar-v1"),
             new SqlExecutionPlanPolicy());

@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -84,13 +85,13 @@ public class CoreNoFromReferenceTests
     [Fact]
     public void Compile_DmlCorrelatedNoFromScalarSubquery_RemainsValid()
     {
-        var command = CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(
+        var command = SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(
                 "UPDATE users SET score = (SELECT users.score + 1) WHERE id = 7",
                 SqlAgentToolType.Postgres),
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"),
-            new DmlCompilationPolicy());
+            policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null);
 
         Assert.Equal(SqlStatementKind.Update, command.Kind);
         Assert.Contains("SELECT", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -100,13 +101,13 @@ public class CoreNoFromReferenceTests
     [Fact]
     public void Compile_DmlNoFromWildcardSubquery_FailsAtCoreBoundary()
     {
-        var ex = Assert.Throws<SqlCompilationException>(() => CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(
+        var ex = Assert.Throws<SqlCompilationException>(() => SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(
                 "UPDATE users SET score = (SELECT *) WHERE id = 7",
                 SqlAgentToolType.Postgres),
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"),
-            new DmlCompilationPolicy()));
+            policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null));
 
         Assert.Contains("requires a FROM source", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -118,8 +119,8 @@ public class CoreNoFromReferenceTests
         string sql,
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy());

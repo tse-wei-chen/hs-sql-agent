@@ -1,4 +1,4 @@
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 
 namespace SqlAgent.Test.Services;
 

@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using System.Data.Common;
 using SqlAgent.Service.Core.Execution;
 using Xunit;
@@ -44,7 +45,7 @@ public sealed class CoreDmlMySqlAssuredUpsertNativeTests
                 $"INSERT INTO `{table}` (id, name, email) VALUES (1, 'before', 'before@example.com')",
                 TestContext.Current.CancellationToken);
 
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO {table} (id, name, email) VALUES (1, 'after', 'after@example.com') " +
                 "ON CONFLICT (id) DO UPDATE SET name = excluded.name, email = excluded.email",
                 SqlAgentToolType.Postgres);
@@ -57,14 +58,14 @@ public sealed class CoreDmlMySqlAssuredUpsertNativeTests
                 TestContext.Current.CancellationToken);
             Assert.True(soleResolution.IsSoleEnforcedUniqueKey);
 
-            var command = CoreDmlCompiler.CreateDefault().Compile(
+            var command = SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.MySQL,
                 new SqlPlanValidationContext("policy-native-mysql-upsert-v1"),
                 targetProfile: new SqlProviderCapabilityProfile(
                     SqlAgentToolType.MySQL,
                     ServerVersion: serverVersion),
-                conflictTargetAssurance: soleResolution.ToConflictTargetAssurance());
+                conflictTargetAssurance: soleResolution.ToConflictTargetAssurance(), policy: null);
 
             Assert.Contains("ON DUPLICATE KEY UPDATE", command.Sql, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("AS `__core_proposed`", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -98,14 +99,14 @@ public sealed class CoreDmlMySqlAssuredUpsertNativeTests
             Assert.Equal(2, multipleResolution.EnforcedKeys.Count);
 
             var error = Assert.Throws<SqlCompilationException>(() =>
-                CoreDmlCompiler.CreateDefault().Compile(
+                SqlCoreFacade.CompileDml(
                     parsed,
                     SqlAgentToolType.MySQL,
                     new SqlPlanValidationContext("policy-native-mysql-upsert-v1"),
                     targetProfile: new SqlProviderCapabilityProfile(
                         SqlAgentToolType.MySQL,
                         ServerVersion: serverVersion),
-                    conflictTargetAssurance: multipleResolution.ToConflictTargetAssurance()));
+                    conflictTargetAssurance: multipleResolution.ToConflictTargetAssurance(), policy: null));
             Assert.Contains("sole enforced", error.Message, StringComparison.OrdinalIgnoreCase);
         }
         finally

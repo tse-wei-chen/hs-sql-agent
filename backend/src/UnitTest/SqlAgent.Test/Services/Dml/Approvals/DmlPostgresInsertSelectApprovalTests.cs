@@ -1,7 +1,7 @@
 using HsSqlAgent.Provider.PostgreSql;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.SqlParsing;
 using Npgsql;
 using SqlAgent.Service.Core.Execution;
 using Xunit;
@@ -167,11 +167,11 @@ public sealed class DmlPostgresInsertSelectApprovalTests
     [Fact]
     public void DistinctSource_FiveEqualityTerms_RejectsAtHostShapeGate()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO public.users (name) SELECT name FROM public.source_users " +
             "WHERE id = 1 AND name = 'Carol' AND id = 1 AND name = 'Carol' AND id = 1",
             SqlAgentToolType.Postgres);
-        var insert = Assert.IsType<HsSqlAgent.SqlCore.Core.Ast.InsertStatement>(parsed.Statement);
+        var insert = Assert.IsType<S.Statement.InsertStatement>(parsed.Syntax).Item;
         var rejection = Assert.Throws<NotSupportedException>(
             () => NativeInsertSelectSafety.RequireShape(
                 insert, SqlAgentToolType.Postgres, SqlAgentToolType.Postgres, maxAffectedRows: 2));
@@ -496,7 +496,7 @@ public sealed class DmlPostgresInsertSelectApprovalTests
         PostgresProvider provider, NativeDmlSchemaSnapshotService snapshot,
         string connectionString, string schema, string sql, bool allowSourceGrant = true)
     {
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
         await using var connection = provider.Connections.Create(connectionString);
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         var proof = await snapshot.CaptureAsync(

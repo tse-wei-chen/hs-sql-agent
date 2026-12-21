@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,38 +8,37 @@ public sealed class CoreLikeEscapeContractTests
     [Fact]
     public void Parse_LikeEscape_IsPreservedStructurally()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT name FROM users WHERE name LIKE 'A!_%' ESCAPE '!'",
             SqlAgentToolType.Postgres);
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var like = Assert.IsType<BinaryExpr>(select.Where);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var like = Assert.IsType<S.Expr.Like>(select.Head.Where.Value.Unwrapped);
 
-        Assert.Equal("LIKE", like.Operator);
-        Assert.Equal("!", like.LikeEscape);
+        Assert.False(like.caseInsensitive);
+        Assert.Equal('!', S.LikeEscapeModule.value(like.escape.Value));
     }
 
     [Fact]
     public void Parse_NotLikeEscape_PreservesEscapeOnPredicate()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT name FROM users WHERE name NOT LIKE 'A!_%' ESCAPE '!'",
             SqlAgentToolType.Postgres);
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var not = Assert.IsType<UnaryExpr>(select.Where);
-        var like = Assert.IsType<BinaryExpr>(not.Operand);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var like = Assert.IsType<S.Expr.Like>(select.Head.Where.Value.Unwrapped);
 
-        Assert.Equal("NOT", not.Operator);
-        Assert.Equal("LIKE", like.Operator);
-        Assert.Equal("!", like.LikeEscape);
+        Assert.True(like.negated);
+        Assert.False(like.caseInsensitive);
+        Assert.Equal('!', S.LikeEscapeModule.value(like.escape.Value));
     }
 
     [Fact]
     public void Parse_LikeEscape_RequiresLiteralCharacter()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT name FROM users WHERE name LIKE 'A%' ESCAPE escape_col",
                 SqlAgentToolType.Postgres));
 
@@ -54,7 +54,7 @@ public sealed class CoreLikeEscapeContractTests
         var sql = $"SELECT name FROM users WHERE name LIKE 'A%' ESCAPE '{escape}'";
 
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres));
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres));
 
         Assert.Contains("exactly one", error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -63,7 +63,7 @@ public sealed class CoreLikeEscapeContractTests
     public void Parse_MySqlNoBackslashEscapes_StillRequiresExplicitEscapeForLike()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT name FROM users WHERE name LIKE 'A%'",
                 SqlAgentToolType.MySQL,
                 MySqlProfile("NO_BACKSLASH_ESCAPES")));
@@ -76,15 +76,15 @@ public sealed class CoreLikeEscapeContractTests
     [Fact]
     public void Parse_MySqlNoBackslashEscapes_WithExplicitEscape_IsAccepted()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT name FROM users WHERE name LIKE 'A!_%' ESCAPE '!'",
             SqlAgentToolType.MySQL,
             MySqlProfile("NO_BACKSLASH_ESCAPES"));
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var like = Assert.IsType<BinaryExpr>(select.Where);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var like = Assert.IsType<S.Expr.Like>(select.Head.Where.Value.Unwrapped);
 
-        Assert.Equal("!", like.LikeEscape);
+        Assert.Equal('!', S.LikeEscapeModule.value(like.escape.Value));
     }
 
     [Theory]
@@ -133,8 +133,8 @@ public sealed class CoreLikeEscapeContractTests
     [Fact]
     public void CompileDelete_LikeEscape_UsesDmlLoweringContract()
     {
-        var command = CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(
+        var command = SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(
                 "DELETE FROM users WHERE name LIKE 'A!_%' ESCAPE '!'",
                 SqlAgentToolType.Postgres),
             SqlAgentToolType.MySQL,
@@ -148,8 +148,8 @@ public sealed class CoreLikeEscapeContractTests
     [Fact]
     public void CompileUpdate_LikeEscape_UsesQueryBackedPredicateContract()
     {
-        var command = CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(
+        var command = SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(
                 "UPDATE users SET display_name = 'Ada' WHERE name LIKE 'A!_%' ESCAPE '!'",
                 SqlAgentToolType.Postgres),
             SqlAgentToolType.Sqlite,
@@ -164,27 +164,27 @@ public sealed class CoreLikeEscapeContractTests
     public void ParseDml_MySqlNoBackslashEscapes_UsesSameExplicitEscapeGate()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "DELETE FROM users WHERE name LIKE 'A%'",
                 SqlAgentToolType.MySQL,
                 MySqlProfile("NO_BACKSLASH_ESCAPES")));
 
         Assert.Contains("NO_BACKSLASH_ESCAPES", error.Message, StringComparison.OrdinalIgnoreCase);
 
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE name LIKE 'A!_%' ESCAPE '!'",
             SqlAgentToolType.MySQL,
             MySqlProfile("NO_BACKSLASH_ESCAPES"));
 
-        Assert.IsType<DeleteStatement>(parsed.Statement);
+        Assert.IsType<S.Statement.DeleteStatement>(parsed.Syntax);
     }
 
     private static CompiledSqlCommand CompileQuery(
         string sql,
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy());

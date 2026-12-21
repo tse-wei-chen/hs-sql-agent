@@ -8,7 +8,7 @@ public sealed class CoreMySqlNoBackslashEscapesTests
     public void Parse_BackslashStringWithoutSourceProfile_RemainsFailClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT 'C:\\temp\\file' AS path",
                 SqlAgentToolType.MySQL));
 
@@ -20,7 +20,7 @@ public sealed class CoreMySqlNoBackslashEscapesTests
     public void Parse_AnsiMode_DoesNotImplyNoBackslashEscapes()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT 'C:\\temp\\file' AS path",
                 SqlAgentToolType.MySQL,
                 MySqlProfile("ANSI")));
@@ -31,22 +31,22 @@ public sealed class CoreMySqlNoBackslashEscapesTests
     [Fact]
     public void Parse_NoBackslashEscapes_PreservesLiteralBackslashesAndDoubledQuote()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT 'C:\\Users\\O''Brien' AS path",
             SqlAgentToolType.MySQL,
             MySqlProfile("NO_BACKSLASH_ESCAPES"));
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var literal = Assert.IsType<LiteralExpr>(Assert.Single(select.Select).Expression);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var literal = Assert.IsType<S.Expr.Literal>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
 
-        Assert.Equal("C:\\Users\\O'Brien", Assert.IsType<string>(literal.Value));
+        Assert.Equal("C:\\Users\\O'Brien", Assert.IsType<S.ScalarValue.Text>(literal.Item).Item);
     }
 
     [Fact]
     public void Parse_NoBackslashEscapes_DoesNotTreatBackslashAsQuoteEscape()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT 'a\\'xyz'",
                 SqlAgentToolType.MySQL,
                 MySqlProfile("NO_BACKSLASH_ESCAPES")));
@@ -58,7 +58,7 @@ public sealed class CoreMySqlNoBackslashEscapesTests
     public void Parse_BacktickIdentifierWithBackslashWithoutMode_RemainsFailClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT `path\\name` FROM users",
                 SqlAgentToolType.MySQL));
 
@@ -69,14 +69,14 @@ public sealed class CoreMySqlNoBackslashEscapesTests
     [Fact]
     public void Parse_BacktickIdentifierWithNoBackslashEscapes_PreservesBackslash()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT `path\\name` FROM users",
             SqlAgentToolType.MySQL,
             MySqlProfile("NO_BACKSLASH_ESCAPES"));
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var column = Assert.IsType<ColumnExpr>(Assert.Single(select.Select).Expression);
-        var part = Assert.Single(column.Name.Parts);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var column = Assert.IsType<S.Expr.Column>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
+        var part = Assert.Single(column.Item.Parts);
 
         Assert.Equal("path\\name", part.Value);
         Assert.True(part.WasQuoted);
@@ -86,28 +86,28 @@ public sealed class CoreMySqlNoBackslashEscapesTests
     public void Parse_AnsiQuotedIdentifierWithBackslash_RequiresBothRelevantModes()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT \"path\\name\" FROM users",
                 SqlAgentToolType.MySQL,
                 MySqlProfile("ANSI_QUOTES")));
 
         Assert.Contains("NO_BACKSLASH_ESCAPES", error.Message, StringComparison.OrdinalIgnoreCase);
 
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT \"path\\name\" FROM users",
             SqlAgentToolType.MySQL,
             MySqlProfile("ANSI_QUOTES", "NO_BACKSLASH_ESCAPES"));
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var column = Assert.IsType<ColumnExpr>(Assert.Single(select.Select).Expression);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var column = Assert.IsType<S.Expr.Column>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
 
-        Assert.Equal("path\\name", Assert.Single(column.Name.Parts).Value);
+        Assert.Equal("path\\name", Assert.Single(column.Item.Parts).Value);
     }
 
     [Fact]
     public void Parse_NoBackslashEscapesLike_WithoutExplicitEscape_RemainsFailClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT name FROM users WHERE name LIKE 'A%'",
                 SqlAgentToolType.MySQL,
                 MySqlProfile("NO_BACKSLASH_ESCAPES")));
@@ -120,16 +120,16 @@ public sealed class CoreMySqlNoBackslashEscapesTests
     [Fact]
     public void ParseDml_NoBackslashEscapes_UsesSameLiteralContract()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET home_path = 'C:\\Users\\Ada' WHERE id = 7",
             SqlAgentToolType.MySQL,
             MySqlProfile("NO_BACKSLASH_ESCAPES"));
 
-        var update = Assert.IsType<UpdateStatement>(parsed.Statement);
+        var update = Assert.IsType<S.Statement.UpdateStatement>(parsed.Syntax).Item;
         var assignment = Assert.Single(update.Assignments);
-        var literal = Assert.IsType<LiteralExpr>(assignment.Value);
+        var literal = Assert.IsType<S.Expr.Literal>(assignment.Value.Unwrapped);
 
-        Assert.Equal("C:\\Users\\Ada", Assert.IsType<string>(literal.Value));
+        Assert.Equal("C:\\Users\\Ada", Assert.IsType<S.ScalarValue.Text>(literal.Item).Item);
     }
 
     private static SqlProviderCapabilityProfile MySqlProfile(params string[] modes) =>

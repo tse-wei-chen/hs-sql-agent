@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using System.Collections.Immutable;
 using Xunit;
 
@@ -5,8 +6,7 @@ namespace SqlAgent.Test.Services;
 
 public sealed class CoreFirebirdOffsetTimestampCapabilityTests
 {
-    private static readonly SqlOffsetDateTimeValue OffsetValue = new(
-        new DateTimeOffset(2026, 8, 27, 17, 30, 0, TimeSpan.FromHours(8)));
+    private const string Timestamp = "TIMESTAMP WITH TIME ZONE '2026-08-27 17:30:00+08:00'";
 
     [Fact]
     public void Matrix_MySqlOffsetTimestamp_RemainsRejected()
@@ -25,7 +25,7 @@ public sealed class CoreFirebirdOffsetTimestampCapabilityTests
     public void CompileQuery_MySqlOffsetTimestamp_UsesCanonicalCapabilityId()
     {
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 OffsetQuery(),
                 SqlAgentToolType.MySQL,
                 new SqlPlanValidationContext("mysql-offset-v1"),
@@ -67,7 +67,7 @@ public sealed class CoreFirebirdOffsetTimestampCapabilityTests
         int? majorVersion)
     {
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 OffsetQuery(),
                 SqlAgentToolType.Firebird,
                 new SqlPlanValidationContext("firebird-offset-v1"),
@@ -81,7 +81,7 @@ public sealed class CoreFirebirdOffsetTimestampCapabilityTests
     [Fact]
     public void CompileQuery_Firebird4OffsetTimestamp_UsesTimestampWithTimeZone()
     {
-        var command = CoreSqlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileQuery(
             OffsetQuery(),
             SqlAgentToolType.Firebird,
             new SqlPlanValidationContext("firebird-offset-v1"),
@@ -99,12 +99,12 @@ public sealed class CoreFirebirdOffsetTimestampCapabilityTests
         int? majorVersion)
     {
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 OffsetInsert(),
                 SqlAgentToolType.Firebird,
                 new SqlPlanValidationContext("firebird-offset-v1"),
-                new DmlCompilationPolicy(),
-                majorVersion is null ? null : FirebirdProfile(majorVersion.Value)));
+                policy: new DmlCompilationPolicy(),
+                targetProfile: majorVersion is null ? null : FirebirdProfile(majorVersion.Value), conflictTargetAssurance: null));
 
         Assert.Contains("temporal.offset_timestamp", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("4.0", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -113,12 +113,12 @@ public sealed class CoreFirebirdOffsetTimestampCapabilityTests
     [Fact]
     public void CompileInsert_Firebird4OffsetTimestamp_UsesTimestampWithTimeZone()
     {
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             OffsetInsert(),
             SqlAgentToolType.Firebird,
             new SqlPlanValidationContext("firebird-offset-v1"),
-            new DmlCompilationPolicy(),
-            FirebirdProfile(4));
+            policy: new DmlCompilationPolicy(),
+            targetProfile: FirebirdProfile(4), conflictTargetAssurance: null);
 
         Assert.Contains("TIMESTAMP WITH TIME ZONE", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Single(command.Parameters);
@@ -127,42 +127,13 @@ public sealed class CoreFirebirdOffsetTimestampCapabilityTests
     private static SqlCapability OffsetCapability(ProviderSqlCapabilities matrix) =>
         Assert.Single(matrix.Capabilities, item => item.Id == "temporal.offset_timestamp");
 
-    private static ParsedStatement OffsetQuery()
+    private static SqlDocument OffsetQuery()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "events",
-            SelectColumns =
-            [
-                new ConstantSelectCondition
-                {
-                    Constant = OffsetValue,
-                    Alias = "event_time"
-                }
-            ]
-        };
-        return new ParsedStatement(
-            QueryDefinitionCoreMapper.Map(definition),
-            SqlAgentToolType.Postgres);
+        return SqlDocument.ParseQuery($"SELECT {Timestamp} AS event_time FROM events", SqlAgentToolType.Postgres);
     }
 
-    private static ParsedStatement OffsetInsert()
-    {
-        var span = SourceSpan.Unknown;
-        var insert = new InsertStatement(
-            new NamedTableSource(
-                SqlIdentifier.Unquoted("events", span),
-                null,
-                span),
-            [SqlIdentifier.Unquoted("event_time", span)],
-            new InsertValuesSource(
-                [
-                    [new LiteralExpr(OffsetValue, span)]
-                ],
-                span),
-            span);
-        return new ParsedStatement(insert, SqlAgentToolType.Postgres);
-    }
+    private static SqlDocument OffsetInsert() =>
+        SqlDocument.ParseDml($"INSERT INTO events (event_time) VALUES ({Timestamp})", SqlAgentToolType.Postgres);
 
     private static SqlProviderCapabilityProfile FirebirdProfile(int majorVersion) =>
         new(

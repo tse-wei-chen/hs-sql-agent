@@ -2,10 +2,10 @@ using System.Collections.Immutable;
 using System.Data.Common;
 using System.Globalization;
 using System.Text.Json;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Pipeline;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
 using HsSqlAgent.Provider.Abstractions;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler.SqlParsing;
 using SqlAgent.Service.Core.Execution;
 using Xunit;
 
@@ -63,7 +63,6 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
 
     // Retained only so existing provider subclasses do not need unrelated test-hook churn in this
     // strangler step. No shared test invokes the legacy DML compatibility surface.
-    protected abstract DmlDefinition CreateInsertDml();
 
 
     // These are physical target-database fences, not a fabricated provider shim.
@@ -393,7 +392,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
             var witness = new RelationalDmlTargetCommitWitness();
             await new DmlTargetFenceReadinessProbe().VerifyAsync(connection, provider, token);
 
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO {table} (ID) VALUES (17)", provider);
             var freshness = new NativeDmlSchemaSnapshotService();
             var snapshot = revalidateSchema
@@ -492,7 +491,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
             var profile = RuntimeServerProfileVerifier.Capture(provider, metadataConnection);
             async Task<ValidatedDmlPlan> CompileInsertAsync(int id)
             {
-                var parsed = CoreSqlTextParser.ParseDml(
+                var parsed = SqlDocument.ParseDml(
                     $"INSERT INTO {table} (ID) VALUES ({id})", provider);
                 var snapshot = await freshness.CaptureAsync(
                     metadataConnection, provider, parsed, token);
@@ -677,7 +676,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
         var token = TestContext.Current.CancellationToken;
         var sql = $"INSERT INTO {TestTableName} ({TestUserIdColumn}, {TestUserNameColumn}) " +
                   "VALUES (987654321, 'schema-probe')";
-        var parsed = CoreSqlTextParser.ParseDml(sql, provider);
+        var parsed = SqlDocument.ParseDml(sql, provider);
         var freshness = new NativeDmlSchemaSnapshotService();
 
         await using var connection = ProviderStrategy.CreateConnection(Fixture.ConnectionString);
@@ -714,7 +713,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
         var provider = Strategy.DbType;
         var token = TestContext.Current.CancellationToken;
         var tableName = "HSFRESH_" + Guid.NewGuid().ToString("N")[..12].ToUpperInvariant();
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             $"INSERT INTO {tableName} (ID, NAME) VALUES (1, 'snapshot')", provider);
         var freshness = new NativeDmlSchemaSnapshotService();
         await using var connection = ProviderStrategy.CreateConnection(Fixture.ConnectionString);
@@ -820,7 +819,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
 
         async Task<ValidatedDmlPlan> PlanAsync(long id)
         {
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO {tableName} (ID, NAME) VALUES ({id}, 'Alice')", provider);
             var snapshot = await freshness.CaptureAsync(connection, provider, parsed, token);
             Assert.NotNull(snapshot);
@@ -1098,8 +1097,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
     [Fact]
     public virtual async Task ExecuteQueryAsync_ShouldReturnValidJson()
     {
-        var definition = new QueryDefinition { TableName = TestTableName, Limit = 1 };
-        ValidateQuery(definition);
+        var definition = SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT * FROM {TestTableName} LIMIT 1"), SqlAgentToolType.Postgres);
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(await Strategy.ExecuteQueryAsync(
             definition,
             Fixture.ConnectionString,
@@ -1475,8 +1473,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
     [Fact]
     public virtual async Task ExecuteQueryAsync_ShouldReturnDbError_WhenTableNotFound()
     {
-        var definition = new QueryDefinition { TableName = "NON_EXISTENT_TABLE_HS" };
-        ValidateQuery(definition);
+        var definition = SqlDocument.ParseQuery("SELECT * FROM NON_EXISTENT_TABLE_HS", SqlAgentToolType.Postgres);
         var error = await Assert.ThrowsAsync<ProviderExecutionException>(() => Strategy.ExecuteQueryAsync(
             definition,
             Fixture.ConnectionString,
@@ -1489,12 +1486,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
     [Fact]
     public virtual async Task ExecuteQueryAsync_ShouldReturnDbError_WhenColumnNotFound()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = TestTableName,
-            SelectColumns = [new FieldSelectCondition { FieldName = $"{TestTableName}.NON_EXISTENT_COL_HS" }]
-        };
-        ValidateQuery(definition);
+        var definition = SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT {TestTableName}.NON_EXISTENT_COL_HS FROM {TestTableName}"), SqlAgentToolType.Postgres);
         var error = await Assert.ThrowsAsync<ProviderExecutionException>(() => Strategy.ExecuteQueryAsync(
             definition,
             Fixture.ConnectionString,
@@ -1508,19 +1500,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
     public async Task ExecuteQueryAsync_TimeValue_ShouldBindAsTypedParameter()
     {
         var execution = () => Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new ConstantSelectCondition
-                    {
-                        Constant = new SqlTimeValue(new TimeOnly(9, 30, 15)),
-                        Alias = "typed_time"
-                    }
-                ],
-                Limit = 1
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT TIME '09:30:15' AS typed_time FROM {TestTableName} LIMIT 1"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -1537,19 +1517,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
     public async Task ExecuteQueryAsync_LocalTimestampValue_ShouldBindAsTypedParameter()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new ConstantSelectCondition
-                    {
-                        Constant = new SqlLocalDateTimeValue(new DateTime(2026, 8, 21, 9, 30, 15)),
-                        Alias = "typed_timestamp"
-                    }
-                ],
-                Limit = 1
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT TIMESTAMP '2026-08-21 09:30:15' AS typed_timestamp FROM {TestTableName} LIMIT 1"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
         using var document = JsonDocument.Parse(json);
@@ -1563,19 +1531,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
     public async Task ExecuteQueryAsync_LegacyDateTimeConstant_ShouldUseTypedParameter()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new ConstantSelectCondition
-                    {
-                        Constant = new DateTime(2026, 8, 21, 9, 30, 15, DateTimeKind.Unspecified),
-                        Alias = "legacy_timestamp"
-                    }
-                ],
-                Limit = 1
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT TIMESTAMP '2026-08-21 09:30:15' AS legacy_timestamp FROM {TestTableName} LIMIT 1"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotEqual("[]", json);
@@ -1585,20 +1541,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
     public async Task ExecuteQueryAsync_OffsetTimestampValue_ShouldBindAsTypedParameter()
     {
         var execution = () => Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new ConstantSelectCondition
-                    {
-                        Constant = new SqlOffsetDateTimeValue(
-                            new DateTimeOffset(2026, 8, 21, 9, 30, 15, TimeSpan.FromHours(8))),
-                        Alias = "typed_offset_timestamp"
-                    }
-                ],
-                Limit = 1
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT TIMESTAMP WITH TIME ZONE '2026-08-21 09:30:15+08:00' AS typed_offset_timestamp FROM {TestTableName} LIMIT 1"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -1699,28 +1642,10 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
     }
 
     [Fact]
-    public virtual async Task ExecuteQueryAsync_ShouldSupportFullQueryDefinitionStructure()
+    public virtual async Task ExecuteQueryAsync_ShouldSupportFullQueryStructure()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                Alias = "u",
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = $"u.{TestUserIdColumn}", Alias = "user_id" },
-                    new FieldSelectCondition { FieldName = $"u.{TestUserNameColumn}", Alias = "user_name" }
-                ],
-                WhereColumnsAndValues =
-                [
-                    new BasicWhereCondition { FieldName = $"u.{TestUserIdColumn}", Operator = ">", Value = 0 }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = $"u.{TestUserIdColumn}", Direction = SortDirection.Asc }
-                ],
-                Limit = 2
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT u.{TestUserIdColumn} AS user_id, u.{TestUserNameColumn} AS user_name FROM {TestTableName} u WHERE u.{TestUserIdColumn} > 0 ORDER BY u.{TestUserIdColumn} LIMIT 2"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(json);
@@ -1732,38 +1657,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
     public virtual async Task ExecuteQueryAsync_ShouldSupportSubQuerySelectCondition()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                Alias = "u",
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = $"u.{TestUserNameColumn}", Alias = "uname" },
-                    new SubQuerySelectCondition
-                    {
-                        TableName = TestOrdersTableName,
-                        SelectColumns =
-                        [
-                            new FunctionSelectCondition
-                            {
-                                FunctionName = "COUNT",
-                                Arguments = [new FieldSelectCondition { FieldName = TestOrdersIdColumn }]
-                            }
-                        ],
-                        WhereColumnsAndValues =
-                        [
-                            new ColumnCompareWhereCondition
-                            {
-                                LeftFieldName = TestOrdersUserIdColumn,
-                                Operator = "=",
-                                RightFieldName = $"u.{TestUserIdColumn}"
-                            }
-                        ],
-                        Alias = "order_count"
-                    }
-                ],
-                Limit = 1
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT u.{TestUserNameColumn} AS uname, (SELECT COUNT({TestOrdersIdColumn}) FROM {TestOrdersTableName} WHERE {TestOrdersUserIdColumn} = u.{TestUserIdColumn}) AS order_count FROM {TestTableName} u LIMIT 1"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(json);
@@ -1778,46 +1672,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
         const string alias = "total_sales";
         const string tableAlias = "od";
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestOrderDetailsTableName,
-                Alias = tableAlias,
-                SelectColumns =
-                [
-                    new FunctionSelectCondition
-                    {
-                        Alias = alias,
-                        FunctionName = "ROUND",
-                        Arguments =
-                        [
-                            new FunctionSelectCondition
-                            {
-                                FunctionName = "SUM",
-                                Arguments =
-                                [
-                                    new OperationSelectCondition
-                                    {
-                                        Left = new OperationSelectCondition
-                                        {
-                                            Left = new FieldSelectCondition { FieldName = $"{tableAlias}.{TestOrderDetailsUnitPriceColumn}" },
-                                            Operator = ArithmeticOperator.Multiply,
-                                            Right = new FieldSelectCondition { FieldName = $"{tableAlias}.{TestOrderDetailsQuantityColumn}" }
-                                        },
-                                        Operator = ArithmeticOperator.Multiply,
-                                        Right = new OperationSelectCondition
-                                        {
-                                            Left = new ConstantSelectCondition { Constant = 1 },
-                                            Operator = ArithmeticOperator.Subtract,
-                                            Right = new FieldSelectCondition { FieldName = $"{tableAlias}.{TestOrderDetailsDiscountColumn}" }
-                                        }
-                                    }
-                                ]
-                            },
-                            new ConstantSelectCondition { Constant = 2 }
-                        ]
-                    }
-                ]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT ROUND(SUM({tableAlias}.{TestOrderDetailsUnitPriceColumn} * {tableAlias}.{TestOrderDetailsQuantityColumn} * (1 - {tableAlias}.{TestOrderDetailsDiscountColumn})), 2) AS {alias} FROM {TestOrderDetailsTableName} {tableAlias}"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(json);
@@ -1837,14 +1692,7 @@ public abstract class BaseStrategyTests<TStrategy, TFixture> : IClassFixture<TFi
     public virtual Task ExecuteQueryAsync_ShouldSupportWhereNotIsOrIsNot() => Task.CompletedTask;
     public virtual Task ExecuteQueryAsync_ShouldSupportGroupHavingCondition() => Task.CompletedTask;
 
-    protected static void ValidateQuery(QueryDefinition definition)
-    {
-        ArgumentNullException.ThrowIfNull(definition);
-        _ = QueryDefinitionCoreMapper.Map(definition);
-    }
 
-    protected static void ValidateDml(DmlDefinition definition) =>
-        ArgumentNullException.ThrowIfNull(definition);
 
     private static bool TryGetPropertyIgnoreCase(JsonElement row, string propertyName, out JsonElement value)
     {

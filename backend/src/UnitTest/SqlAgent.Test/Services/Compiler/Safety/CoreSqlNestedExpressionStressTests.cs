@@ -1,8 +1,8 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.SqlParsing;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.SqlParsing;
+using HsSqlCore.Compiler.Enums;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -29,8 +29,8 @@ public sealed class CoreSqlNestedExpressionStressTests
         for (var level = 2; level <= depth; level++)
             sql = $"SELECT {level} UNION ({sql})";
 
-        var parsed = CoreSqlTextParser.ParseQuery(sql, dialect);
-        Assert.NotNull(parsed.Statement);
+        var parsed = SqlDocument.ParseQuery(sql, dialect);
+        Assert.NotNull(parsed.Syntax);
     }
 
     [Theory]
@@ -44,8 +44,8 @@ public sealed class CoreSqlNestedExpressionStressTests
         for (var depth = 0; depth < 512; depth++)
             sql = "WITH c AS (" + sql + ") SELECT id FROM c";
 
-        var parsed = CoreSqlTextParser.ParseQuery(sql, dialect);
-        Assert.NotNull(parsed.Statement);
+        var parsed = SqlDocument.ParseQuery(sql, dialect);
+        Assert.NotNull(parsed.Syntax);
     }
 
     [Theory]
@@ -71,8 +71,8 @@ public sealed class CoreSqlNestedExpressionStressTests
         for (var i = 0; i < 512; i++)
             sql = "SELECT d.id FROM (" + sql + ") AS d";
 
-        var parsed = CoreSqlTextParser.ParseQuery(sql, dialect);
-        Assert.NotNull(parsed.Statement);
+        var parsed = SqlDocument.ParseQuery(sql, dialect);
+        Assert.NotNull(parsed.Syntax);
     }
 
     [Theory]
@@ -86,8 +86,8 @@ public sealed class CoreSqlNestedExpressionStressTests
                 ? "WITH c AS (" + sql + ") SELECT id FROM c"
                 : "SELECT d.id FROM (" + sql + ") AS d";
 
-        var parsed = CoreSqlTextParser.ParseQuery(sql, dialect);
-        Assert.NotNull(parsed.Statement);
+        var parsed = SqlDocument.ParseQuery(sql, dialect);
+        Assert.NotNull(parsed.Syntax);
     }
 
     [Fact]
@@ -96,7 +96,7 @@ public sealed class CoreSqlNestedExpressionStressTests
         const string sql =
             "SELECT 1 UNION (SELECT 2 ORDER BY 1) INTERSECT SELECT 3";
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres));
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres));
         Assert.Contains("ORDER BY/OFFSET", error.Message, StringComparison.Ordinal);
     }
 
@@ -540,9 +540,9 @@ public sealed class CoreSqlNestedExpressionStressTests
         var sql = "SELECT u.id FROM users AS u "
             + "CROSS JOIN LATERAL (SELECT u.id AS id) AS q "
             + "CROSS JOIN (SELECT q.id AS id) AS r";
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
         var error = Assert.Throws<InvalidOperationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 parsed, SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("scope-aware-mixed-binder-v1"),
                 new SqlExecutionPlanPolicy()));
@@ -558,9 +558,9 @@ public sealed class CoreSqlNestedExpressionStressTests
     {
         var sql = "SELECT missing_outer.id, "
             + "(SELECT missing_inner.id FROM archived) FROM users AS u";
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
         var error = Assert.Throws<InvalidOperationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 parsed, SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("scope-aware-mixed-binder-v1"),
                 new SqlExecutionPlanPolicy()));
@@ -576,9 +576,9 @@ public sealed class CoreSqlNestedExpressionStressTests
     {
         var sql = "SELECT (SELECT missing_inner.id FROM archived), "
             + "missing_outer.id FROM users AS u";
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
         var error = Assert.Throws<InvalidOperationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 parsed, SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("scope-aware-mixed-binder-v1"),
                 new SqlExecutionPlanPolicy()));
@@ -823,9 +823,9 @@ public sealed class CoreSqlNestedExpressionStressTests
             + string.Concat(Enumerable.Repeat("(SELECT ", depth))
             + "missing.id" + new string(')', depth)
             + " FROM users AS u";
-        var parsed = CoreSqlTextParser.ParseQuery(sql, dialect);
+        var parsed = SqlDocument.ParseQuery(sql, dialect);
         var error = Assert.Throws<InvalidOperationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 parsed, dialect,
                 new SqlPlanValidationContext("iterative-cross-query-scope-v1"),
                 new SqlExecutionPlanPolicy()));

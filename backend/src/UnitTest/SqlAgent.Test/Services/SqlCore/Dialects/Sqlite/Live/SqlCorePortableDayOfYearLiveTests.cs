@@ -1,6 +1,6 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
 using Microsoft.Data.Sqlite;
 using MySql.Data.MySqlClient;
 using Xunit;
@@ -89,7 +89,7 @@ public sealed class SqlCorePortableDayOfYearLiveTests
         Assert.False(await reader.ReadAsync(token));
     }
 
-    private static HsSqlAgent.SqlCore.Core.Compilation.CompiledSqlCommand Compile(
+    private static HsSqlCore.Compiler.Core.Compilation.CompiledSqlCommand Compile(
         SqlAgentToolType target) =>
         SqlCoreFacade.CompileQuery(SourceSql, SqlAgentToolType.Postgres, target,
             new SqlPlanValidationContext("portable-day-of-year-live"),

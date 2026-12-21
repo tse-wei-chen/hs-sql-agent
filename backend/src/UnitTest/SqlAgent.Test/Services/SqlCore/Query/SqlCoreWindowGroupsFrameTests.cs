@@ -1,4 +1,4 @@
-using HsSqlAgent.SqlCore;
+using HsSqlCore.Compiler;
 using Microsoft.Data.Sqlite;
 using Npgsql;
 using System.Data.Common;
@@ -37,7 +37,7 @@ public sealed class SqlCoreWindowGroupsFrameTests
     public void Parse_UnprovenSourceGroupsFrame_FailsAtSourceSyntax(SqlAgentToolType source)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(GroupsQuery, source));
+            SqlDocument.ParseQuery(GroupsQuery, source));
         Assert.Contains("window.groups", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -153,8 +153,8 @@ public sealed class SqlCoreWindowGroupsFrameTests
 
     private static CompiledSqlCommand Compile(
         string sql, SqlAgentToolType source, SqlAgentToolType target) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, source), target,
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, source), target,
             new SqlPlanValidationContext("g10-groups-frame-v1"),
             new SqlExecutionPlanPolicy());
 }

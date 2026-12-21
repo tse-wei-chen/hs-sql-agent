@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -161,15 +162,15 @@ public class CoreNullOrderingTranslationTests
     [Fact]
     public void Compile_InsertSelectDefaultEquivalentNullOrdering_UsesSharedDmlRewrite()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO user_archive (id) SELECT id FROM users ORDER BY id ASC NULLS FIRST LIMIT 1",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MySQL,
             new SqlPlanValidationContext("policy-v1"),
-            new DmlCompilationPolicy());
+            policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null);
 
         Assert.Contains("INSERT", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("ORDER BY", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -179,15 +180,15 @@ public class CoreNullOrderingTranslationTests
     [Fact]
     public void Compile_UpdateScalarSubqueryDefaultEquivalentNullOrdering_UsesSharedDmlRewrite()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET manager_id = (SELECT id FROM managers ORDER BY id ASC NULLS FIRST LIMIT 1) WHERE id = 7",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MySQL,
             new SqlPlanValidationContext("policy-v1"),
-            new DmlCompilationPolicy());
+            policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null);
 
         Assert.Contains("UPDATE", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("SELECT", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -198,15 +199,15 @@ public class CoreNullOrderingTranslationTests
     [Fact]
     public void Compile_InsertSelectInverseNullOrderingOnDirectColumn_UsesSharedDmlRewrite()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO user_archive (id) SELECT id FROM users ORDER BY id ASC NULLS LAST LIMIT 1",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MySQL,
             new SqlPlanValidationContext("policy-v1"),
-            new DmlCompilationPolicy());
+            policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null);
 
         Assert.Contains("INSERT", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("CASE", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -217,15 +218,15 @@ public class CoreNullOrderingTranslationTests
     [Fact]
     public void Compile_UpdateScalarSubqueryInverseNullOrderingOnDirectColumn_UsesSharedDmlRewrite()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET manager_id = (SELECT id FROM managers ORDER BY id DESC NULLS FIRST LIMIT 1) WHERE id = 7",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MySQL,
             new SqlPlanValidationContext("policy-v1"),
-            new DmlCompilationPolicy());
+            policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null);
 
         Assert.Contains("UPDATE", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("CASE", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -237,8 +238,8 @@ public class CoreNullOrderingTranslationTests
         string sql,
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy());

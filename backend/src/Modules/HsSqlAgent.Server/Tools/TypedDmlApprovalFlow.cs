@@ -16,7 +16,7 @@ internal sealed class TypedDmlApprovalFlow(
     public async Task<TypedDmlExecutionTiming> ExecuteAsync(
         ISqlProvider provider,
         string connectionString,
-        ParsedStatement parsedMutation,
+        SqlDocument parsedMutation,
         DmlApprovalExecutionContext approvalContext,
         IDmlApprovalProvider? approvalProvider,
         string approvalTitle,

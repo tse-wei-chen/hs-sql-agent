@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -74,12 +75,12 @@ public sealed class CoreFirebirdDecimalCapabilityTests
     {
         const decimal value = 1234567890123456789.1m;
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             DecimalInsert(value),
             SqlAgentToolType.Firebird,
             new SqlPlanValidationContext("firebird-decimal-v1"),
-            new DmlCompilationPolicy(),
-            FirebirdProfile(4));
+            policy: new DmlCompilationPolicy(),
+            targetProfile: FirebirdProfile(4), conflictTargetAssurance: null);
 
         Assert.Contains("DECIMAL(20,1)", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Single(command.Parameters);
@@ -89,49 +90,22 @@ public sealed class CoreFirebirdDecimalCapabilityTests
     private static CompiledSqlCommand CompileQuery(
         decimal value,
         SqlProviderCapabilityProfile? targetProfile) =>
-        CoreSqlCompiler.CreateDefault().Compile(
+        SqlCoreFacade.CompileQuery(
             DecimalQuery(value),
             SqlAgentToolType.Firebird,
             new SqlPlanValidationContext("firebird-decimal-v1"),
             new SqlExecutionPlanPolicy(),
             targetProfile);
 
-    private static ParsedStatement DecimalQuery(decimal value)
+    private static SqlDocument DecimalQuery(decimal value)
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "orders",
-            SelectColumns =
-            [
-                new ConstantSelectCondition
-                {
-                    Constant = value,
-                    Alias = "amount"
-                }
-            ]
-        };
-
-        return new ParsedStatement(
-            QueryDefinitionCoreMapper.Map(definition),
-            SqlAgentToolType.Postgres);
+        return SqlDocument.ParseQuery(
+            FormattableString.Invariant($"SELECT {value} AS amount FROM orders"), SqlAgentToolType.Postgres);
     }
 
-    private static ParsedStatement DecimalInsert(decimal value)
-    {
-        var span = SourceSpan.Unknown;
-        return new ParsedStatement(
-            new InsertStatement(
-                new NamedTableSource(
-                    SqlIdentifier.Unquoted("orders", span),
-                    null,
-                    span),
-                [SqlIdentifier.Unquoted("amount", span)],
-                new InsertValuesSource(
-                    [[new LiteralExpr(value, span)]],
-                    span),
-                span),
-            SqlAgentToolType.Postgres);
-    }
+    private static SqlDocument DecimalInsert(decimal value) =>
+        SqlDocument.ParseDml(
+            FormattableString.Invariant($"INSERT INTO orders (amount) VALUES ({value})"), SqlAgentToolType.Postgres);
 
     private static SqlCapability ExtendedDecimalCapability(ProviderSqlCapabilities matrix) =>
         Assert.Single(

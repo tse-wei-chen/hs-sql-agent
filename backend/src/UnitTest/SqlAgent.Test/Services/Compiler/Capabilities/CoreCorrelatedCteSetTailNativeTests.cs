@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using System.Data.Common;
 using Xunit;
 
@@ -45,7 +46,7 @@ public sealed class CoreCorrelatedCteSetTailNativeTests
                 $"INSERT INTO {archiveTable} (id, tenant_id) VALUES (1, 7), (3, 7), (9, 8)",
                 TestContext.Current.CancellationToken);
 
-            var parsed = CoreSqlTextParser.ParseQuery(
+            var parsed = SqlDocument.ParseQuery(
                 $"SELECT u.id, (" +
                 $"WITH active AS (SELECT id FROM {archiveTable} WHERE tenant_id = 7) " +
                 "SELECT a.id FROM active AS a WHERE a.id <= u.id " +
@@ -53,7 +54,7 @@ public sealed class CoreCorrelatedCteSetTailNativeTests
                 "ORDER BY 1 DESC LIMIT 1) AS picked " +
                 $"FROM {outerTable} AS u ORDER BY u.id",
                 SqlAgentToolType.Postgres);
-            var compiled = CoreSqlCompiler.CreateDefault().Compile(
+            var compiled = SqlCoreFacade.CompileQuery(
                 parsed,
                 targetProvider,
                 new SqlPlanValidationContext("policy-native-correlated-cte-set-v1"),

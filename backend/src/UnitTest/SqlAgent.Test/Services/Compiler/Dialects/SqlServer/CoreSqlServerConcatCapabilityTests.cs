@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -65,22 +66,22 @@ public sealed class CoreSqlServerConcatCapabilityTests
     [Fact]
     public void Compile_DmlPredicate_UsesSameSqlServerConcatProfileContract()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE first_name || last_name = 'AB'",
             SqlAgentToolType.Postgres);
 
-        var oldRuntime = CoreDmlCompiler.CreateDefault().Compile(
+        var oldRuntime = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MsSqlServer,
             new SqlPlanValidationContext("concat-test"),
-            new DmlCompilationPolicy(),
-            SqlServerProfile(14, 140));
-        var nativeRuntime = CoreDmlCompiler.CreateDefault().Compile(
+            policy: new DmlCompilationPolicy(),
+            targetProfile: SqlServerProfile(14, 140), conflictTargetAssurance: null);
+        var nativeRuntime = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MsSqlServer,
             new SqlPlanValidationContext("concat-test"),
-            new DmlCompilationPolicy(),
-            SqlServerProfile(17, 170));
+            policy: new DmlCompilationPolicy(),
+            targetProfile: SqlServerProfile(17, 170), conflictTargetAssurance: null);
 
         Assert.Contains(" + ", oldRuntime.Sql, StringComparison.Ordinal);
         Assert.Contains(" || ", nativeRuntime.Sql, StringComparison.Ordinal);
@@ -90,13 +91,13 @@ public sealed class CoreSqlServerConcatCapabilityTests
     public void Compile_RawSqlServerPipesSource_RemainsFailClosedEvenWith17Profile()
     {
         var sourceProfile = SqlServerProfile(17, 170);
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT first_name || last_name FROM users",
             SqlAgentToolType.MsSqlServer,
             sourceProfile);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("concat-test"),
@@ -110,12 +111,12 @@ public sealed class CoreSqlServerConcatCapabilityTests
     [Fact]
     public void Compile_TargetProfile_DoesNotAuthorizeRawSqlServerSourcePipes()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT first_name || last_name FROM users",
             SqlAgentToolType.MsSqlServer);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 parsed,
                 SqlAgentToolType.MsSqlServer,
                 new SqlPlanValidationContext("concat-test"),
@@ -150,11 +151,11 @@ public sealed class CoreSqlServerConcatCapabilityTests
     private static CompiledSqlCommand CompileQuery(
         SqlProviderCapabilityProfile? targetProfile)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT first_name || last_name FROM users",
             SqlAgentToolType.Postgres);
 
-        return CoreSqlCompiler.CreateDefault().Compile(
+        return SqlCoreFacade.CompileQuery(
             parsed,
             SqlAgentToolType.MsSqlServer,
             new SqlPlanValidationContext("concat-test"),

@@ -3,7 +3,7 @@ using System.Data;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Npgsql;
 using SqlAgent.Service.Core.Execution;
 using Xunit;

@@ -25,21 +25,21 @@ internal static class DapperTemporalTypeHandlerRegistry
         if (Interlocked.Exchange(ref _registered, 1) != 0)
             return;
 
-        SqlMapper.AddTypeHandler(new SqlDateValueTypeHandler());
-        SqlMapper.AddTypeHandler(new SqlTimeValueTypeHandler());
-        SqlMapper.AddTypeHandler(new SqlLocalDateTimeValueTypeHandler());
-        SqlMapper.AddTypeHandler(new SqlOffsetDateTimeValueTypeHandler());
+        SqlMapper.AddTypeHandler(new DateHandler());
+        SqlMapper.AddTypeHandler(new TimeHandler());
+        SqlMapper.AddTypeHandler(new LocalDateTimeHandler());
+        SqlMapper.AddTypeHandler(new OffsetDateTimeHandler());
     }
 
-    internal static void ConfigureDateParameter(IDbDataParameter parameter, SqlDateValue? value)
+    internal static void ConfigureDateParameter(IDbDataParameter parameter, S.ScalarValue.Date? value)
     {
         parameter.DbType = DbType.Date;
         parameter.Value = value is null
             ? DBNull.Value
-            : value.Value.ToDateTime(TimeOnly.MinValue);
+            : value.Item.ToDateTime(TimeOnly.MinValue);
     }
 
-    internal static void ConfigureTimeParameter(IDbDataParameter parameter, SqlTimeValue? value)
+    internal static void ConfigureTimeParameter(IDbDataParameter parameter, S.ScalarValue.Time? value)
     {
         if (IsProviderParameter(parameter, OracleParameterType))
         {
@@ -48,19 +48,19 @@ internal static class DapperTemporalTypeHandlerRegistry
         }
 
         parameter.DbType = DbType.Time;
-        parameter.Value = value is null ? DBNull.Value : value.Value.ToTimeSpan();
+        parameter.Value = value is null ? DBNull.Value : value.Item.ToTimeSpan();
     }
 
     internal static void ConfigureLocalDateTimeParameter(
         IDbDataParameter parameter,
-        SqlLocalDateTimeValue? value)
+        S.ScalarValue.LocalDateTime? value)
     {
         if (IsProviderParameter(parameter, FirebirdParameterType))
         {
             SetProviderEnum(parameter, "FbDbType", "TimeStamp");
             parameter.Value = value is null
                 ? DBNull.Value
-                : DateTime.SpecifyKind(value.Value, DateTimeKind.Unspecified);
+                : DateTime.SpecifyKind(value.Item, DateTimeKind.Unspecified);
             return;
         }
 
@@ -69,7 +69,7 @@ internal static class DapperTemporalTypeHandlerRegistry
             SetProviderEnum(parameter, "MySqlDbType", "DateTime");
             parameter.Value = value is null
                 ? DBNull.Value
-                : DateTime.SpecifyKind(value.Value, DateTimeKind.Unspecified);
+                : DateTime.SpecifyKind(value.Item, DateTimeKind.Unspecified);
             return;
         }
 
@@ -78,26 +78,26 @@ internal static class DapperTemporalTypeHandlerRegistry
             SetProviderEnum(parameter, "OracleDbType", "TimeStamp");
             parameter.Value = value is null
                 ? DBNull.Value
-                : DateTime.SpecifyKind(value.Value, DateTimeKind.Unspecified);
+                : DateTime.SpecifyKind(value.Item, DateTimeKind.Unspecified);
             return;
         }
 
         parameter.DbType = DbType.DateTime2;
         parameter.Value = value is null
             ? DBNull.Value
-            : DateTime.SpecifyKind(value.Value, DateTimeKind.Unspecified);
+            : DateTime.SpecifyKind(value.Item, DateTimeKind.Unspecified);
     }
 
     internal static void ConfigureOffsetDateTimeParameter(
         IDbDataParameter parameter,
-        SqlOffsetDateTimeValue? value)
+        S.ScalarValue.OffsetDateTime? value)
     {
         if (IsProviderParameter(parameter, FirebirdParameterType))
         {
             SetProviderEnum(parameter, "FbDbType", "TimeStampTZ");
             parameter.Value = value is null
                 ? DBNull.Value
-                : CreateFirebirdZonedDateTime(parameter, value.Value);
+                : CreateFirebirdZonedDateTime(parameter, value.Item);
             return;
         }
 
@@ -115,76 +115,76 @@ internal static class DapperTemporalTypeHandlerRegistry
             SetProviderEnum(parameter, "NpgsqlDbType", "TimestampTz");
             parameter.Value = value is null
                 ? DBNull.Value
-                : value.Value.ToUniversalTime();
+                : value.Item.ToUniversalTime();
             return;
         }
 
         if (IsProviderParameter(parameter, OracleParameterType))
         {
             SetProviderEnum(parameter, "OracleDbType", "TimeStampTZ");
-            parameter.Value = value is null ? DBNull.Value : value.Value;
+            parameter.Value = value is null ? DBNull.Value : value.Item;
             return;
         }
 
         parameter.DbType = DbType.DateTimeOffset;
-        parameter.Value = value is null ? DBNull.Value : value.Value;
+        parameter.Value = value is null ? DBNull.Value : value.Item;
     }
 
-    private sealed class SqlDateValueTypeHandler : SqlMapper.TypeHandler<SqlDateValue>
+    private sealed class DateHandler : SqlMapper.TypeHandler<S.ScalarValue.Date>
     {
-        public override void SetValue(IDbDataParameter parameter, SqlDateValue? value) =>
+        public override void SetValue(IDbDataParameter parameter, S.ScalarValue.Date? value) =>
             ConfigureDateParameter(parameter, value);
 
-        public override SqlDateValue Parse(object value) => value switch
+        public override S.ScalarValue.Date Parse(object value) => value switch
         {
-            DateOnly date => new SqlDateValue(date),
-            DateTime dateTime => new SqlDateValue(DateOnly.FromDateTime(dateTime)),
-            _ => new SqlDateValue(DateOnly.Parse(
+            DateOnly date => (S.ScalarValue.Date)S.ScalarValue.NewDate(date),
+            DateTime dateTime => (S.ScalarValue.Date)S.ScalarValue.NewDate(DateOnly.FromDateTime(dateTime)),
+            _ => (S.ScalarValue.Date)S.ScalarValue.NewDate(DateOnly.Parse(
                 Convert.ToString(value, CultureInfo.InvariantCulture)!,
                 CultureInfo.InvariantCulture))
         };
     }
 
-    private sealed class SqlTimeValueTypeHandler : SqlMapper.TypeHandler<SqlTimeValue>
+    private sealed class TimeHandler : SqlMapper.TypeHandler<S.ScalarValue.Time>
     {
-        public override void SetValue(IDbDataParameter parameter, SqlTimeValue? value) =>
+        public override void SetValue(IDbDataParameter parameter, S.ScalarValue.Time? value) =>
             ConfigureTimeParameter(parameter, value);
 
-        public override SqlTimeValue Parse(object value) => value switch
+        public override S.ScalarValue.Time Parse(object value) => value switch
         {
-            TimeOnly time => new SqlTimeValue(time),
-            TimeSpan duration => new SqlTimeValue(TimeOnly.FromTimeSpan(duration)),
-            DateTime dateTime => new SqlTimeValue(TimeOnly.FromDateTime(dateTime)),
-            _ => new SqlTimeValue(TimeOnly.Parse(
+            TimeOnly time => (S.ScalarValue.Time)S.ScalarValue.NewTime(time),
+            TimeSpan duration => (S.ScalarValue.Time)S.ScalarValue.NewTime(TimeOnly.FromTimeSpan(duration)),
+            DateTime dateTime => (S.ScalarValue.Time)S.ScalarValue.NewTime(TimeOnly.FromDateTime(dateTime)),
+            _ => (S.ScalarValue.Time)S.ScalarValue.NewTime(TimeOnly.Parse(
                 Convert.ToString(value, CultureInfo.InvariantCulture)!,
                 CultureInfo.InvariantCulture))
         };
     }
 
-    private sealed class SqlLocalDateTimeValueTypeHandler : SqlMapper.TypeHandler<SqlLocalDateTimeValue>
+    private sealed class LocalDateTimeHandler : SqlMapper.TypeHandler<S.ScalarValue.LocalDateTime>
     {
-        public override void SetValue(IDbDataParameter parameter, SqlLocalDateTimeValue? value) =>
+        public override void SetValue(IDbDataParameter parameter, S.ScalarValue.LocalDateTime? value) =>
             ConfigureLocalDateTimeParameter(parameter, value);
 
-        public override SqlLocalDateTimeValue Parse(object value) => value switch
+        public override S.ScalarValue.LocalDateTime Parse(object value) => value switch
         {
-            DateTime dateTime => new SqlLocalDateTimeValue(dateTime),
-            _ => new SqlLocalDateTimeValue(DateTime.Parse(
+            DateTime dateTime => (S.ScalarValue.LocalDateTime)S.ScalarValue.NewLocalDateTime(dateTime),
+            _ => (S.ScalarValue.LocalDateTime)S.ScalarValue.NewLocalDateTime(DateTime.Parse(
                 Convert.ToString(value, CultureInfo.InvariantCulture)!,
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.None))
         };
     }
 
-    private sealed class SqlOffsetDateTimeValueTypeHandler : SqlMapper.TypeHandler<SqlOffsetDateTimeValue>
+    private sealed class OffsetDateTimeHandler : SqlMapper.TypeHandler<S.ScalarValue.OffsetDateTime>
     {
-        public override void SetValue(IDbDataParameter parameter, SqlOffsetDateTimeValue? value) =>
+        public override void SetValue(IDbDataParameter parameter, S.ScalarValue.OffsetDateTime? value) =>
             ConfigureOffsetDateTimeParameter(parameter, value);
 
-        public override SqlOffsetDateTimeValue Parse(object value) => value switch
+        public override S.ScalarValue.OffsetDateTime Parse(object value) => value switch
         {
-            DateTimeOffset dateTimeOffset => new SqlOffsetDateTimeValue(dateTimeOffset),
-            _ => new SqlOffsetDateTimeValue(DateTimeOffset.Parse(
+            DateTimeOffset dateTimeOffset => (S.ScalarValue.OffsetDateTime)S.ScalarValue.NewOffsetDateTime(dateTimeOffset),
+            _ => (S.ScalarValue.OffsetDateTime)S.ScalarValue.NewOffsetDateTime(DateTimeOffset.Parse(
                 Convert.ToString(value, CultureInfo.InvariantCulture)!,
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.None))

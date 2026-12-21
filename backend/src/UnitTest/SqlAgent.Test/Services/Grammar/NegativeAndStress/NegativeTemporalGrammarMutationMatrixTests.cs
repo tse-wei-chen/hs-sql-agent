@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -40,8 +41,8 @@ public sealed class NegativeTemporalGrammarMutationMatrixTests
         };
 
         var ex = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
-                CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.MsSqlServer),
+            SqlCoreFacade.CompileQuery(
+                SqlDocument.ParseQuery(sql, SqlAgentToolType.MsSqlServer),
                 targetProvider,
                 new SqlPlanValidationContext("negative-temporal-dateadd-v1"),
                 new SqlExecutionPlanPolicy()));
@@ -59,7 +60,7 @@ public sealed class NegativeTemporalGrammarMutationMatrixTests
     {
         // Native source grammar now rejects before a target compiler is selected.
         var ex = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT EXTRACT(HOUR FROM created_at) FROM events",
                 sourceDialect));
 
@@ -75,8 +76,8 @@ public sealed class NegativeTemporalGrammarMutationMatrixTests
         SqlAgentToolType targetProvider)
     {
         var ex = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
-                CoreSqlTextParser.ParseQuery(
+            SqlCoreFacade.CompileQuery(
+                SqlDocument.ParseQuery(
                     "SELECT DATEDIFF(HOUR, created_at, updated_at) FROM events",
                     SqlAgentToolType.MsSqlServer),
                 targetProvider,

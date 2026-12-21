@@ -1,9 +1,9 @@
 using System.Diagnostics;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -66,11 +66,11 @@ public sealed class CoreSchemaScanWorkBudgetTests
         var provider = SqlAgentToolType.Postgres;
         var context = Context(provider, 1024);
         var sql = "SELECT " + string.Join(",", Enumerable.Repeat("c1023", 8192)) + " FROM users";
-        var parsed = parsedRoute ? CoreSqlTextParser.ParseQuery(sql, provider) : null;
+        var parsed = parsedRoute ? SqlDocument.ParseQuery(sql, provider) : null;
         var error = Assert.Throws<SqlCompilationException>(() =>
         {
             if (parsed is not null)
-                CoreSqlCompiler.CreateDefault().Compile(parsed, provider, context, new SqlExecutionPlanPolicy());
+                SqlCoreFacade.CompileQuery(parsed, provider, context, new SqlExecutionPlanPolicy());
             else
                 SqlCoreFacade.CompileQuery(sql, provider, provider, context, new SqlExecutionPlanPolicy(), TestContext.Current.CancellationToken);
         });

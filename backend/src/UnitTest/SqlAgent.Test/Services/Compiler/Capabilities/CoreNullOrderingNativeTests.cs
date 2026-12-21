@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using System.Data.Common;
 using Xunit;
 
@@ -61,8 +62,8 @@ public sealed class CoreNullOrderingNativeTests
     }
 
     private static CompiledSqlCommand Compile(string sql) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres),
             SqlAgentToolType.MySQL,
             new SqlPlanValidationContext("policy-native-null-order-v1"),
             new SqlExecutionPlanPolicy());

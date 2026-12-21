@@ -1,7 +1,8 @@
+using SqlAgent.Service.Factories;
 using System.Data.Common;
 using System.Text.Json;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.SqlParsing;
 using SqlAgent.Service.Core.Execution;
 using Testcontainers.Oracle;
 using Xunit;
@@ -98,7 +99,7 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
         {
             await using var connection = ProviderStrategy.CreateConnection(connectionString);
             await connection.OpenAsync(token);
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO {table} (ID) VALUES (44)", provider);
             var freshness = new NativeDmlSchemaSnapshotService();
             var snapshot = await freshness.CaptureAsync(connection, provider, parsed, token);
@@ -166,9 +167,9 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
             await command.ExecuteNonQueryAsync(token);
         }
 
-        async Task<HsSqlAgent.SqlCore.Core.Pipeline.SqlSchemaSnapshot> CaptureAsync()
+        async Task<HsSqlCore.Compiler.Core.Pipeline.SqlSchemaSnapshot> CaptureAsync()
         {
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO {owner}.{table} (ID, NAME) VALUES (1, 'Alice')",
                 SqlAgentToolType.Oracle);
             return await native.CaptureAsync(db, SqlAgentToolType.Oracle, parsed, token)
@@ -221,16 +222,6 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
         Assert.Contains(columns, c => c.Column == "NAME" && c.Type.Contains("VARCHAR", StringComparison.OrdinalIgnoreCase));
     }
 
-    protected override DmlDefinition CreateInsertDml() => new()
-    {
-        Operation = DmlOperation.Insert,
-        TableName = TestTableName,
-        Values = [
-            new NameValuePair { FieldName = "NAME", Value = "David" },
-            new NameValuePair { FieldName = "AGE", Value = 40 },
-            new NameValuePair { FieldName = "ACTIVE", Value = 1 }
-        ]
-    };
 
     [Fact]
     public void BuildConnectionString_ShouldGenerateValidOracleFormat()
@@ -252,105 +243,10 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
     }
 
     [Fact]
-    public override async Task ExecuteQueryAsync_ShouldSupportFullQueryDefinitionStructure()
+    public override async Task ExecuteQueryAsync_ShouldSupportFullQueryStructure()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                Alias = "U",
-                Distinct = true,
-                Joins =
-                [
-                    new JoinCondition
-                    {
-                        Table = TestOrdersTableName,
-                        Alias = "O",
-                        Type = JoinType.Left,
-                        OnConditions =
-                        [
-                            new ColumnCompareWhereCondition
-                            {
-                                LeftFieldName = "U.ID",
-                                Operator = "=",
-                                RightFieldName = $"O.{TestOrdersUserIdColumn}"
-                            }
-                        ]
-                    }
-                ],
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "U.ID", Alias = "user_id" },
-                    new FieldSelectCondition { FieldName = "U.NAME", Alias = "username" },
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "COUNT",
-                        Arguments = [new FieldSelectCondition { FieldName = "O.ID" }],
-                        Alias = "order_count"
-                    },
-                    new OperationSelectCondition
-                    {
-                        Left = new FieldSelectCondition { FieldName = "U.AGE" },
-                        Operator = ArithmeticOperator.Add,
-                        Right = new ConstantSelectCondition { Constant = 0 },
-                        Alias = "age_check"
-                    },
-                    new ConstantSelectCondition { Constant = "active_user", Alias = "user_type" },
-                    new CaseWhenSelectCondition
-                    {
-                        CaseWhen =
-                        [
-                            new CaseWhenClause
-                            {
-                                Condition = new BasicWhereCondition
-                                {
-                                    FieldName = "U.AGE",
-                                    Operator = ">",
-                                    Value = 30
-                                },
-                                Value = "senior"
-                            }
-                        ],
-                        ElseValue = "junior",
-                        Alias = "age_group"
-                    }
-                ],
-                WhereColumnsAndValues =
-                [
-                    new GroupWhereCondition
-                    {
-                        Groups =
-                        [
-                            new BasicWhereCondition { FieldName = "O.AMOUNT", Operator = ">", Value = 0 },
-                            new BasicWhereCondition { FieldName = "O.ID", Operator = "isnull", Value = null, IsOr = true }
-                        ]
-                    }
-                ],
-                GroupByConditions =
-                [
-                    new FieldGroupByCondition { FieldName = "U.ID" },
-                    new FieldGroupByCondition { FieldName = "U.NAME" },
-                    new FieldGroupByCondition { FieldName = "U.AGE" }
-                ],
-                HavingConditions =
-                [
-                    new FunctionHavingCondition
-                    {
-                        LeftFunction = new SqlFunctionCondition
-                        {
-                            FunctionName = "COUNT",
-                            Arguments = [new FieldSelectCondition { FieldName = "O.ID" }]
-                        },
-                        Operator = ">=",
-                        Value = 0
-                    }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "order_count", Direction = SortDirection.Desc }
-                ],
-                Limit = 5
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT DISTINCT U.ID AS user_id, U.NAME AS username, COUNT(O.ID) AS order_count, U.AGE + 0 AS age_check, 'active_user' AS user_type, CASE WHEN U.AGE > 30 THEN 'senior' ELSE 'junior' END AS age_group FROM {TestTableName} U LEFT JOIN {TestOrdersTableName} O ON U.ID = O.{TestOrdersUserIdColumn} WHERE O.AMOUNT > 0 OR O.ID IS NULL GROUP BY U.ID, U.NAME, U.AGE HAVING COUNT(O.ID) >= 0 ORDER BY order_count DESC LIMIT 5"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -374,26 +270,7 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
     public override async Task ExecuteQueryAsync_ShouldSupportSubQueryWhereCondition()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns = [new FieldSelectCondition { FieldName = "NAME", Alias = "uname" }],
-                WhereColumnsAndValues =
-                [
-                    new SubQueryWhereCondition
-                    {
-                        FieldName = "ID",
-                        Operator = "IN",
-                        SubQuery = new QueryDefinition
-                        {
-                            TableName = TestOrdersTableName,
-                            SelectColumns = [new FieldSelectCondition { FieldName = TestOrdersUserIdColumn }],
-                            WhereColumnsAndValues = [new BasicWhereCondition { FieldName = "AMOUNT", Operator = ">", Value = 100 }]
-                        }
-                    }
-                ],
-                OrderByColumns = [new FieldOrderByCondition { FieldName = "NAME", Direction = SortDirection.Asc }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT NAME AS uname FROM {TestTableName} WHERE ID IN (SELECT {TestOrdersUserIdColumn} FROM {TestOrdersTableName} WHERE AMOUNT > 100) ORDER BY NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -408,31 +285,7 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
     public override async Task ExecuteQueryAsync_ShouldSupportSubQuerySelectCondition()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                Alias = "U",
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "U.NAME", Alias = "uname" },
-                    new SubQuerySelectCondition
-                    {
-                        TableName = TestOrdersTableName,
-                        SelectColumns = [new FunctionSelectCondition { FunctionName = "COUNT", Arguments = [new FieldSelectCondition { FieldName = "ID" }] }],
-                        WhereColumnsAndValues =
-                        [
-                            new ColumnCompareWhereCondition
-                            {
-                                LeftFieldName = TestOrdersUserIdColumn,
-                                Operator = "=",
-                                RightFieldName = "U.ID"
-                            }
-                        ],
-                        Alias = "order_count"
-                    }
-                ],
-                OrderByColumns = [new FieldOrderByCondition { FieldName = "U.NAME", Direction = SortDirection.Asc }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT u.NAME AS uname, (SELECT COUNT(ID) FROM {TestOrdersTableName} WHERE {TestOrdersUserIdColumn} = u.ID) AS order_count FROM {TestTableName} u ORDER BY u.NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -446,18 +299,7 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
     public override async Task ExecuteQueryAsync_ShouldSupportWhereNotIsOrIsNot()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns = [new FieldSelectCondition { FieldName = "NAME", Alias = "uname" }],
-                WhereColumnsAndValues =
-                [
-                    new BasicWhereCondition { FieldName = "NAME", Operator = "=", Value = "Alice" },
-                    new BasicWhereCondition { FieldName = "NAME", Operator = "=", Value = "Bob", IsOr = true },
-                    new BasicWhereCondition { FieldName = "NAME", Operator = "LIKE", Value = "C%", IsNot = true }
-                ],
-                OrderByColumns = [new FieldOrderByCondition { FieldName = "NAME", Direction = SortDirection.Asc }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT NAME AS uname FROM {TestTableName} WHERE (NAME = 'Alice' OR NAME = 'Bob') AND NAME NOT LIKE 'C%' ORDER BY NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -473,32 +315,7 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
     public override async Task ExecuteQueryAsync_ShouldSupportExistsSubQueryWhereCondition()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns = [new FieldSelectCondition { FieldName = "NAME", Alias = "uname" }],
-                WhereColumnsAndValues =
-                [
-                    new SubQueryWhereCondition
-                    {
-                        Operator = "EXISTS",
-                        SubQuery = new QueryDefinition
-                        {
-                            TableName = TestOrdersTableName,
-                            WhereColumnsAndValues =
-                            [
-                                new ColumnCompareWhereCondition
-                                {
-                                    LeftFieldName = TestOrdersUserIdColumn,
-                                    Operator = "=",
-                                    RightFieldName = $"{TestTableName}.ID"
-                                }
-                            ]
-                        }
-                    }
-                ],
-                OrderByColumns = [new FieldOrderByCondition { FieldName = "NAME", Direction = SortDirection.Asc }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT NAME AS uname FROM {TestTableName} WHERE EXISTS (SELECT * FROM {TestOrdersTableName} WHERE {TestOrdersUserIdColumn} = {TestTableName}.ID) ORDER BY NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -511,17 +328,7 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
     public override async Task ExecuteQueryAsync_ShouldSupportBetweenInHaving()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "NAME", Alias = "uname" },
-                    new FieldSelectCondition { FieldName = "AGE", Alias = "age" }
-                ],
-                WhereColumnsAndValues = [new BasicWhereCondition { FieldName = "AGE", Operator = "between", Value = new object[] { 25, 35 } }],
-                OrderByColumns = [new FieldOrderByCondition { FieldName = "NAME", Direction = SortDirection.Asc }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT NAME AS uname, AGE AS age FROM {TestTableName} WHERE AGE BETWEEN 25 AND 35 ORDER BY NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -534,32 +341,7 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
     public override async Task ExecuteQueryAsync_ShouldSupportGroupHavingCondition()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestOrdersTableName,
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = TestOrdersUserIdColumn, Alias = "uid" },
-                    new FunctionSelectCondition { FunctionName = "COUNT", Arguments = [new FieldSelectCondition { FieldName = "ID" }], Alias = "cnt" }
-                ],
-                GroupByConditions = [new FieldGroupByCondition { FieldName = TestOrdersUserIdColumn }],
-                HavingConditions =
-                [
-                    new GroupHavingCondition
-                    {
-                        Groups =
-                        [
-                            new FunctionHavingCondition
-                            {
-                                LeftFunction = new SqlFunctionCondition { FunctionName = "COUNT", Arguments = [new FieldSelectCondition { FieldName = "ID" }] },
-                                Operator = ">=",
-                                Value = 1
-                            }
-                        ]
-                    }
-                ],
-                OrderByColumns = [new FieldOrderByCondition { FieldName = "uid", Direction = SortDirection.Asc }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT {TestOrdersUserIdColumn} AS uid, COUNT(ID) AS cnt FROM {TestOrdersTableName} GROUP BY {TestOrdersUserIdColumn} HAVING COUNT(ID) >= 1 ORDER BY uid"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -573,13 +355,7 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
     public override async Task ExecuteQueryAsync_ShouldSupportOffsetWithoutLimit()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns = [new FieldSelectCondition { FieldName = "NAME", Alias = "uname" }],
-                OrderByColumns = [new FieldOrderByCondition { FieldName = "NAME", Direction = SortDirection.Asc }],
-                Offset = 1
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT NAME AS uname FROM {TestTableName} ORDER BY NAME OFFSET 1"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 

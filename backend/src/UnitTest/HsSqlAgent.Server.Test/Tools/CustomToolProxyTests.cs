@@ -1,10 +1,11 @@
+using SqlAgent.Service.Core.Execution;
 using System.Data.Common;
 using System.Text.Json;
 using Admin.Service.Data.Entites;
 using Admin.Service.Interfaces;
 using Admin.Service.Models;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore;
+using HsSqlCore.Compiler;
 using HsSqlAgent.Server.Tools;
 using Microsoft.AspNetCore.Http;
 using ModelContextProtocol.Protocol;

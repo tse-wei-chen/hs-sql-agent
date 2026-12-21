@@ -1,7 +1,7 @@
 using HsSqlAgent.Provider.SqlServer;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.SqlParsing;
 using Microsoft.Data.SqlClient;
 using SqlAgent.Service.Core.Execution;
 using Xunit;
@@ -302,12 +302,12 @@ public sealed class DmlSqlServerInsertSelectApprovalTests
         var sql = $"INSERT INTO dbo.t (name) {output} SELECT name FROM dbo.s WHERE id = 1";
         try
         {
-            var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer);
-            var insert = Assert.IsType<HsSqlAgent.SqlCore.Core.Ast.InsertStatement>(parsed.Statement);
+            var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer);
+            var insert = Assert.IsType<S.Statement.InsertStatement>(parsed.Syntax).Item;
             Assert.ThrowsAny<Exception>(() => NativeInsertSelectSafety.RequireShape(
                 insert, SqlAgentToolType.MsSqlServer, SqlAgentToolType.MsSqlServer, 2));
         }
-        catch (HsSqlAgent.SqlCore.Core.Compilation.SqlCompilationException)
+        catch (HsSqlCore.Compiler.Core.Compilation.SqlCompilationException)
         {
             // An F# source-grammar rejection is also a fail-closed outcome.
         }
@@ -376,7 +376,7 @@ public sealed class DmlSqlServerInsertSelectApprovalTests
         {
             var native = new NativeDmlSchemaSnapshotService();
             var provider = new MsSqlServerProvider();
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO dbo.[{target}] (name) SELECT name FROM dbo.[{target}] WHERE id = 1",
                 SqlAgentToolType.MsSqlServer);
             await using var conn = provider.Connections.Create(cs);
@@ -462,7 +462,7 @@ public sealed class DmlSqlServerInsertSelectApprovalTests
         {
             var provider = new MsSqlServerProvider();
             var native = new NativeDmlSchemaSnapshotService();
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO dbo.[{target}] (name) SELECT name FROM dbo.[{target}] WHERE id = 1",
                 SqlAgentToolType.MsSqlServer);
             await using var conn = provider.Connections.Create(cs);
@@ -609,7 +609,7 @@ public sealed class DmlSqlServerInsertSelectApprovalTests
         {
             var provider = new MsSqlServerProvider();
             var native = new NativeDmlSchemaSnapshotService();
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO dbo.[{target}] (name) SELECT name FROM dbo.[{source}] WHERE id = 1",
                 SqlAgentToolType.MsSqlServer);
             await using var connection = provider.Connections.Create(cs);
@@ -652,7 +652,7 @@ public sealed class DmlSqlServerInsertSelectApprovalTests
                 $"CREATE TRIGGER dbo.[{trigger}] ON dbo.[{source}] AFTER UPDATE AS BEGIN SET NOCOUNT ON; END");
             var provider = new MsSqlServerProvider();
             var native = new NativeDmlSchemaSnapshotService();
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO dbo.[{target}] (name) SELECT name FROM dbo.[{source}] WHERE id = 1",
                 SqlAgentToolType.MsSqlServer);
             await using var connection = provider.Connections.Create(cs);
@@ -685,12 +685,12 @@ public sealed class DmlSqlServerInsertSelectApprovalTests
     {
         try
         {
-            var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer);
-            var insert = Assert.IsType<HsSqlAgent.SqlCore.Core.Ast.InsertStatement>(parsed.Statement);
+            var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer);
+            var insert = Assert.IsType<S.Statement.InsertStatement>(parsed.Syntax).Item;
             Assert.ThrowsAny<Exception>(() => NativeInsertSelectSafety.RequireShape(
                 insert, SqlAgentToolType.MsSqlServer, SqlAgentToolType.MsSqlServer, 2));
         }
-        catch (HsSqlAgent.SqlCore.Core.Compilation.SqlCompilationException)
+        catch (HsSqlCore.Compiler.Core.Compilation.SqlCompilationException)
         {
             // A stricter F# syntax rejection is also fail-closed.
         }
@@ -700,7 +700,7 @@ public sealed class DmlSqlServerInsertSelectApprovalTests
         MsSqlServerProvider provider, NativeDmlSchemaSnapshotService native, string cs,
         string target, string source, string sql, bool grantSource = true)
     {
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer);
         await using var connection = provider.Connections.Create(cs);
         await connection.OpenAsync(TestContext.Current.CancellationToken);
         var snapshot = await native.CaptureAsync(

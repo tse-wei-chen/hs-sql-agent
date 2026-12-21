@@ -1,5 +1,6 @@
+using HsSqlAgent.Provider.Abstractions;
 using DotNet.Testcontainers.Builders;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler.Models;
 using MySql.Data.MySqlClient;
 using Testcontainers.MySql;
 using Xunit;

@@ -1,9 +1,8 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Ast;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -279,16 +278,16 @@ public sealed class CrossDialectDistinctFromGrammarMatrixTests
     }
 
     [Fact]
-    public void Parser_ProjectsDedicatedNullSafeOperatorToCompatibilityAst()
+    public void Parser_PreservesNativeNullSafeOperator()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT a IS NOT DISTINCT FROM b FROM comparisons",
             SqlAgentToolType.Postgres);
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var binary = Assert.IsType<BinaryExpr>(Assert.Single(select.Select).Expression);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var binary = Assert.IsType<S.Expr.Binary>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
 
-        Assert.Equal("IS NOT DISTINCT FROM", binary.Operator);
+        Assert.Equal(S.BinaryOperator.NotDistinctFrom, binary.Item1);
     }
 
     [Theory]
@@ -299,7 +298,7 @@ public sealed class CrossDialectDistinctFromGrammarMatrixTests
         string expectedOperator,
         string expectedTablesCsv)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
         var facts = SqlCoreInspection.GetQueryFacts(parsed);
         var expectedTables = expectedTablesCsv.Split(
             ',',
@@ -371,7 +370,7 @@ public sealed class CrossDialectDistinctFromGrammarMatrixTests
         string sql)
     {
         var error = Assert.Throws<SqlCompilationException>(
-            () => CoreSqlTextParser.ParseQuery(
+            () => SqlDocument.ParseQuery(
                 sql,
                 sourceDialect,
                 sourceProfile));
@@ -453,12 +452,12 @@ public sealed class CrossDialectDistinctFromGrammarMatrixTests
         SqlProviderCapabilityProfile? sourceProfile = null,
         SqlProviderCapabilityProfile? targetProfile = null)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             sql,
             sourceDialect,
             sourceProfile);
 
-        return CoreSqlCompiler.CreateDefault().Compile(
+        return SqlCoreFacade.CompileQuery(
             parsed,
             targetDialect,
             new SqlPlanValidationContext(

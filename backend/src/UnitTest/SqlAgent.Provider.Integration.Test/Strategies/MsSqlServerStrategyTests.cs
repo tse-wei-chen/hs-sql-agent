@@ -1,6 +1,7 @@
+using SqlAgent.Service.Factories;
 using System.Data;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.SqlParsing;
 using SqlAgent.Service.Core.Execution;
 using Microsoft.Data.SqlClient;
 using Testcontainers.MsSql;
@@ -117,7 +118,7 @@ public class MsSqlServerStrategyTests(MsSqlFixture fixture) : BaseStrategyTests<
             if (withRow)
                 await ExecuteAsync(ddl, $"INSERT INTO {full} (ID, NAME) VALUES (1, 'Alice')");
 
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO {full} (ID, NAME) VALUES (2, 'Bob')", SqlAgentToolType.MsSqlServer);
             var native = new NativeDmlSchemaSnapshotService();
             var snapshot = await native.CaptureAsync(
@@ -163,16 +164,6 @@ public class MsSqlServerStrategyTests(MsSqlFixture fixture) : BaseStrategyTests<
         Assert.Contains(columns, c => c.Column == "Active" && c.Type.Contains("bit", StringComparison.OrdinalIgnoreCase));
     }
 
-    protected override DmlDefinition CreateInsertDml() => new()
-    {
-        Operation = DmlOperation.Insert,
-        TableName = TestTableName,
-        Values = [
-            new NameValuePair { FieldName = "Name", Value = "David" },
-            new NameValuePair { FieldName = "Age", Value = 40 },
-            new NameValuePair { FieldName = "Active", Value = true }
-        ]
-    };
 
     [Fact]
     public void BuildConnectionString_ShouldGenerateValidMsSqlFormat()
@@ -198,11 +189,7 @@ public class MsSqlServerStrategyTests(MsSqlFixture fixture) : BaseStrategyTests<
     public async Task ExecuteQueryAsync_ShouldReturnDbError_WhenConversionIsInvalid()
     {
         var ex = await Assert.ThrowsAsync<ProviderExecutionException>(() => Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns = [new OperationSelectCondition { Left = new FieldSelectCondition { FieldName = "Name" }, Operator = ArithmeticOperator.Subtract, Right = new ConstantSelectCondition { Constant = 1 } }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT Name - 1 FROM {TestTableName}"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken));
 

@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -264,13 +265,13 @@ public class CoreAggregateFilterProfileTests
     public void Compile_DmlInsertSelectFilter_UsesTheSameSourceVersionBoundary()
     {
         var ex = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
-                CoreSqlTextParser.ParseDml(
+            SqlCoreFacade.CompileDml(
+                SqlDocument.ParseDml(
                     "INSERT INTO order_totals (amount) SELECT SUM(amount) FILTER (WHERE status = 'open') FROM orders",
                     SqlAgentToolType.Sqlite),
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1"),
-                new DmlCompilationPolicy()));
+                policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null));
 
         Assert.Contains("Sqlite source", ex.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("3.30", ex.Message, StringComparison.OrdinalIgnoreCase);
@@ -288,8 +289,8 @@ public class CoreAggregateFilterProfileTests
         SqlAgentToolType targetProvider,
         SqlProviderCapabilityProfile? sourceProfile = null,
         SqlProviderCapabilityProfile? targetProfile = null) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect, sourceProfile),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect, sourceProfile),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy(),

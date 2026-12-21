@@ -1,6 +1,7 @@
+using SqlAgent.Service.Factories;
 using System.Text.Json;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.SqlParsing;
 using SqlAgent.Service.Core.Execution;
 using MySql.Data.MySqlClient;
 using Testcontainers.MySql;
@@ -113,7 +114,7 @@ public class MySqlStrategyTests(MySqlFixture fixture) : BaseStrategyTests<MySqlS
             if (withRow)
                 await ExecuteAsync(ddl, $"INSERT INTO {full} (ID, NAME) VALUES (1, 'Alice')");
 
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO {full} (ID, NAME) VALUES (2, 'Bob')", SqlAgentToolType.MySQL);
             var native = new NativeDmlSchemaSnapshotService();
             var snapshot = await native.CaptureAsync(
@@ -157,16 +158,6 @@ public class MySqlStrategyTests(MySqlFixture fixture) : BaseStrategyTests<MySqlS
         Assert.Contains(columns, c => c.Column == "active" && c.Type.Contains("tinyint", StringComparison.OrdinalIgnoreCase));
     }
 
-    protected override DmlDefinition CreateInsertDml() => new()
-    {
-        Operation = DmlOperation.Insert,
-        TableName = TestTableName,
-        Values = [
-            new NameValuePair { FieldName = "name", Value = "David" },
-            new NameValuePair { FieldName = "age", Value = 40 },
-            new NameValuePair { FieldName = "active", Value = true }
-        ]
-    };
 
     [Fact]
     public void BuildConnectionString_ShouldGenerateValidMySqlFormat()
@@ -193,11 +184,7 @@ public class MySqlStrategyTests(MySqlFixture fixture) : BaseStrategyTests<MySqlS
     public async Task ExecuteQueryAsync_ShouldReturnDbError_WhenValueFormatIsIncorrect()
     {
         var ex = await Assert.ThrowsAsync<ProviderExecutionException>(() => Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                WhereColumnsAndValues = [new BasicWhereCondition { FieldName = "created_date", Operator = "=", Value = "not-a-date" }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT * FROM {TestTableName} WHERE created_date = 'not-a-date'"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken));
 
@@ -210,11 +197,7 @@ public class MySqlStrategyTests(MySqlFixture fixture) : BaseStrategyTests<MySqlS
     public async Task ExecuteQueryAsync_ShouldFailClosedBeforeDb_WhenOperatorIsUnsupported()
     {
         var ex = await Assert.ThrowsAsync<SqlCompilationException>(() => Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                WhereColumnsAndValues = [new BasicWhereCondition { FieldName = "name", Operator = "ILIKE", Value = "test" }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT * FROM {TestTableName} WHERE name ILIKE 'test'"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken));
 

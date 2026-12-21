@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -19,15 +20,15 @@ public sealed class CoreImplicitInsertColumnsCapabilityTests
     public void Parse_ImplicitColumnValues_IsStructuredWithoutInventedColumns(
         SqlAgentToolType provider)
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users VALUES (1, 'Alice')",
             provider);
-        var insert = Assert.IsType<InsertStatement>(parsed.Statement);
+        var insert = Assert.IsType<S.Statement.InsertStatement>(parsed.Syntax).Item;
 
         Assert.Empty(insert.Columns);
-        var values = Assert.IsType<InsertValuesSource>(insert.Source);
-        Assert.Single(values.Rows);
-        Assert.Equal(2, values.Rows[0].Length);
+        var values = Assert.IsType<S.InsertInput.Values>(insert.Input);
+        Assert.Single(values.Item.Items);
+        Assert.Equal(2, values.Item.Items[0].Items.Length);
     }
 
     [Theory]
@@ -35,7 +36,7 @@ public sealed class CoreImplicitInsertColumnsCapabilityTests
     public void Compile_ImplicitColumnValues_SameProviderPreservesNativeShape(
         SqlAgentToolType provider)
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users VALUES (1, 'Alice')",
             provider);
 
@@ -49,7 +50,7 @@ public sealed class CoreImplicitInsertColumnsCapabilityTests
     [Fact]
     public void Compile_ImplicitColumnValuesAcrossProviders_FailsInsteadOfGuessingColumnOrder()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users VALUES (1, 'Alice')",
             SqlAgentToolType.Postgres);
 
@@ -66,7 +67,7 @@ public sealed class CoreImplicitInsertColumnsCapabilityTests
     public void Parse_ImplicitColumnMultiRowValues_RequiresUniformWidth()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "INSERT INTO users VALUES (1, 'Alice'), (2)",
                 SqlAgentToolType.Postgres));
 
@@ -78,13 +79,13 @@ public sealed class CoreImplicitInsertColumnsCapabilityTests
     public void Compile_ImplicitColumnInsertSelect_SameProviderPreservesNativeShape(
         SqlAgentToolType provider)
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users SELECT id, name FROM staged_users",
             provider);
-        var insert = Assert.IsType<InsertStatement>(parsed.Statement);
+        var insert = Assert.IsType<S.Statement.InsertStatement>(parsed.Syntax).Item;
 
         Assert.Empty(insert.Columns);
-        Assert.IsType<InsertQuerySource>(insert.Source);
+        Assert.IsType<S.InsertInput.QuerySource>(insert.Input);
 
         var command = Compile(parsed, provider);
         Assert.Contains("INSERT INTO", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -95,7 +96,7 @@ public sealed class CoreImplicitInsertColumnsCapabilityTests
     [Fact]
     public void Compile_ImplicitColumnInsertSelectAcrossProviders_FailsInsteadOfGuessingColumnOrder()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users SELECT id, name FROM staged_users",
             SqlAgentToolType.Postgres);
 
@@ -109,7 +110,7 @@ public sealed class CoreImplicitInsertColumnsCapabilityTests
     [Fact]
     public void Compile_ImplicitColumnInsertSelectWildcard_SameProviderRemainsNative()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users SELECT * FROM staged_users",
             SqlAgentToolType.Postgres);
 
@@ -121,7 +122,7 @@ public sealed class CoreImplicitInsertColumnsCapabilityTests
     [Fact]
     public void Compile_ImplicitColumnsWithConflictHandling_RemainsFailClosed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users VALUES (1, 'Alice') ON CONFLICT DO NOTHING",
             SqlAgentToolType.Postgres);
 
@@ -154,9 +155,9 @@ public sealed class CoreImplicitInsertColumnsCapabilityTests
     }
 
     private static CompiledSqlCommand Compile(
-        ParsedStatement parsed,
+        SqlDocument parsed,
         SqlAgentToolType targetProvider) =>
-        CoreDmlCompiler.CreateDefault().Compile(
+        SqlCoreFacade.CompileDml(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("implicit-insert-columns-v1"));

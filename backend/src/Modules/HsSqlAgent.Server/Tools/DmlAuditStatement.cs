@@ -1,4 +1,4 @@
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler.SqlParsing;
 
 namespace HsSqlAgent.Server.Tools;
 
@@ -7,34 +7,35 @@ namespace HsSqlAgent.Server.Tools;
 internal sealed record DmlAuditStatement(
     int Index, string Operation, string TableName, string[] ValueFields, bool HasWhere)
 {
-    internal static (string Operation, string TableName) DescribeTarget(ParsedStatement parsed) =>
-        parsed.Statement switch
+    internal static (string Operation, string TableName) DescribeTarget(SqlDocument parsed) =>
+        parsed.Syntax switch
         {
-            UpdateStatement update => ("UPDATE", IdentifierText(update.Target.Name)),
-            DeleteStatement delete => ("DELETE", IdentifierText(delete.Target.Name)),
-            InsertStatement insert => ("INSERT", IdentifierText(insert.Target.Name)),
-            _ => (parsed.Statement.GetType().Name, "unknown")
+            S.Statement.UpdateStatement { Item: var update } => ("UPDATE", IdentifierText(update.Target)),
+            S.Statement.DeleteStatement { Item: var delete } => ("DELETE", IdentifierText(delete.Target)),
+            S.Statement.InsertStatement { Item: var insert } => ("INSERT", IdentifierText(insert.Target)),
+            S.Statement.MergeStatement merge => ("MERGE", IdentifierText(merge.Item.Target)),
+            _ => (parsed.Syntax.GetType().Name, "unknown")
         };
 
-    internal static DmlAuditStatement[] DescribeBatch(ParsedDmlBatch batch) =>
+    internal static DmlAuditStatement[] DescribeBatch(SqlMutationBatch batch) =>
         batch.Statements.Select((parsed, index) =>
         {
             var (operation, table) = DescribeTarget(parsed);
-            string[] fields = parsed.Statement switch
+            string[] fields = parsed.Syntax switch
             {
-                UpdateStatement update => update.Assignments.Select(a => IdentifierText(a.Column)).ToArray(),
-                InsertStatement insert => insert.Columns.Select(IdentifierText).ToArray(),
+                S.Statement.UpdateStatement { Item: var update } => update.Assignments.Select(a => IdentifierText(a.Target)).ToArray(),
+                S.Statement.InsertStatement { Item: var insert } => insert.Columns.Select(c => c.Value).ToArray(),
                 _ => []
             };
-            var hasWhere = parsed.Statement switch
+            var hasWhere = parsed.Syntax switch
             {
-                UpdateStatement update => update.Predicate is not null,
-                DeleteStatement delete => delete.Predicate is not null,
+                S.Statement.UpdateStatement { Item: var update } => update.Where is not null,
+                S.Statement.DeleteStatement { Item: var delete } => delete.Where is not null,
                 _ => false
             };
             return new DmlAuditStatement(index + 1, operation, table, fields, hasWhere);
         }).ToArray();
 
-    private static string IdentifierText(SqlIdentifier identifier) =>
+    private static string IdentifierText(S.Identifier identifier) =>
         string.Join('.', identifier.Parts.Select(part => part.Value));
 }

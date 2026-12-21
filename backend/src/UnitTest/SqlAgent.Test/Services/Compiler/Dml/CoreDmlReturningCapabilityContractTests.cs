@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -25,7 +26,7 @@ public sealed class CoreDmlReturningCapabilityContractTests
                 SqlAgentToolType.Sqlite,
                 currentProfile)).Status);
 
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING id",
             SqlAgentToolType.Postgres);
 
@@ -60,7 +61,7 @@ public sealed class CoreDmlReturningCapabilityContractTests
                 SqlAgentToolType.Firebird,
                 currentProfile)).Status);
 
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET name = 'Alice' WHERE id = 1 RETURNING id",
             SqlAgentToolType.Postgres);
 
@@ -85,7 +86,7 @@ public sealed class CoreDmlReturningCapabilityContractTests
             SqlCapabilityStatus.Rejected,
             Returning(SqlCapabilityMatrix.ForProvider(targetProvider)).Status);
 
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING id",
             SqlAgentToolType.Postgres);
 
@@ -94,14 +95,14 @@ public sealed class CoreDmlReturningCapabilityContractTests
     }
 
     private static CompiledSqlCommand Compile(
-        ParsedStatement parsed,
+        SqlDocument parsed,
         SqlAgentToolType targetProvider,
         SqlProviderCapabilityProfile? targetProfile) =>
-        CoreDmlCompiler.CreateDefault().Compile(
+        SqlCoreFacade.CompileDml(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("dml-returning-contract-v1"),
-            targetProfile: targetProfile);
+            targetProfile: targetProfile, policy: null, conflictTargetAssurance: null);
 
     private static SqlCapability Returning(ProviderSqlCapabilities matrix) =>
         Assert.Single(

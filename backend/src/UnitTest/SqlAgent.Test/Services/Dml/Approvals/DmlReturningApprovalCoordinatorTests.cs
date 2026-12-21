@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using System.Collections.Immutable;
 using System.Data.Common;
 using Microsoft.Data.Sqlite;
@@ -25,15 +26,15 @@ public sealed class DmlReturningApprovalCoordinatorTests
             var profile = new SqlProviderCapabilityProfile(
                 SqlAgentToolType.Sqlite,
                 ServerVersion: new Version(3, 35));
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 "INSERT INTO users (id, name) VALUES (1, 'Alice'), (2, 'Bob') RETURNING id, name",
                 SqlAgentToolType.Sqlite,
                 profile);
-            var command = CoreDmlCompiler.CreateDefault().Compile(
+            var command = SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Sqlite,
                 new SqlPlanValidationContext("policy-returning-v1"),
-                targetProfile: profile);
+                targetProfile: profile, policy: null, conflictTargetAssurance: null);
             var plan = CreateInsertPlan(command, expectedRows: 2);
             var coordinator = new DmlCoordinator(new SqliteConnectionFactory());
 
@@ -82,15 +83,15 @@ public sealed class DmlReturningApprovalCoordinatorTests
             var profile = new SqlProviderCapabilityProfile(
                 SqlAgentToolType.Sqlite,
                 ServerVersion: new Version(3, 35));
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 "INSERT INTO users (id, name) VALUES (1, 'Alice') RETURNING id",
                 SqlAgentToolType.Sqlite,
                 profile);
-            var command = CoreDmlCompiler.CreateDefault().Compile(
+            var command = SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Sqlite,
                 new SqlPlanValidationContext("policy-returning-v1"),
-                targetProfile: profile);
+                targetProfile: profile, policy: null, conflictTargetAssurance: null);
             var plan = CreateInsertPlan(command, expectedRows: 2);
             var coordinator = new DmlCoordinator(new SqliteConnectionFactory());
 
@@ -121,7 +122,7 @@ public sealed class DmlReturningApprovalCoordinatorTests
     }
 
     private static ValidatedDmlPlan CreateInsertPlan(
-        HsSqlAgent.SqlCore.Core.Compilation.CompiledSqlCommand command,
+        HsSqlCore.Compiler.Core.Compilation.CompiledSqlCommand command,
         int expectedRows)
     {
         const string policyVersion = "policy-returning-v1";

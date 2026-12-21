@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -10,11 +11,11 @@ public sealed class CoreSqlServerDeleteUsingCapabilityTests
     [Fact]
     public void Compile_PostgresDeleteUsing_ToSqlServer_RendersJoinedDelete()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             PostgresSql,
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MsSqlServer,
             new SqlPlanValidationContext("postgres-delete-using-sqlserver-v1"));
@@ -31,9 +32,9 @@ public sealed class CoreSqlServerDeleteUsingCapabilityTests
     {
         const string sql =
             "DELETE FROM users FROM profiles WHERE users.id = profiles.user_id";
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MsSqlServer,
             new SqlPlanValidationContext("sqlserver-native-joined-delete-v1"));
@@ -47,7 +48,7 @@ public sealed class CoreSqlServerDeleteUsingCapabilityTests
     public void Parse_SqlServerDeleteUsing_RemainsInvalidSourceGrammar()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 PostgresSql,
                 SqlAgentToolType.MsSqlServer));
 
@@ -58,12 +59,12 @@ public sealed class CoreSqlServerDeleteUsingCapabilityTests
     [Fact]
     public void Compile_DeleteUsingWithTargetAlias_ToSqlServer_RemainsFailClosed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users AS u USING profiles WHERE u.id = profiles.user_id",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.MsSqlServer,
                 new SqlPlanValidationContext("postgres-delete-using-alias-sqlserver-v1")));
@@ -75,12 +76,12 @@ public sealed class CoreSqlServerDeleteUsingCapabilityTests
     [Fact]
     public void Compile_DeleteUsingReturning_ToSqlServer_RemainsFailClosed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             PostgresSql + " RETURNING users.id",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.MsSqlServer,
                 new SqlPlanValidationContext("postgres-delete-using-returning-sqlserver-v1")));

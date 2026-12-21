@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -60,13 +61,13 @@ public sealed class CoreNativeBooleanPredicateTests
     public void Compile_DeleteBooleanPredicate_UsesSameNativePredicateBoundary(
         SqlAgentToolType targetProvider)
     {
-        var command = CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(
+        var command = SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(
                 "DELETE FROM users WHERE FALSE",
                 SqlAgentToolType.Postgres),
             targetProvider,
             new SqlPlanValidationContext("native-boolean-predicate-v1"),
-            new DmlCompilationPolicy());
+            policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null);
 
         Assert.Contains("WHERE (1 = 0)", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(
@@ -93,8 +94,8 @@ public sealed class CoreNativeBooleanPredicateTests
     private static CompiledSqlCommand CompileQuery(
         string sql,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres),
             targetProvider,
             new SqlPlanValidationContext("native-boolean-predicate-v1"),
             new SqlExecutionPlanPolicy());

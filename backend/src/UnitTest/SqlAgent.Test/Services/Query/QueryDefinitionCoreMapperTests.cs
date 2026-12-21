@@ -2,156 +2,73 @@ using Xunit;
 
 namespace SqlAgent.Test.Services;
 
-public class QueryDefinitionCoreMapperTests
+public class QuerySyntaxTests
 {
     [Fact]
     public void Map_BasicQuery_ProducesCanonicalExpressions()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "sales.orders",
-            Alias = "o",
-            SelectColumns =
-            [
-                new FieldSelectCondition { FieldName = "o.id" },
-                new FunctionSelectCondition
-                {
-                    FunctionName = "SUM",
-                    Arguments = [new FieldSelectCondition { FieldName = "o.total" }],
-                    Alias = "total"
-                }
-            ],
-            WhereColumnsAndValues =
-            [
-                new BasicWhereCondition { FieldName = "o.status", Operator = "=", Value = "open" },
-                new BasicWhereCondition { FieldName = "o.id", Operator = "IN", Values = [1, 2, 3] }
-            ]
-        };
+        const string sql = "SELECT o.id, SUM(o.total) AS total FROM sales.orders o WHERE o.status = 'open' AND o.id IN (1,2,3)";
 
-        var statement = Assert.IsType<SelectStatement>(QueryDefinitionCoreMapper.Map(definition));
+        var statement = Assert.IsType<S.Statement.QueryStatement>(SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres).Syntax).Item.Head;
 
-        var source = Assert.IsType<NamedTableSource>(statement.From);
-        Assert.Equal("sales", source.Name.Parts[0].Value);
-        Assert.Equal("orders", source.Name.Parts[1].Value);
-        Assert.Equal("o", source.Alias?.Value);
-        Assert.Equal(2, statement.Select.Length);
-        var predicate = Assert.IsType<BinaryExpr>(statement.Where);
-        Assert.Equal("AND", predicate.Operator);
-        Assert.IsType<InExpr>(predicate.Right);
+        var source = Assert.IsType<S.TableSource.NamedTable>(statement.From.Value);
+        Assert.Equal("sales", source.Item1.Parts[0].Value);
+        Assert.Equal("orders", source.Item1.Parts[1].Value);
+        Assert.Equal("o", source.Item2?.Value.Value);
+        Assert.Equal(2, statement.Projection.Length);
+        var predicate = Assert.IsType<S.Expr.Binary>(statement.Where.Value.Unwrapped);
+        Assert.Equal(S.BinaryOperator.And, predicate.Item1);
+        Assert.IsType<S.Expr.InList>(predicate.Item3.Unwrapped);
     }
 
     [Fact]
     public void Map_IsNull_PreservesNullPredicate()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            SelectColumns = [new FieldSelectCondition { FieldName = "id" }],
-            WhereColumnsAndValues =
-            [
-                new BasicWhereCondition { FieldName = "deleted_at", Operator = "IS NOT", Value = null }
-            ]
-        };
+        const string sql = "SELECT id FROM users WHERE deleted_at IS NOT NULL";
 
-        var statement = Assert.IsType<SelectStatement>(QueryDefinitionCoreMapper.Map(definition));
-        var predicate = Assert.IsType<IsNullExpr>(statement.Where);
+        var statement = Assert.IsType<S.Statement.QueryStatement>(SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres).Syntax).Item.Head;
+        var predicate = Assert.IsType<S.Expr.IsNull>(statement.Where.Value.Unwrapped);
 
-        Assert.True(predicate.IsNegated);
+        Assert.True(predicate.Item2);
     }
 
     [Fact]
     public void Map_SetOperation_ProducesQueryStatement()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "active_users",
-            SelectColumns = [new FieldSelectCondition { FieldName = "id" }],
-            CombineConditions =
-            [
-                new CombineCondition
-                {
-                    Query = new QueryDefinition
-                    {
-                        TableName = "archived_users",
-                        SelectColumns = [new FieldSelectCondition { FieldName = "id" }]
-                    }
-                }
-            ]
-        };
+        const string sql = "SELECT id FROM active_users UNION SELECT id FROM archived_users";
 
-        var statement = Assert.IsType<QueryStatement>(QueryDefinitionCoreMapper.Map(definition));
+        var statement = Assert.IsType<S.Statement.QueryStatement>(SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres).Syntax).Item;
 
         Assert.Single(statement.SetOperations);
-        Assert.Equal(SetOperationKind.Union, statement.SetOperations[0].Kind);
+        Assert.Equal(S.SetOperator.Union, statement.SetOperations[0].Operator);
     }
 
     [Fact]
     public void Map_FunctionFilter_ProducesCanonicalFilterExpression()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "orders",
-            SelectColumns =
-            [
-                new FunctionSelectCondition
-                {
-                    FunctionName = "COUNT",
-                    Arguments = [new FieldSelectCondition { FieldName = "id" }],
-                    FilterWhereConditions =
-                    [
-                        new BasicWhereCondition { FieldName = "status", Operator = "=", Value = "open" }
-                    ]
-                }
-            ]
-        };
+        const string sql = "SELECT COUNT(id) FILTER (WHERE status = 'open') FROM orders";
 
-        var statement = Assert.IsType<SelectStatement>(QueryDefinitionCoreMapper.Map(definition));
-        var filter = Assert.IsType<FilterExpr>(statement.Select[0].Expression);
+        var statement = Assert.IsType<S.Statement.QueryStatement>(SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres).Syntax).Item.Head;
+        var filter = Assert.IsType<S.Expr.FilteredAggregate>(statement.Projection[0].Expression.Unwrapped);
 
-        Assert.IsType<FunctionCallExpr>(filter.Expression);
-        Assert.IsType<BinaryExpr>(filter.Predicate);
+        Assert.IsType<S.Expr.FunctionCall>(filter.Item1.Unwrapped);
+        Assert.IsType<S.Expr.Binary>(filter.Item2.Unwrapped);
     }
 
     [Fact]
     public void Map_Window_PreservesPartitionOrderAndFrame()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "orders",
-            SelectColumns =
-            [
-                new FunctionSelectCondition
-                {
-                    FunctionName = "SUM",
-                    Arguments = [new FieldSelectCondition { FieldName = "amount" }],
-                    Window = new WindowDefinition
-                    {
-                        PartitionBy = [new FieldGroupByCondition { FieldName = "customer_id" }],
-                        OrderBy = [new FieldOrderByCondition { FieldName = "created_at", Direction = SortDirection.Asc }],
-                        Frame = new WindowFrameDefinition
-                        {
-                            Unit = WindowFrameUnit.Rows,
-                            Start = new WindowFrameBound
-                            {
-                                Kind = WindowFrameBoundKind.Preceding,
-                                Offset = 1
-                            },
-                            End = new WindowFrameBound { Kind = WindowFrameBoundKind.CurrentRow }
-                        }
-                    }
-                }
-            ]
-        };
+        const string sql = "SELECT SUM(amount) OVER (PARTITION BY customer_id ORDER BY created_at ASC ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM orders";
 
-        var statement = Assert.IsType<SelectStatement>(QueryDefinitionCoreMapper.Map(definition));
-        var windowed = Assert.IsType<WindowedExpr>(statement.Select[0].Expression);
+        var statement = Assert.IsType<S.Statement.QueryStatement>(SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres).Syntax).Item.Head;
+        var windowed = Assert.IsType<S.Expr.Windowed>(statement.Projection[0].Expression.Unwrapped);
 
-        Assert.Single(windowed.Window.PartitionBy);
-        Assert.Single(windowed.Window.OrderBy);
-        Assert.NotNull(windowed.Window.Frame);
-        Assert.Equal(WindowFrameUnitKind.Rows, windowed.Window.Frame!.Unit);
-        Assert.Equal(WindowFrameBoundKindCore.Preceding, windowed.Window.Frame.Start.Kind);
-        Assert.Equal(1, windowed.Window.Frame.Start.Offset);
-        Assert.Equal(WindowFrameBoundKindCore.CurrentRow, windowed.Window.Frame.End!.Kind);
+        Assert.Single(windowed.Item2.PartitionBy);
+        Assert.Single(windowed.Item2.OrderBy);
+        Assert.NotNull(windowed.Item2.Frame);
+        Assert.Equal(S.WindowFrameUnit.Rows, windowed.Item2.Frame.Value.Unit);
+        var frame = windowed.Item2.Frame.Value;
+        Assert.Equal(1, Assert.IsType<S.WindowFrameBound.Preceding>(frame.Start).Item.Value);
+        Assert.True(frame.End.Value.IsCurrentRow);
     }
 }

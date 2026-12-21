@@ -1,5 +1,6 @@
+using HsSqlAgent.Provider.Abstractions;
 using System.Security.Authentication;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler.Models;
 using Npgsql;
 using Testcontainers.PostgreSql;
 using Xunit;

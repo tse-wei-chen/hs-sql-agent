@@ -1,3 +1,4 @@
+using HsSqlAgent.Provider.Abstractions;
 using System.Data.Common;
 using System.Text;
 using Admin.Service.Interfaces;
@@ -6,7 +7,7 @@ using Common.Interfaces;
 using HsSqlAgent.Server.Authorization;
 using HsSqlAgent.Server.Models;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using SqlAgent.Service.Factories;

@@ -1,3 +1,4 @@
+using SqlAgent.Service.Factories;
 using System.Text.Json;
 using Dapper;
 using Microsoft.Data.Sqlite;
@@ -69,9 +70,9 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
     public async Task ExecuteQueryAsync_ShouldEnforcePolicyRowLimit()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition { TableName = TestTableName },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT * FROM {TestTableName}"), Strategy.DbType),
             Fixture.ConnectionString,
-            new SqlExecutionPolicy { QueryMaxRows = 1, QueryTimeoutSeconds = 30 },
+            new SqlExecutionPlanPolicy(1),
             TestContext.Current.CancellationToken);
 
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(json);
@@ -83,9 +84,9 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
     public async Task ExecuteQueryAsync_ShouldPreserveRequestedLimitBelowPolicyMaximum()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition { TableName = TestTableName, Limit = 1 },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT * FROM {TestTableName} LIMIT 1"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
-            new SqlExecutionPolicy { QueryMaxRows = 1000, QueryTimeoutSeconds = 30 },
+            new SqlExecutionPlanPolicy(1000),
             TestContext.Current.CancellationToken);
 
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(json);
@@ -97,9 +98,9 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
     public async Task ExecuteQueryAsync_ShouldUsePolicyMaximumWhenRequestedLimitIsHigher()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition { TableName = TestTableName, Limit = 1000 },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT * FROM {TestTableName} LIMIT 1000"), Strategy.DbType),
             Fixture.ConnectionString,
-            new SqlExecutionPolicy { QueryMaxRows = 2, QueryTimeoutSeconds = 30 },
+            new SqlExecutionPlanPolicy(2),
             TestContext.Current.CancellationToken);
 
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(json);
@@ -141,16 +142,6 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
         Assert.Equal("TEXT", columns.First(c => c.Column == "Name").Type, ignoreCase: true);
     }
 
-    protected override DmlDefinition CreateInsertDml() => new()
-    {
-        Operation = DmlOperation.Insert,
-        TableName = TestTableName,
-        Values = [
-            new NameValuePair { FieldName = "Name", Value = "David" },
-            new NameValuePair { FieldName = "Age", Value = 40 },
-            new NameValuePair { FieldName = "Active", Value = true }
-        ]
-    };
 
     [Fact]
     public void BuildConnectionString_ShouldGenerateValidSqliteFormat()
@@ -165,17 +156,9 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
     [Fact]
     public async Task ExecuteQueryAsync_ShouldWrapInSubquery_WhenCombiningAndLimitIsSet()
     {
-        var queryDef2 = new QueryDefinition { TableName = "Orders", SelectColumns = [new FieldSelectCondition { FieldName = "Amount" }] };
 
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = "Users",
-                SelectColumns = [new FieldSelectCondition { FieldName = "Name" }],
-                CombineConditions = [new CombineCondition { Type = CombineType.Union, Query = queryDef2 }],
-                Limit = 2,
-                OrderByColumns = [new FieldOrderByCondition { FieldName = "Name", Direction = SortDirection.Desc }]
-            }, Fixture.ConnectionString,
+            SqlDocument.ParseQuery("SELECT Name FROM Users UNION SELECT Amount FROM Orders ORDER BY Name DESC LIMIT 2", Strategy.DbType), Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
         var res = JsonSerializer.Deserialize<List<JsonElement>>(json);
@@ -189,21 +172,7 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
         using var constantJson = JsonDocument.Parse("1");
 
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new OperationSelectCondition
-                    {
-                        Left = new ConstantSelectCondition { Constant = constantJson.RootElement.Clone() },
-                        Operator = ArithmeticOperator.Subtract,
-                        Right = new FieldSelectCondition { FieldName = "Age" },
-                        Alias = "Delta"
-                    }
-                ],
-                WhereColumnsAndValues = [new BasicWhereCondition { FieldName = "Name", Operator = "=", Value = "Alice" }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT {constantJson.RootElement.GetDecimal()} - Age AS Delta FROM {TestTableName} WHERE Name = 'Alice'"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -218,61 +187,7 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
     public async Task ExecuteQueryAsync_ShouldSupportFunctionExpressionsInGrouping()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "SUBSTR",
-                        Arguments =
-                        [
-                            new FieldSelectCondition { FieldName = "CreatedDate" },
-                            new ConstantSelectCondition { Constant = 1 },
-                            new ConstantSelectCondition { Constant = 4 }
-                        ],
-                        Alias = "YearPart"
-                    },
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "COUNT",
-                        Arguments = [new FieldSelectCondition { FieldName = "Id" }],
-                        Alias = "UserCount"
-                    }
-                ],
-                WhereColumnsAndValues =
-                [
-                    new BasicWhereCondition { FieldName = "Name", Operator = "in", Values = ["Alice", "Bob", "Charlie"] }
-                ],
-                GroupByConditions =
-                [
-                    new FunctionGroupByCondition
-                    {
-                        FunctionName = "SUBSTR",
-                        Arguments =
-                        [
-                            new FieldSelectCondition { FieldName = "CreatedDate" },
-                            new ConstantSelectCondition { Constant = 1 },
-                            new ConstantSelectCondition { Constant = 4 }
-                        ]
-                    }
-                ],
-                OrderByColumns =
-                [
-                    new FunctionOrderByCondition
-                    {
-                        FunctionName = "SUBSTR",
-                        Arguments =
-                        [
-                            new FieldSelectCondition { FieldName = "CreatedDate" },
-                            new ConstantSelectCondition { Constant = 1 },
-                            new ConstantSelectCondition { Constant = 4 }
-                        ],
-                        Direction = SortDirection.Asc
-                    }
-                ],
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT SUBSTR(CreatedDate, 1, 4) AS YearPart, COUNT(Id) AS UserCount FROM {TestTableName} WHERE Name IN ('Alice','Bob','Charlie') GROUP BY SUBSTR(CreatedDate, 1, 4) ORDER BY SUBSTR(CreatedDate, 1, 4)"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -288,30 +203,7 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
     public async Task ExecuteQueryAsync_ShouldSupportNestedRoundWithNumericConstantArgument()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = "orders",
-                SelectColumns =
-                [
-                    new FunctionSelectCondition
-                    {
-                        Alias = "RoundedAverage",
-                        FunctionName = "ROUND",
-                        Arguments =
-                        [
-                            new FunctionSelectCondition
-                            {
-                                FunctionName = "AVG",
-                                Arguments =
-                                [
-                                    new FieldSelectCondition { FieldName = "Amount" }
-                                ]
-                            },
-                            new ConstantSelectCondition { Constant = 2 }
-                        ]
-                    }
-                ]
-            },
+            SqlDocument.ParseQuery("SELECT ROUND(AVG(Amount), 2) AS RoundedAverage FROM orders", Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -326,46 +218,7 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
     public async Task ExecuteQueryAsync_ShouldSupportAggregatedNestedArithmeticExpression()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = "orders",
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "UserId", Alias = "UserId" },
-                    new FunctionSelectCondition
-                    {
-                        Alias = "Revenue",
-                        FunctionName = "SUM",
-                        Arguments =
-                        [
-                            new OperationSelectCondition
-                            {
-                                Left = new OperationSelectCondition
-                                {
-                                    Left = new FieldSelectCondition { FieldName = "Orders.Amount" },
-                                    Operator = ArithmeticOperator.Multiply,
-                                    Right = new ConstantSelectCondition { Constant = 1 }
-                                },
-                                Operator = ArithmeticOperator.Multiply,
-                                Right = new OperationSelectCondition
-                                {
-                                    Left = new ConstantSelectCondition { Constant = 1 },
-                                    Operator = ArithmeticOperator.Subtract,
-                                    Right = new ConstantSelectCondition { Constant = 0.1m }
-                                }
-                            }
-                        ]
-                    }
-                ],
-                GroupByConditions =
-                [
-                    new FieldGroupByCondition { FieldName = "UserId" }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "UserId", Direction = SortDirection.Asc }
-                ]
-            },
+            SqlDocument.ParseQuery("SELECT UserId AS UserId, SUM(Orders.Amount * 1 * (1 - 0.1)) AS Revenue FROM orders GROUP BY UserId ORDER BY UserId", Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -383,47 +236,7 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
     public async Task ExecuteQueryAsync_ShouldSupportTopLevelAndJoinAliases()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = "Orders",
-                Alias = "o",
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "u.Name", Alias = "CustomerName" },
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "SUM",
-                        Arguments = [new FieldSelectCondition { FieldName = "o.Amount" }],
-                        Alias = "TotalAmount"
-                    }
-                ],
-                Joins =
-                [
-                    new JoinCondition
-                    {
-                        Table = "Users",
-                        Alias = "u",
-                        Type = JoinType.Inner,
-                        OnConditions =
-                        [
-                            new ColumnCompareWhereCondition
-                            {
-                                LeftFieldName = "o.UserId",
-                                Operator = "=",
-                                RightFieldName = "u.Id"
-                            }
-                        ]
-                    }
-                ],
-                GroupByConditions =
-                [
-                    new FieldGroupByCondition { FieldName = "u.Name" }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "TotalAmount", Direction = SortDirection.Desc }
-                ]
-            },
+            SqlDocument.ParseQuery("SELECT u.Name AS CustomerName, SUM(o.Amount) AS TotalAmount FROM Orders o JOIN Users u ON o.UserId = u.Id GROUP BY u.Name ORDER BY TotalAmount DESC", Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -440,52 +253,8 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
     [Fact]
     public async Task ExecuteQueryAsync_ShouldSupportCrossJoinWithoutOnConditions()
     {
-        var qd = new QueryDefinition
-        {
-            TableName = "Users",
-            Alias = "u",
-            CteConditions =
-            [
-                new CteCondition
-                {
-                    CteAliasName = "SystemMax",
-                    Query = new QueryDefinition
-                    {
-                        TableName = "Orders",
-                        SelectColumns =
-                        [
-                            new FunctionSelectCondition
-                            {
-                                FunctionName = "MAX",
-                                Arguments = [new FieldSelectCondition { FieldName = "OrderDate" }],
-                                Alias = "MaxOrderDate"
-                            }
-                        ]
-                    }
-                }
-            ],
-            Joins =
-            [
-                new JoinCondition
-                {
-                    Table = "SystemMax",
-                    Alias = "sm",
-                    Type = JoinType.Cross,
-                    OnConditions = []
-                }
-            ],
-            SelectColumns =
-            [
-                new FieldSelectCondition { FieldName = "u.Name", Alias = "Name" },
-                new FieldSelectCondition { FieldName = "sm.MaxOrderDate", Alias = "MaxOrderDate" }
-            ],
-            OrderByColumns =
-            [
-                new FieldOrderByCondition { FieldName = "u.Id", Direction = SortDirection.Asc }
-            ]
-        };
+        var qd = SqlDocument.ParseQuery("WITH SystemMax AS (SELECT MAX(OrderDate) AS MaxOrderDate FROM Orders) SELECT u.Name AS Name, sm.MaxOrderDate AS MaxOrderDate FROM Users u CROSS JOIN SystemMax sm ORDER BY u.Id", Strategy.DbType);
 
-        ValidateQuery(qd);
 
         var json = await Strategy.ExecuteQueryAsync(
             qd,
@@ -504,27 +273,7 @@ public class SqliteStrategyTests(SqliteFixture fixture) : BaseStrategyTests<Sqli
     public async Task ExecuteQueryAsync_ShouldSupportArithmeticInFunctionArguments()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = "orders",
-                SelectColumns =
-                [
-                    new FunctionSelectCondition
-                    {
-                        Alias = "TotalWithTax",
-                        FunctionName = "SUM",
-                        Arguments =
-                        [
-                            new OperationSelectCondition
-                            {
-                                Left = new FieldSelectCondition { FieldName = "Amount" },
-                                Operator = ArithmeticOperator.Multiply,
-                                Right = new ConstantSelectCondition { Constant = 1.05m }
-                            }
-                        ]
-                    }
-                ]
-            },
+            SqlDocument.ParseQuery("SELECT SUM(Amount * 1.05) AS TotalWithTax FROM orders", Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 

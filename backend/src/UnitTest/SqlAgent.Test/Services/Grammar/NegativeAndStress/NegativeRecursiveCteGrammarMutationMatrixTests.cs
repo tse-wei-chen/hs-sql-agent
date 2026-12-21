@@ -1,8 +1,8 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Models;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Models;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -239,12 +239,12 @@ public sealed class NegativeRecursiveCteGrammarMutationMatrixTests
         ProviderVariant provider,
         string sql)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             sql,
             provider.Dialect,
             provider.Profile);
 
-        return CoreSqlCompiler.CreateDefault().Compile(
+        return SqlCoreFacade.CompileQuery(
             parsed,
             provider.Dialect,
             new SqlPlanValidationContext(

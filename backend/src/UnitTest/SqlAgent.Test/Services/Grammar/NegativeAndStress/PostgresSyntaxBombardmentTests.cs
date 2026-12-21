@@ -1,7 +1,7 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -1073,74 +1073,71 @@ public sealed class PostgresSyntaxBombardmentTests
     [Fact]
     public void BarePostgresTimestamp_IgnoresTimezoneDecorationInSourceSemantics()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT TIMESTAMP '2026-08-21T09:30+08:00' FROM events",
             SqlAgentToolType.Postgres);
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var literal = Assert.IsType<LiteralExpr>(Assert.Single(select.Select).Expression);
-        var local = Assert.IsType<SqlLocalDateTimeValue>(literal.Value);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var literal = Assert.IsType<S.Expr.Literal>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
+        var local = Assert.IsType<S.ScalarValue.LocalDateTime>(literal.Item).Item;
 
-        Assert.Equal(new DateTime(2026, 8, 21, 9, 30, 0), local.Value);
+        Assert.Equal(new DateTime(2026, 8, 21, 9, 30, 0), local);
     }
 
     [Fact]
-    public void ExplicitTimestampTimezoneIntent_PreservesLegacyClrType()
+    public void ExplicitTimestampTimezoneIntent_PreservesNativeInteger()
     {
-        var withZone = CoreSqlTextParser.ParseQuery(
+        var withZone = SqlDocument.ParseQuery(
             "SELECT TIMESTAMP WITH TIME ZONE '2026-08-21T09:30:00+08:00' FROM events",
             SqlAgentToolType.Postgres);
-        var withoutZone = CoreSqlTextParser.ParseQuery(
+        var withoutZone = SqlDocument.ParseQuery(
             "SELECT TIMESTAMP WITHOUT TIME ZONE '2026-08-21 09:30:00' FROM events",
             SqlAgentToolType.Postgres);
 
-        var withZoneSelect = Assert.IsType<SelectStatement>(withZone.Statement);
-        var withoutZoneSelect = Assert.IsType<SelectStatement>(withoutZone.Statement);
+        var withZoneSelect = Assert.IsType<S.Statement.QueryStatement>(withZone.Syntax).Item;
+        var withoutZoneSelect = Assert.IsType<S.Statement.QueryStatement>(withoutZone.Syntax).Item;
 
-        var offset = Assert.IsType<LiteralExpr>(Assert.Single(withZoneSelect.Select).Expression);
-        var local = Assert.IsType<LiteralExpr>(Assert.Single(withoutZoneSelect.Select).Expression);
+        var offset = Assert.IsType<S.Expr.Literal>(Assert.Single(withZoneSelect.Head.Projection).Expression.Unwrapped);
+        var local = Assert.IsType<S.Expr.Literal>(Assert.Single(withoutZoneSelect.Head.Projection).Expression.Unwrapped);
 
-        Assert.IsType<SqlOffsetDateTimeValue>(offset.Value);
-        Assert.IsType<SqlLocalDateTimeValue>(local.Value);
+        Assert.IsType<S.ScalarValue.OffsetDateTime>(offset.Item);
+        Assert.IsType<S.ScalarValue.LocalDateTime>(local.Item);
     }
 
     [Fact]
-    public void PositiveIntegerLiteral_PreservesLegacyClrType()
+    public void PositiveIntegerLiteral_PreservesNativeInteger()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT 1 FROM users",
             SqlAgentToolType.Postgres);
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var literal = Assert.IsType<LiteralExpr>(Assert.Single(select.Select).Expression);
-        Assert.IsType<int>(literal.Value);
-        Assert.Equal(1, literal.Value);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var literal = Assert.IsType<S.Expr.Literal>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
+        Assert.Equal(1L, Assert.IsType<S.ScalarValue.Integer>(literal.Item).Item);
     }
 
     [Fact]
-    public void NegativeIntegerLiteral_PreservesLegacyClrType()
+    public void NegativeIntegerLiteral_PreservesNativeInteger()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT -1 FROM users",
             SqlAgentToolType.Postgres);
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var literal = Assert.IsType<LiteralExpr>(Assert.Single(select.Select).Expression);
-        Assert.IsType<int>(literal.Value);
-        Assert.Equal(-1, literal.Value);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var literal = Assert.IsType<S.Expr.Literal>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
+        Assert.Equal(-1L, Assert.IsType<S.ScalarValue.Integer>(literal.Item).Item);
     }
 
     [Fact]
-    public void LargeIntegerLiteral_PreservesLegacyDecimalClrType()
+    public void LargeIntegerLiteral_PreservesNativeInteger()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT 2147483648 FROM users",
             SqlAgentToolType.Postgres);
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var literal = Assert.IsType<LiteralExpr>(Assert.Single(select.Select).Expression);
-        Assert.IsType<decimal>(literal.Value);
-        Assert.Equal(2147483648m, literal.Value);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var literal = Assert.IsType<S.Expr.Literal>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
+        Assert.Equal(2147483648L, Assert.IsType<S.ScalarValue.Integer>(literal.Item).Item);
     }
 
     [Fact]
@@ -1159,31 +1156,31 @@ public sealed class PostgresSyntaxBombardmentTests
     [Fact]
     public void PrefixNot_PreservesLegacyPredicatePrecedence()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM users WHERE NOT id = 1",
             SqlAgentToolType.Postgres);
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var unary = Assert.IsType<UnaryExpr>(select.Where);
-        Assert.Equal("NOT", unary.Operator, ignoreCase: true);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var unary = Assert.IsType<S.Expr.Unary>(select.Head.Where.Value.Unwrapped);
+        Assert.Equal(S.UnaryOperator.Not, unary.Item1);
 
-        var comparison = Assert.IsType<BinaryExpr>(unary.Operand);
-        Assert.Equal("=", comparison.Operator);
+        var comparison = Assert.IsType<S.Expr.Binary>(unary.Item2.Unwrapped);
+        Assert.Equal(S.BinaryOperator.Equal, comparison.Item1);
     }
 
     [Fact]
     public void ConcatAndAddition_PreserveLegacyLeftAssociativePrecedence()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT first_name || suffix + 1 FROM users",
             SqlAgentToolType.Postgres);
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var root = Assert.IsType<BinaryExpr>(Assert.Single(select.Select).Expression);
-        Assert.Equal("+", root.Operator);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var root = Assert.IsType<S.Expr.Binary>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
+        Assert.Equal(S.BinaryOperator.Add, root.Item1);
 
-        var concat = Assert.IsType<BinaryExpr>(root.Left);
-        Assert.Equal("||", concat.Operator);
+        var concat = Assert.IsType<S.Expr.Binary>(root.Item2.Unwrapped);
+        Assert.Equal(S.BinaryOperator.Concat, concat.Item1);
     }
 
     [Theory]
@@ -1194,7 +1191,7 @@ public sealed class PostgresSyntaxBombardmentTests
         string expectedRenderedFragment,
         string expectedTablesCsv)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
         var facts = SqlCoreInspection.GetQueryFacts(parsed);
         var expectedTables = expectedTablesCsv.Split(
             ',',
@@ -1225,10 +1222,10 @@ public sealed class PostgresSyntaxBombardmentTests
     [MemberData(nameof(SupportedPostgresParserSyntax))]
     public void SupportedPostgresParserSyntax_RemainsAccepted(string name, string sql)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
 
-        Assert.NotNull(parsed.Statement);
-        Assert.False(string.IsNullOrWhiteSpace(parsed.RawSql), name);
+        Assert.NotNull(parsed.Syntax);
+        Assert.False(string.IsNullOrWhiteSpace(parsed.SourceText), name);
     }
 
     [Theory]
@@ -1241,7 +1238,7 @@ public sealed class PostgresSyntaxBombardmentTests
         Assert.False(string.IsNullOrWhiteSpace(name));
 
         var error = Assert.Throws<SqlParseException>(
-            () => CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres));
+            () => SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres));
 
         Assert.Contains(expectedDiagnostic, error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -1251,7 +1248,7 @@ public sealed class PostgresSyntaxBombardmentTests
     public void UnsupportedPostgresSyntax_RemainsFailClosed(string name, string sql)
     {
         var error = Assert.Throws<SqlParseException>(
-            () => CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres));
+            () => SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres));
 
         Assert.False(string.IsNullOrWhiteSpace(error.Message), name);
     }

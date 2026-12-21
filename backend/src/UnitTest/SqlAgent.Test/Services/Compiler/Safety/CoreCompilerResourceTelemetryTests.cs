@@ -1,8 +1,8 @@
 using System.Diagnostics;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -33,18 +33,18 @@ public sealed class CoreCompilerResourceTelemetryTests
             Assert.NotEmpty(command.Sql);
             Assert.NotNull(SqlCoreInspection.GetQueryFacts(
                 "SELECT 1 AS result", SqlAgentToolType.Postgres));
-            Assert.NotNull(CoreSqlTextParser.ParseQuery(
+            Assert.NotNull(SqlDocument.ParseQuery(
                 "SELECT 5 AS projected", SqlAgentToolType.Postgres));
-            Assert.Equal(2, CoreDmlBatchTextParser.ParseDmlBatch(
+            Assert.Equal(2, SqlMutationBatch.Parse(
                 "DELETE FROM users WHERE id = 1; DELETE FROM users WHERE id = 2",
                 SqlAgentToolType.Postgres).Count);
-            var legacyParsed = CoreSqlTextParser.ParseQuery(
+            var legacyParsed = SqlDocument.ParseQuery(
                 "SELECT 17 AS result", SqlAgentToolType.Postgres);
-            var legacyCompiled = CoreSqlCompiler.CreateDefault().Compile(
+            var documentCompiled = SqlCoreFacade.CompileQuery(
                 legacyParsed, SqlAgentToolType.Postgres,
-                new SqlPlanValidationContext("legacy-stage-quota-v1"),
+                new SqlPlanValidationContext("document-stage-quota-v1"),
                 new SqlExecutionPlanPolicy());
-            Assert.NotEmpty(legacyCompiled.Sql);
+            Assert.NotEmpty(documentCompiled.Sql);
 
             List<object> captured;
             lock (samples) captured = samples.ToList();
@@ -56,8 +56,8 @@ public sealed class CoreCompilerResourceTelemetryTests
             var stages = successful.Select(x => Get(x, "Stage") as string).ToHashSet();
             foreach (var name in new[] { "Parsing", "Binding", "Normalization",
                         "Validation", "Policy", "Rendering", "Inspection",
-                        "CompatibilityProjection", "BatchSplit",
-                        "LegacyConversion", "Materialization", "Fingerprint" })
+                        "BatchSplit",
+                        "Materialization", "Fingerprint" })
                 Assert.Contains(name, stages);
 
             foreach (var data in successful)

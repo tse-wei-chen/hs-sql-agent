@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -11,11 +12,11 @@ public sealed class CoreDmlReturningLikePredicateTests
         string predicateOperator,
         string pattern)
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             $"DELETE FROM users WHERE id = 9 RETURNING name {predicateOperator} '{pattern}' AS matches_name",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -31,11 +32,11 @@ public sealed class CoreDmlReturningLikePredicateTests
     [Fact]
     public void Compile_PostgresReturningLikeWithExplicitEscape_RendersValidatedEscape()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 9 RETURNING name LIKE 'A!_%' ESCAPE '!' AS matches_name",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -51,22 +52,11 @@ public sealed class CoreDmlReturningLikePredicateTests
     [Fact]
     public void Compile_PostgresReturningLikeWithInvalidEscape_RemainsFailClosed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
-            "DELETE FROM users WHERE id = 9 RETURNING id",
-            SqlAgentToolType.Postgres);
-        var delete = Assert.IsType<DeleteStatement>(parsed.Statement);
-        var expression = new BinaryExpr(
-            new ColumnExpr(SqlIdentifier.Unquoted("name"), SourceSpan.Unknown),
-            "LIKE",
-            new LiteralExpr("A!_%", SourceSpan.Unknown),
-            SourceSpan.Unknown,
-            "!!");
-        delete.Returning = [new DmlReturningExpressionItem(expression, null, SourceSpan.Unknown)];
-        parsed.Statement = delete;
-
-        var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
-                parsed,
+        var error = Assert.Throws<SqlParseException>(() =>
+            SqlCoreFacade.CompileDml(
+                SqlDocument.ParseDml(
+                    "DELETE FROM users WHERE id = 9 RETURNING name LIKE 'A!_%' ESCAPE '!!'",
+                    SqlAgentToolType.Postgres),
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1")));
 

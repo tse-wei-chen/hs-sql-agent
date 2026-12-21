@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 using System.Data.Common;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.SqlParsing;
 using Microsoft.Data.Sqlite;
 using SqlAgent.Service.Core.Execution;
 using Xunit;
@@ -252,7 +252,7 @@ public sealed class NativeDmlSchemaSnapshotServiceTests
     {
         await using var connection = new SqliteConnection(connectionString);
         await connection.OpenAsync(TestContext.Current.CancellationToken);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO main.users (id, name) VALUES (1, 'Alice')", SqlAgentToolType.Sqlite);
         return await native.CaptureAsync(
             connection, SqlAgentToolType.Sqlite, parsed, TestContext.Current.CancellationToken)
@@ -262,7 +262,7 @@ public sealed class NativeDmlSchemaSnapshotServiceTests
     private static async Task<ValidatedDmlPlan> CreatePlanAsync(
         NativeDmlSchemaSnapshotService native, string connectionString, long id)
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             $"INSERT INTO main.users (id, name) VALUES ({id}, 'Alice')", SqlAgentToolType.Sqlite);
         await using var connection = new SqliteConnection(connectionString);
         await connection.OpenAsync(TestContext.Current.CancellationToken);
@@ -270,7 +270,7 @@ public sealed class NativeDmlSchemaSnapshotServiceTests
             connection, SqlAgentToolType.Sqlite, parsed, TestContext.Current.CancellationToken)
             ?? throw new InvalidOperationException("Expected native SQLite schema proof.");
         var context = new SqlPlanValidationContext(Policy).WithSchemaSnapshot(snapshot);
-        var command = CoreDmlCompiler.CreateDefault().Compile(parsed, SqlAgentToolType.Sqlite, context);
+        var command = SqlCoreFacade.CompileDml(parsed, SqlAgentToolType.Sqlite, context);
         var rows = ImmutableArray.Create(
             ImmutableDictionary.CreateRange<string, object?>(
                 StringComparer.OrdinalIgnoreCase,

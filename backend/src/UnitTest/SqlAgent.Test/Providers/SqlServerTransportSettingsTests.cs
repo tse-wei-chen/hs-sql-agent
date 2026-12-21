@@ -1,5 +1,6 @@
+using HsSqlAgent.Provider.Abstractions;
 using Microsoft.Data.SqlClient;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler.Models;
 using Xunit;
 
 namespace SqlAgent.Test.Providers;

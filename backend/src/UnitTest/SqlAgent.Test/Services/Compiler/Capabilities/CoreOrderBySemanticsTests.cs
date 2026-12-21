@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -173,8 +174,8 @@ public class CoreOrderBySemanticsTests
 
     private static CompiledSqlCommand Compile(string sql, SqlAgentToolType provider)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, provider);
-        return CoreSqlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseQuery(sql, provider);
+        return SqlCoreFacade.CompileQuery(
             parsed,
             provider,
             new SqlPlanValidationContext("policy-v1"),

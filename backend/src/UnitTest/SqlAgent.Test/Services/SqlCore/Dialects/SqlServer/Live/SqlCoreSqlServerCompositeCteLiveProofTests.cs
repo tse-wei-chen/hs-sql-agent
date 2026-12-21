@@ -1,12 +1,12 @@
 using System.Collections.Immutable;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
 using HsSqlAgent.Provider.Abstractions;
 using SqlAgent.Service.Core.Execution;
 using System.Data.Common;
 using Moq;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Microsoft.Data.SqlClient;
 using Xunit;
 
@@ -396,7 +396,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                 : "DELETE FROM dbo.[" + dst + "] FROM " + keyAlias)
                 + " WHERE dbo." + dst + ".k1 = " + keyAlias + ".a"
                 + " AND dbo." + dst + ".k2 = " + keyAlias + ".b";
-            var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer, profile);
+            var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer, profile);
             var compiled = SqlCoreFacade.CompileDml(parsed,
                 SqlAgentToolType.MsSqlServer, context,
                 new DmlCompilationPolicy(), profile, null);
@@ -411,14 +411,14 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                     StringComparison.Ordinal);
                 Assert.ThrowsAny<Exception>(() =>
                     SqlCoreFacade.CompileDml(
-                        CoreSqlTextParser.ParseDml(forcedCollation,
+                        SqlDocument.ParseDml(forcedCollation,
                             SqlAgentToolType.MsSqlServer, profile),
                         SqlAgentToolType.MsSqlServer, context,
                         new DmlCompilationPolicy(), profile, null));
             }
             var missing = sql.Replace(
                 " AND dbo." + dst + ".k2 = " + keyAlias + ".b", "");
-            var missingParsed = CoreSqlTextParser.ParseDml(
+            var missingParsed = SqlDocument.ParseDml(
                 missing, SqlAgentToolType.MsSqlServer, profile);
             Assert.Throws<SqlCompilationException>(() => SqlCoreFacade.CompileDml(
                 missingParsed, SqlAgentToolType.MsSqlServer, context,
@@ -451,7 +451,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                     Assert.NotEqual(sql, rejected);
                     Assert.ThrowsAny<Exception>(() =>
                         SqlCoreFacade.CompileDml(
-                            CoreSqlTextParser.ParseDml(
+                            SqlDocument.ParseDml(
                                 rejected, SqlAgentToolType.MsSqlServer, profile),
                             SqlAgentToolType.MsSqlServer, context,
                             new DmlCompilationPolicy(), profile, null));
@@ -481,7 +481,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                     Assert.NotEqual(sql, rejected);
                     Assert.ThrowsAny<Exception>(() =>
                         SqlCoreFacade.CompileDml(
-                            CoreSqlTextParser.ParseDml(rejected,
+                            SqlDocument.ParseDml(rejected,
                                 SqlAgentToolType.MsSqlServer, profile),
                             SqlAgentToolType.MsSqlServer, context,
                             new DmlCompilationPolicy(), profile, null));
@@ -504,7 +504,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                     Assert.NotEqual(sql, duplicateCteAlias);
                     Assert.ThrowsAny<Exception>(() =>
                         SqlCoreFacade.CompileDml(
-                            CoreSqlTextParser.ParseDml(duplicateCteAlias,
+                            SqlDocument.ParseDml(duplicateCteAlias,
                                 SqlAgentToolType.MsSqlServer, profile),
                             SqlAgentToolType.MsSqlServer, context,
                             new DmlCompilationPolicy(), profile, null));
@@ -528,7 +528,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                     Assert.NotEqual(sql, rejected);
                     Assert.ThrowsAny<Exception>(() =>
                         SqlCoreFacade.CompileDml(
-                            CoreSqlTextParser.ParseDml(rejected,
+                            SqlDocument.ParseDml(rejected,
                                 SqlAgentToolType.MsSqlServer, profile),
                             SqlAgentToolType.MsSqlServer, context,
                             new DmlCompilationPolicy(), profile, null));
@@ -562,7 +562,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                     Assert.NotEqual(sql, invalid);
                     Assert.ThrowsAny<Exception>(() =>
                         SqlCoreFacade.CompileDml(
-                            CoreSqlTextParser.ParseDml(invalid,
+                            SqlDocument.ParseDml(invalid,
                                 SqlAgentToolType.MsSqlServer, profile),
                             SqlAgentToolType.MsSqlServer, context,
                             new DmlCompilationPolicy(), profile, null));
@@ -589,7 +589,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                     Assert.NotEqual(sql, invalid);
                     Assert.ThrowsAny<Exception>(() =>
                         SqlCoreFacade.CompileDml(
-                            CoreSqlTextParser.ParseDml(invalid,
+                            SqlDocument.ParseDml(invalid,
                                 SqlAgentToolType.MsSqlServer, profile),
                             SqlAgentToolType.MsSqlServer, context,
                             new DmlCompilationPolicy(), profile, null));
@@ -621,7 +621,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                     Assert.NotEqual(sql, rejected);
                     Assert.ThrowsAny<Exception>(() =>
                         SqlCoreFacade.CompileDml(
-                            CoreSqlTextParser.ParseDml(rejected,
+                            SqlDocument.ParseDml(rejected,
                                 SqlAgentToolType.MsSqlServer, profile),
                             SqlAgentToolType.MsSqlServer, context,
                             new DmlCompilationPolicy(), profile, null));
@@ -674,7 +674,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                 // has no policy/profile overload by design.
                 Assert.Throws<SqlCompilationException>(() =>
                     SqlCoreFacade.CompileDml(
-                        CoreSqlTextParser.ParseDml(rejected,
+                        SqlDocument.ParseDml(rejected,
                             SqlAgentToolType.MsSqlServer, profile),
                         SqlAgentToolType.MsSqlServer, context,
                         new DmlCompilationPolicy(), profile, null));
@@ -692,7 +692,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                 {
                     Assert.Throws<SqlCompilationException>(() =>
                         SqlCoreFacade.CompileDml(
-                            CoreSqlTextParser.ParseDml(invalid,
+                            SqlDocument.ParseDml(invalid,
                                 SqlAgentToolType.MsSqlServer, profile),
                             SqlAgentToolType.MsSqlServer, context,
                             new DmlCompilationPolicy(), profile, null));
@@ -712,7 +712,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                 {
                     Assert.ThrowsAny<Exception>(() =>
                         SqlCoreFacade.CompileDml(
-                            CoreSqlTextParser.ParseDml(wrong, SqlAgentToolType.MsSqlServer, profile),
+                            SqlDocument.ParseDml(wrong, SqlAgentToolType.MsSqlServer, profile),
                             SqlAgentToolType.MsSqlServer, context,
                             new DmlCompilationPolicy(), profile, null));
                 }

@@ -2,7 +2,7 @@ using System.Data.Common;
 using HsSqlAgent.Provider.Abstractions;
 using HsSqlAgent.Server.Models;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Moq;
 using Npgsql;
 using Xunit;
@@ -300,7 +300,7 @@ public sealed class PostgresDdlBatchLiveTests(PostgresDdlLiveFixture fixture)
                 sql, Actor(), previewOnly: true, approvalProvider: null, ct);
             Assert.Equal(DdlRuntimeStatus.Preview, preview.Status);
             Assert.NotNull(preview.BatchPreview);
-            Assert.Equal(HsSqlAgent.SqlCore.Ddl.DdlBatchTopology.DependentCreateChain,
+            Assert.Equal(HsSqlCore.Compiler.Ddl.DdlBatchTopology.DependentCreateChain,
                 preview.BatchPreview.Plan.Topology);
             Assert.Equal(3, preview.BatchPreview.Steps.Count);
             Assert.Single(preview.BatchPreview.ExpectedColumns[0]);

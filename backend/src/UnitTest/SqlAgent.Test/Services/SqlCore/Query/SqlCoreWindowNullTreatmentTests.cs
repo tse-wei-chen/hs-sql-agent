@@ -1,7 +1,7 @@
 using System.Data.Common;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Enums;
 using Microsoft.Data.SqlClient;
 using Oracle.ManagedDataAccess.Client;
 using Xunit;
@@ -49,7 +49,7 @@ public sealed class SqlCoreWindowNullTreatmentTests
     public void UnprovenSource_RejectsIgnoreNullsAtParsing(SqlAgentToolType source)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(Query("orders", "LAG", "IGNORE NULLS"), source));
+            SqlDocument.ParseQuery(Query("orders", "LAG", "IGNORE NULLS"), source));
         Assert.Contains("window.null_treatment", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -159,32 +159,8 @@ public sealed class SqlCoreWindowNullTreatmentTests
         SqlAgentToolType provider)
     {
         var profile = ProvenProfile(provider);
-        var query = new QueryDefinition
-        {
-            TableName = "orders",
-            SelectColumns =
-            [
-                new FunctionSelectCondition
-                {
-                    FunctionName = "LAG",
-                    Arguments = [new FieldSelectCondition { FieldName = "amount" }],
-                    Window = new WindowDefinition
-                    {
-                        OrderBy =
-                        [
-                            new FieldOrderByCondition
-                            {
-                                FieldName = "id", Direction = SortDirection.Asc
-                            }
-                        ],
-                        NullTreatment = WindowNullTreatmentMode.IgnoreNulls
-                    }
-                }
-            ]
-        };
-        var ast = QueryDefinitionCoreMapper.Map(query);
-        var parsed = new ParsedStatement(ast, provider, false, profile);
-        var compiled = CoreSqlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseQuery("SELECT LAG(amount) IGNORE NULLS OVER (ORDER BY id ASC) FROM orders", provider, profile);
+        var compiled = SqlCoreFacade.CompileQuery(
             parsed, provider,
             new SqlPlanValidationContext("g10-window-null-treatment-dto"),
             new SqlExecutionPlanPolicy(), profile);
@@ -193,18 +169,13 @@ public sealed class SqlCoreWindowNullTreatmentTests
     }
 
     [Fact]
-    public void PublicLegacyWindowSpecConstructor_RemainsBinaryCompatible()
+    public void DefaultNullTreatment_IsImplicitAndImmutable()
     {
-        var window = new HsSqlAgent.SqlCore.Core.Ast.WindowSpec(
-            System.Collections.Immutable.ImmutableArray<HsSqlAgent.SqlCore.Core.Ast.SqlExpr>.Empty,
-            System.Collections.Immutable.ImmutableArray<HsSqlAgent.SqlCore.Core.Ast.OrderByItem>.Empty,
-            null,
-            HsSqlAgent.SqlCore.Core.Ast.SourceSpan.Unknown);
-        Assert.Equal(HsSqlAgent.SqlCore.Core.Ast.WindowNullTreatmentKind.Unspecified,
-            window.NullTreatment);
-        window.NullTreatment = HsSqlAgent.SqlCore.Core.Ast.WindowNullTreatmentKind.IgnoreNulls;
-        Assert.Equal(HsSqlAgent.SqlCore.Core.Ast.WindowNullTreatmentKind.IgnoreNulls,
-            window.NullTreatment);
+        var parsed = SqlDocument.ParseQuery("SELECT LAG(amount) OVER (ORDER BY id) FROM orders", SqlAgentToolType.Postgres);
+        var query = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var window = Assert.IsType<S.Expr.Windowed>(Assert.Single(query.Head.Projection).Expression.Unwrapped);
+        Assert.True(window.Item2.NullTreatment.IsDefaultNullTreatment);
+        Assert.False(typeof(S.WindowSpec).GetProperty(nameof(S.WindowSpec.NullTreatment))!.CanWrite);
     }
 
     [Theory]
@@ -233,7 +204,7 @@ public sealed class SqlCoreWindowNullTreatmentTests
         var arg = fn == "ROW_NUMBER" ? "" : "value";
         var sql = "SELECT " + fn + "(" + arg + ") IGNORE NULLS OVER (ORDER BY id) FROM orders";
         Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.MsSqlServer, profile));
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.MsSqlServer, profile));
     }
 
     [Theory]
@@ -246,7 +217,7 @@ public sealed class SqlCoreWindowNullTreatmentTests
     {
         var profile = Profile(SqlAgentToolType.MsSqlServer, 16, 0);
         Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery("SELECT " + clause + " FROM orders",
+            SqlDocument.ParseQuery("SELECT " + clause + " FROM orders",
                 SqlAgentToolType.MsSqlServer, profile));
     }
 
@@ -352,7 +323,7 @@ public sealed class SqlCoreWindowNullTreatmentTests
     public void FirstLastUnsupportedDialect_RejectsSourceAndTarget(SqlAgentToolType provider)
     {
         var sql = FirstLastQuery("orders", "LAST_VALUE", "IGNORE NULLS");
-        Assert.Throws<SqlParseException>(() => CoreSqlTextParser.ParseQuery(sql, provider));
+        Assert.Throws<SqlParseException>(() => SqlDocument.ParseQuery(sql, provider));
         var source = Profile(SqlAgentToolType.Oracle, 26, 0);
         Assert.Throws<SqlCompilationException>(() =>
             Compile(sql, SqlAgentToolType.Oracle, provider, source, null));
@@ -379,29 +350,8 @@ public sealed class SqlCoreWindowNullTreatmentTests
     public void FirstLastStructuredClrDto_UsesSameNativeProof(SqlAgentToolType provider)
     {
         var profile = Profile(provider, provider == SqlAgentToolType.MsSqlServer ? 16 : 26, 0);
-        var definition = new QueryDefinition
-        {
-            TableName = "orders",
-            SelectColumns =
-            [
-                new FunctionSelectCondition
-                {
-                    FunctionName = "FIRST_VALUE",
-                    Arguments = [new FieldSelectCondition { FieldName = "amount" }],
-                    Window = new WindowDefinition
-                    {
-                        OrderBy = [new FieldOrderByCondition
-                        {
-                            FieldName = "id", Direction = SortDirection.Asc
-                        }],
-                        NullTreatment = WindowNullTreatmentMode.IgnoreNulls
-                    }
-                }
-            ]
-        };
-        var parsed = new ParsedStatement(QueryDefinitionCoreMapper.Map(definition),
-            provider, false, profile);
-        var command = CoreSqlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseQuery("SELECT FIRST_VALUE(amount) IGNORE NULLS OVER (ORDER BY id ASC) FROM orders", provider, profile);
+        var command = SqlCoreFacade.CompileQuery(
             parsed, provider, new SqlPlanValidationContext("g10-first-last-nulls-v1"),
             new SqlExecutionPlanPolicy(), profile);
         Assert.Contains("FIRST_VALUE(", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -485,8 +435,8 @@ public sealed class SqlCoreWindowNullTreatmentTests
     internal static CompiledSqlCommand Compile(string sql, SqlAgentToolType source,
         SqlAgentToolType target, SqlProviderCapabilityProfile? sourceProfile,
         SqlProviderCapabilityProfile? targetProfile) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, source, sourceProfile),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, source, sourceProfile),
             target,
             new SqlPlanValidationContext("g10-lag-lead-nulls-v1"),
             new SqlExecutionPlanPolicy(),

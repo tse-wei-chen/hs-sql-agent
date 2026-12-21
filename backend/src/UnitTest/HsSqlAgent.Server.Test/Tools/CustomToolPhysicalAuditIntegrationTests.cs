@@ -9,7 +9,7 @@ using HsSqlAgent.Provider.Abstractions;
 using HsSqlAgent.Provider.Sqlite;
 using HsSqlAgent.Server.Services;
 using HsSqlAgent.Server.Tools;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;

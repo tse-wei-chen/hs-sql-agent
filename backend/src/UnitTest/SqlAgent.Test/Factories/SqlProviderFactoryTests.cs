@@ -1,3 +1,4 @@
+using HsSqlAgent.Provider.Abstractions;
 using Moq;
 using SqlAgent.Service.Factories;
 using Xunit;

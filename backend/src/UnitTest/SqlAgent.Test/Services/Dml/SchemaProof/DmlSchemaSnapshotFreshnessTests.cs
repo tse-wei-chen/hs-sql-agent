@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
 using System.Data.Common;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
 using Microsoft.Data.Sqlite;
 using SqlAgent.Service.Core.Execution;
 using Xunit;
@@ -215,9 +215,9 @@ public sealed class DmlSchemaSnapshotFreshnessTests
         var snapshot = new SqlSchemaSnapshot(SqlAgentToolType.Sqlite, "live-schema-v1",
             [new SqlSchemaTable("users", ["id", "name"])]);
         var context = new SqlPlanValidationContext(PolicyVersion).WithSchemaSnapshot(snapshot);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             $"INSERT INTO users (id, name) VALUES ({id}, '{name}')", SqlAgentToolType.Sqlite);
-        var compiled = CoreDmlCompiler.CreateDefault().Compile(
+        var compiled = SqlCoreFacade.CompileDml(
             parsed, SqlAgentToolType.Sqlite, context);
         var rows = ImmutableArray.Create(ImmutableDictionary.CreateRange<string, object?>(
             StringComparer.OrdinalIgnoreCase,

@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -10,20 +11,20 @@ public sealed class CoreSqlServerUpdateFromCapabilityTests
     [Fact]
     public void Parse_SqlServerUpdateFrom_PreservesStructuredFromSource()
     {
-        var parsed = CoreSqlTextParser.ParseDml(Sql, SqlAgentToolType.MsSqlServer);
-        var update = Assert.IsType<UpdateStatement>(parsed.Statement);
+        var parsed = SqlDocument.ParseDml(Sql, SqlAgentToolType.MsSqlServer);
+        var update = Assert.IsType<S.Statement.UpdateStatement>(parsed.Syntax).Item;
 
-        Assert.Single(update.FromSources);
-        Assert.Null(update.Target.Alias);
-        Assert.NotNull(update.Predicate);
+        Assert.Single(update.From);
+        Assert.Null(update.TargetAlias);
+        Assert.NotNull(update.Where);
     }
 
     [Fact]
     public void Compile_SqlServerUpdateFrom_EmitsNativeClause()
     {
-        var parsed = CoreSqlTextParser.ParseDml(Sql, SqlAgentToolType.MsSqlServer);
+        var parsed = SqlDocument.ParseDml(Sql, SqlAgentToolType.MsSqlServer);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MsSqlServer,
             new SqlPlanValidationContext("sqlserver-update-from-v1"));
@@ -43,7 +44,7 @@ public sealed class CoreSqlServerUpdateFromCapabilityTests
         SqlAgentToolType sourceProvider)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(Sql, sourceProvider));
+            SqlDocument.ParseDml(Sql, sourceProvider));
 
         Assert.Contains("dml.update.from", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(sourceProvider.ToString(), error.Message, StringComparison.OrdinalIgnoreCase);
@@ -52,10 +53,10 @@ public sealed class CoreSqlServerUpdateFromCapabilityTests
     [Fact]
     public void Compile_SqlServerUpdateFromToPostgres_RemainsNativeOnly()
     {
-        var parsed = CoreSqlTextParser.ParseDml(Sql, SqlAgentToolType.MsSqlServer);
+        var parsed = SqlDocument.ParseDml(Sql, SqlAgentToolType.MsSqlServer);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("sqlserver-update-from-cross-v1")));
@@ -67,10 +68,10 @@ public sealed class CoreSqlServerUpdateFromCapabilityTests
     [Fact]
     public void Compile_PostgresUpdateFromToSqlServer_RemainsNativeOnly()
     {
-        var parsed = CoreSqlTextParser.ParseDml(Sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseDml(Sql, SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.MsSqlServer,
                 new SqlPlanValidationContext("postgres-update-from-cross-v1")));

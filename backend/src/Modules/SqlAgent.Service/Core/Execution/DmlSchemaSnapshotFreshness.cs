@@ -1,7 +1,7 @@
 using System.Data.Common;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.SqlParsing;
 
 namespace SqlAgent.Service.Core.Execution;
 
@@ -14,7 +14,7 @@ public interface IDmlSchemaSnapshotSource
     Task<SqlSchemaSnapshot?> CaptureAsync(
         DbConnection connection,
         SqlAgentToolType targetProvider,
-        ParsedStatement parsedMutation,
+        SqlDocument parsedMutation,
         CancellationToken cancellationToken = default);
 }
 

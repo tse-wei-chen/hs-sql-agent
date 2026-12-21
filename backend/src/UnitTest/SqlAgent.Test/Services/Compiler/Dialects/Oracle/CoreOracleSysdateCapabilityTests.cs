@@ -1,4 +1,4 @@
-using HsSqlAgent.SqlCore;
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -8,14 +8,14 @@ public sealed class CoreOracleSysdateCapabilityTests
     [Fact]
     public void Parse_OracleBareSysdate_IsStructuredAsZeroArgumentFunction()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT SYSDATE FROM dual",
             SqlAgentToolType.Oracle);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var function = Assert.IsType<FunctionCallExpr>(
-            Assert.Single(select.Select).Expression);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var function = Assert.IsType<S.Expr.FunctionCall>(
+            Assert.Single(select.Head.Projection).Expression.Unwrapped).Item;
 
-        Assert.Equal("SYSDATE", IdentifierText(function.Name), ignoreCase: true);
+        Assert.Equal("SYSDATE", Assert.Single(function.Name.Parts).Value, ignoreCase: true);
         Assert.Empty(function.Arguments);
     }
 
@@ -61,7 +61,7 @@ public sealed class CoreOracleSysdateCapabilityTests
     public void Parse_OracleSysdateWithParentheses_RemainsRejected()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT SYSDATE() FROM dual",
                 SqlAgentToolType.Oracle));
 
@@ -72,12 +72,12 @@ public sealed class CoreOracleSysdateCapabilityTests
     [Fact]
     public void Parse_NonOracleBareSysdate_DoesNotAcquireOracleSemantics()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT SYSDATE FROM users",
             SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
 
-        Assert.IsType<ColumnExpr>(Assert.Single(select.Select).Expression);
+        Assert.IsType<S.Expr.Column>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
     }
 
     [Fact]
@@ -102,7 +102,7 @@ public sealed class CoreOracleSysdateCapabilityTests
         }
     }
 
-    private static string IdentifierText(SqlIdentifier identifier) =>
+    private static string IdentifierText(S.Identifier identifier) =>
         string.Join(".", identifier.Parts.Select(part => part.Value));
 
     private static SqlCapability Capability(SqlAgentToolType provider) =>

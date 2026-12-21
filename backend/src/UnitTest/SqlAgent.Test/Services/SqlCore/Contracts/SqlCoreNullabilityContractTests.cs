@@ -1,10 +1,12 @@
+using HsSqlAgent.Provider.Abstractions;
+using SqlAgent.Service.Core.Execution;
+using SqlAgent.Service.Factories;
 using System.Linq;
 using System.Reflection;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Ast;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Models;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -35,44 +37,26 @@ public class SqlCoreNullabilityContractTests
     }
 
     [Fact]
-    public void LegacyDtoOptionalMembers_PreserveV11010NullableMetadata()
+    public void Document_OptionalSourceProfile_IsNullable()
     {
-        AssertNullableProperty<QueryDefinition>(nameof(QueryDefinition.FromQuery));
-        AssertNullableProperty<QueryDefinition>(nameof(QueryDefinition.Alias));
-        AssertNullableProperty<QueryDefinition>(nameof(QueryDefinition.SelectColumns));
-        AssertNullableProperty<DmlDefinition>(nameof(DmlDefinition.WhereConditions));
-        AssertNullableProperty<DmlDefinition>(nameof(DmlDefinition.ConfirmToken));
-        AssertNullableProperty<SelectCondition>(nameof(SelectCondition.Alias));
-        AssertNullableProperty<FunctionSelectCondition>(nameof(FunctionSelectCondition.Arguments));
-        AssertNullableProperty<FunctionSelectCondition>(nameof(FunctionSelectCondition.Window));
-        AssertNullableProperty<ExpressionWhereCondition>(nameof(ExpressionWhereCondition.RightExpression));
-        AssertNullableProperty<SubQueryWhereCondition>(nameof(SubQueryWhereCondition.FieldName));
-        AssertNullableProperty<WindowFrameDefinition>(nameof(WindowFrameDefinition.End));
-        AssertNullableProperty<JoinCondition>(nameof(JoinCondition.SubQuery));
-        AssertNullableProperty<JoinCondition>(nameof(JoinCondition.Alias));
-        AssertNullableProperty<NameValuePair>(nameof(NameValuePair.Value));
-        AssertNullableProperty<TestDbConnectionVM>(nameof(TestDbConnectionVM.ErrorMessage));
+        var profile = typeof(SqlDocument).GetProperty(nameof(SqlDocument.SourceProfile))!;
+        Assert.Equal(NullabilityState.Nullable, Nullability.Create(profile).ReadState);
+        Assert.False(profile.CanWrite);
     }
 
     [Fact]
-    public void CompatibilityAst_DoesNotMakeEveryExpressionOrIdentifierNullable()
+    public void ParsedSyntax_RequiredMembersAreNonNullable()
     {
-        var identifierCtor = typeof(SqlIdentifier)
-            .GetConstructors()
-            .Single(c => c.GetParameters().Length == 2);
-        var parts = Nullability.Create(identifierCtor.GetParameters()[0]);
-        Assert.Equal(NullabilityState.NotNull, parts.ReadState);
-        Assert.Equal(NullabilityState.NotNull, Assert.Single(parts.GenericTypeArguments).ReadState);
-
-        var selectCtor = typeof(SelectStatement).GetConstructors().Single();
-        var parameters = selectCtor.GetParameters();
-        Assert.Equal(NullabilityState.Nullable, Nullability.Create(parameters.Single(p => p.Name == "fromSource")).ReadState);
-        Assert.Equal(NullabilityState.Nullable, Nullability.Create(parameters.Single(p => p.Name == "whereExpr")).ReadState);
-        Assert.Equal(NullabilityState.Nullable, Nullability.Create(parameters.Single(p => p.Name == "having")).ReadState);
-
-        var groupBy = Nullability.Create(parameters.Single(p => p.Name == "groupBy"));
-        Assert.Equal(NullabilityState.NotNull, groupBy.ReadState);
-        Assert.Equal(NullabilityState.NotNull, Assert.Single(groupBy.GenericTypeArguments).ReadState);
+        foreach (var property in new[]
+        {
+            typeof(SqlDocument).GetProperty(nameof(SqlDocument.Syntax))!,
+            typeof(S.SelectItem).GetProperty(nameof(S.SelectItem.Expression))!,
+            typeof(S.Identifier).GetProperty(nameof(S.Identifier.Parts))!
+        })
+        {
+            Assert.Equal(NullabilityState.NotNull, Nullability.Create(property).ReadState);
+            Assert.False(property.CanWrite);
+        }
     }
 
     [Fact]
@@ -106,13 +90,5 @@ public class SqlCoreNullabilityContractTests
         var tryReturn = Nullability.Create(tryCompile.ReturnParameter);
         Assert.Equal(NullabilityState.NotNull, tryReturn.ReadState);
         Assert.Equal(NullabilityState.NotNull, Assert.Single(tryReturn.GenericTypeArguments).ReadState);
-    }
-
-    private static void AssertNullableProperty<T>(string propertyName)
-    {
-        var property = typeof(T).GetProperty(propertyName)!;
-        var info = Nullability.Create(property);
-        Assert.Equal(NullabilityState.Nullable, info.ReadState);
-        Assert.Equal(NullabilityState.Nullable, info.WriteState);
     }
 }

@@ -1,12 +1,11 @@
 using System.Collections.Immutable;
 using System.Data;
 using System.Data.Common;
-using HsSqlAgent.SqlCore.Core.Ast;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Models;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Models;
+using HsSqlCore.Compiler.SqlParsing;
 
 namespace SqlAgent.Service.Core.Execution;
 
@@ -25,8 +24,8 @@ internal static class SqlServerCteLiveProofDiscovery
 
     internal static SqlPlanValidationContext AttachIfProven(
         DbConnection? metadataConnection,
-        ParsedStatement parsed,
-        SqlStatement resolvedMutation,
+        SqlDocument parsed,
+        S.Statement resolvedMutation,
         SqlAgentToolType provider,
         SqlPlanValidationContext context,
         SqlProviderCapabilityProfile? targetProfile,
@@ -175,27 +174,25 @@ internal static class SqlServerCteLiveProofDiscovery
     private readonly record struct ProjectionLineage(
         string OutputName, string PhysicalColumn, int FirstOrdinal);
 
-    private static bool TryDescribe(SqlStatement mutation, out Candidate candidate)
+    private static bool TryDescribe(S.Statement mutation, out Candidate candidate)
     {
         candidate = null!;
         var (ctes, sources, target, predicate) = mutation switch
         {
-            UpdateStatement update =>
-                (update.Ctes, GetSources(update.FromSources, update.From),
-                 update.Target, update.Predicate),
-            DeleteStatement delete =>
-                (delete.Ctes, GetSources(delete.UsingSources, delete.Using),
-                 delete.Target, delete.Predicate),
-            _ => (ImmutableArray<CteDefinition>.Empty,
-                  ImmutableArray<TableSource>.Empty, null!, null!)
+            S.Statement.UpdateStatement { Item: { TargetAlias: null } update } =>
+                (update.Ctes.ToImmutableArray(), update.From.ToImmutableArray(), update.Target, update.Where?.Value),
+            S.Statement.DeleteStatement { Item: { TargetAlias: null } delete } =>
+                (delete.Ctes.ToImmutableArray(), delete.Using.ToImmutableArray(), delete.Target, delete.Where?.Value),
+            _ => (ImmutableArray<S.Cte>.Empty,
+                  ImmutableArray<S.TableSource>.Empty, null!, null!)
         };
 
-        if (target is null || target.Alias is not null
+        if (target is null
             || ctes.IsDefaultOrEmpty || ctes.Length > 3
             || sources.Length is < 1 or > 2
-            || !TryPhysicalTable(target.Name, out var targetTable)
-            || sources[0] is not NamedTableSource cteReference
-            || !TrySingleName(cteReference.Name, out var referencedName)
+            || !TryPhysicalTable(target, out var targetTable)
+            || sources[0] is not S.TableSource.NamedTable cteReference
+            || !TrySingleName(cteReference.Item1, out var referencedName)
             || !TryBuildCteLineage(
                 ctes, out var cteName, out var outputs, out var sourceTable,
                 out var diamondJoinKeys)
@@ -203,31 +200,31 @@ internal static class SqlServerCteLiveProofDiscovery
             || Same(targetTable, sourceTable))
             return false;
 
-        var cteQualifier = cteReference.Alias?.Value ?? cteName;
+        var cteQualifier = cteReference.Item2?.Value.Value ?? cteName;
         // Only mandatory AND-connected ordinary '=' edges contribute.
         // A projected payload may be selected but never substitutes for a
         // missing key equality, implicit cast, or unverifiable index.
         var matched = new List<(ProjectionLineage Source, string Target)>();
-        var pending = new Stack<SqlExpr>();
+        var pending = new Stack<S.Expr>();
         if (predicate is not null) pending.Push(predicate);
         var budget = 256;
         while (pending.Count != 0)
         {
             if (--budget < 0) return false;
-            if (pending.Pop() is not BinaryExpr binary) continue;
-            if (SameOperator(binary.Operator, "AND"))
+            if (pending.Pop().Unwrapped is not S.Expr.Binary binary) continue;
+            if (binary.Item1.IsAnd)
             {
-                pending.Push(binary.Right);
-                pending.Push(binary.Left);
+                pending.Push(binary.Item3.Unwrapped);
+                pending.Push(binary.Item2.Unwrapped);
                 continue;
             }
-            if (!SameOperator(binary.Operator, "=")) continue;
+            if (!binary.Item1.IsEqual) continue;
             foreach (var output in outputs)
             {
-                if ((TryTargetKey(binary.Left, targetTable, out var key)
-                     && IsCteKey(binary.Right, cteQualifier, output.OutputName))
-                    || (TryTargetKey(binary.Right, targetTable, out key)
-                        && IsCteKey(binary.Left, cteQualifier, output.OutputName)))
+                if ((TryTargetKey(binary.Item2.Unwrapped, targetTable, out var key)
+                     && IsCteKey(binary.Item3.Unwrapped, cteQualifier, output.OutputName))
+                    || (TryTargetKey(binary.Item3.Unwrapped, targetTable, out key)
+                        && IsCteKey(binary.Item2.Unwrapped, cteQualifier, output.OutputName)))
                 {
                     if (matched.Any(m => Same(m.Source.PhysicalColumn, output.PhysicalColumn)
                                          || Same(m.Source.OutputName, output.OutputName)
@@ -254,30 +251,30 @@ internal static class SqlServerCteLiveProofDiscovery
         // Once the actual outer target equality establishes its ordered
         // components, independently require the correlated EXISTS filter
         // to contain EXACTLY those physical source keys.
-        if (ctes[0].Query is SelectStatement filteredFirst
-            && filteredFirst.From is NamedTableSource filteredRoot
-            && filteredRoot.Alias is not null)
+        if (ctes[0].Query is { SetOperations.IsEmpty: true } filteredFirst
+            && filteredFirst.Head.From?.Value is S.TableSource.NamedTable filteredRoot
+            && filteredRoot.Item2 is not null)
         {
-            var semi = filteredFirst.Where switch
+            var semi = filteredFirst.Head.Where?.Value.Unwrapped switch
             {
-                ExistsExpr e => e,
-                UnaryExpr u when SameOperator(u.Operator, "NOT")
-                                 && u.Operand is ExistsExpr e => e,
+                S.Expr.Exists e => e,
+                S.Expr.Unary u when u.Item1.IsNot
+                                 && u.Item2.Unwrapped is S.Expr.Exists e => e,
                 _ => null
             };
             if (semi is not null
                 && !ProvenCorrelatedKeyExists(
-                    semi, filteredRoot.Alias.Value, sourceTable,
+                    semi, filteredRoot.Item2.Value.Value, sourceTable,
                     ordered.Select(m => m.Source.PhysicalColumn).ToArray()))
                 return false;
         }
         string? joinedTable = null;
         var joinedKeys = ImmutableArray<string>.Empty;
-        if (ctes[0].Query is SelectStatement first
-            && first.From is NamedTableSource physical
-            && first.Joins.Any(join => !ProvenSingletonJoin(join)))
+        if (ctes[0].Query is { SetOperations.IsEmpty: true } first
+            && first.Head.From?.Value is S.TableSource.NamedTable physical
+            && first.Head.Joins.Any(join => !ProvenSingletonJoin(join)))
         {
-            var join = first.Joins[0];
+            var join = first.Head.Joins[0];
             var rootKeys = ordered.Select(m => m.Source.PhysicalColumn).ToArray();
             if (!ProvenPhysicalSelfJoin(physical, join, sourceTable, rootKeys))
             {
@@ -293,53 +290,53 @@ internal static class SqlServerCteLiveProofDiscovery
         // be mandatory equalities in the same DML predicate.
         if (sources.Length == 2)
         {
-            if (joinedTable is not null || ctes[0].Query is not SelectStatement root
-                || root.Joins.Length != 0
-                || root.From is not NamedTableSource firstPhysical
-                || !TryPhysicalTable(firstPhysical.Name, out var rootTable)
+            if (joinedTable is not null || ctes[0].Query is not { SetOperations.IsEmpty: true } root
+                || root.Head.Joins.Length != 0
+                || root.Head.From?.Value is not S.TableSource.NamedTable firstPhysical
+                || !TryPhysicalTable(firstPhysical.Item1, out var rootTable)
                 || !Same(rootTable, sourceTable)
-                || sources[1] is not NamedTableSource second
-                || second.Alias is null || !SafeName(second.Alias.Value)
-                || Same(second.Alias.Value, cteQualifier)
-                || !TryPhysicalTable(second.Name, out var otherPhysical)
+                || sources[1] is not S.TableSource.NamedTable second
+                || second.Item2 is null || !SafeName(second.Item2.Value.Value)
+                || Same(second.Item2.Value.Value, cteQualifier)
+                || !TryPhysicalTable(second.Item1, out var otherPhysical)
                 || Same(otherPhysical, sourceTable)
                 || Same(otherPhysical, targetTable))
                 return false;
 
             var otherKeyTuple = new string?[ordered.Length];
-            var otherPredicate = new Stack<SqlExpr>();
+            var otherPredicate = new Stack<S.Expr>();
             if (predicate is not null) otherPredicate.Push(predicate);
             var otherBudget = 256;
             while (otherPredicate.Count != 0)
             {
                 if (--otherBudget < 0) return false;
-                if (otherPredicate.Pop() is not BinaryExpr comparison) return false;
-                if (SameOperator(comparison.Operator, "AND"))
+                if (otherPredicate.Pop().Unwrapped is not S.Expr.Binary comparison) return false;
+                if (comparison.Item1.IsAnd)
                 {
-                    otherPredicate.Push(comparison.Right);
-                    otherPredicate.Push(comparison.Left);
+                    otherPredicate.Push(comparison.Item3.Unwrapped);
+                    otherPredicate.Push(comparison.Item2.Unwrapped);
                     continue;
                 }
-                if (!SameOperator(comparison.Operator, "=")) return false;
+                if (!comparison.Item1.IsEqual) return false;
                 var accepted = false;
                 for (var ordinal = 0; ordinal < ordered.Length; ordinal++)
                 {
                     var sourceName = ordered[ordinal].Source.OutputName;
-                    if ((IsCteKey(comparison.Left, cteQualifier, sourceName)
-                         && TryAliasKey(comparison.Right, second.Alias.Value, out var name))
-                        || (IsCteKey(comparison.Right, cteQualifier, sourceName)
-                            && TryAliasKey(comparison.Left, second.Alias.Value, out name)))
+                    if ((IsCteKey(comparison.Item2.Unwrapped, cteQualifier, sourceName)
+                         && TryAliasKey(comparison.Item3.Unwrapped, second.Item2.Value.Value, out var name))
+                        || (IsCteKey(comparison.Item3.Unwrapped, cteQualifier, sourceName)
+                            && TryAliasKey(comparison.Item2.Unwrapped, second.Item2.Value.Value, out name)))
                     {
                         if (otherKeyTuple[ordinal] is not null) return false;
                         otherKeyTuple[ordinal] = name;
                         accepted = true;
                     }
-                    if ((TryTargetKey(comparison.Left, targetTable, out var targetKey)
+                    if ((TryTargetKey(comparison.Item2.Unwrapped, targetTable, out var targetKey)
                          && Same(targetKey, ordered[ordinal].Target)
-                         && IsCteKey(comparison.Right, cteQualifier, sourceName))
-                        || (TryTargetKey(comparison.Right, targetTable, out targetKey)
+                         && IsCteKey(comparison.Item3.Unwrapped, cteQualifier, sourceName))
+                        || (TryTargetKey(comparison.Item3.Unwrapped, targetTable, out targetKey)
                             && Same(targetKey, ordered[ordinal].Target)
-                            && IsCteKey(comparison.Left, cteQualifier, sourceName)))
+                            && IsCteKey(comparison.Item2.Unwrapped, cteQualifier, sourceName)))
                         accepted = true;
                 }
                 if (!accepted)
@@ -348,10 +345,10 @@ internal static class SqlServerCteLiveProofDiscovery
                     // source column compared with a literal; never execute
                     // hidden subqueries, expressions or unrelated reads
                     // under the attested two-source cardinality token.
-                    accepted = (TryAliasKey(comparison.Left, second.Alias.Value, out _)
-                                && comparison.Right is LiteralExpr)
-                               || (TryAliasKey(comparison.Right, second.Alias.Value, out _)
-                                   && comparison.Left is LiteralExpr);
+                    accepted = (TryAliasKey(comparison.Item2.Unwrapped, second.Item2.Value.Value, out _)
+                                && comparison.Item3.Unwrapped is S.Expr.Literal)
+                               || (TryAliasKey(comparison.Item3.Unwrapped, second.Item2.Value.Value, out _)
+                                   && comparison.Item2.Unwrapped is S.Expr.Literal);
                 }
                 if (!accepted) return false;
             }
@@ -381,67 +378,67 @@ internal static class SqlServerCteLiveProofDiscovery
     // sys.index_columns, the F# admission gate and transaction IsCurrent
     // independently prove the actual index and all mandatory equalities.
     private static bool TryDescribeDirectDerived(
-        DerivedTableSource derived, out string physicalTable,
+        S.TableSource.DerivedTable derived, out string physicalTable,
         out ImmutableArray<ProjectionLineage> outputs) =>
         TryDescribeDirectDerived(derived, 1, out physicalTable, out outputs);
 
     private static bool TryDescribeDirectDerived(
-        DerivedTableSource derived, int depth, out string physicalTable,
+        S.TableSource.DerivedTable derived, int depth, out string physicalTable,
         out ImmutableArray<ProjectionLineage> outputs)
     {
         physicalTable = "";
         outputs = ImmutableArray<ProjectionLineage>.Empty;
-        if (depth > 3 || derived.IsLateral || !SafeName(derived.Alias.Value)
-            || derived.Query is not SelectStatement inner
-            || inner.Ctes.Length != 0 || inner.Joins.Length != 0
-            || inner.Where is not null || inner.Distinct
-            || inner.DistinctOn.Length != 0 || inner.GroupBy.Length != 0
-            || inner.Having is not null || inner.OrderBy.Length != 0
-            || inner.Limit.HasValue || inner.Offset.HasValue
-            || inner.FetchPercent.HasValue || inner.FetchWithTies
-            || inner.Select.Length is < 1 or > 32)
+        if (depth > 3 || !SafeName(derived.Item2.Value)
+            || derived.Item1 is not { SetOperations.IsEmpty: true } inner
+            || inner.Head.Ctes.Length != 0 || inner.Head.Joins.Length != 0
+            || inner.Head.Where?.Value is not null || inner.Head.Distinct
+            || inner.Head.DistinctOn is not null || inner.Head.GroupBy.Length != 0
+            || inner.Head.Having is not null || inner.OrderBy.Length != 0
+            || inner.Limit is not null || inner.Offset is not null
+            || inner.FetchPercent is not null || inner.FetchWithTies
+            || inner.Head.Projection.Length is < 1 or > 32)
             return false;
 
-        var root = inner.From as NamedTableSource;
+        var root = inner.Head.From?.Value as S.TableSource.NamedTable;
         var previous = ImmutableArray<ProjectionLineage>.Empty;
         var qualifier = "";
         if (root is not null)
         {
-            if (!TryPhysicalTable(root.Name, out physicalTable)) return false;
+            if (!TryPhysicalTable(root.Item1, out physicalTable)) return false;
         }
-        else if (depth < 3 && inner.From is DerivedTableSource nested
+        else if (depth < 3 && inner.Head.From?.Value is S.TableSource.DerivedTable nested
                  && TryDescribeDirectDerived(
                      nested, depth + 1, out physicalTable, out previous))
         {
-            qualifier = nested.Alias.Value;
+            qualifier = nested.Item2.Value;
         }
         else return false;
 
-        var results = ImmutableArray.CreateBuilder<ProjectionLineage>(inner.Select.Length);
+        var results = ImmutableArray.CreateBuilder<ProjectionLineage>(inner.Head.Projection.Length);
         var usedOutputs = new HashSet<string>(StringComparer.Ordinal);
         var usedInputs = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (item, ordinal) in inner.Select.Select((item, ordinal) => (item, ordinal)))
+        foreach (var (item, ordinal) in inner.Head.Projection.Select((item, ordinal) => (item, ordinal)))
         {
-            if (item.Expression is not ColumnExpr field) return false;
+            if (item.Expression.Unwrapped is not S.Expr.Column field) return false;
             string input;
             string physicalColumn;
             int firstOrdinal;
             if (root is not null)
             {
-                if (!TryPhysicalKey(field.Name, root, out input)) return false;
+                if (!TryPhysicalKey(field.Item, root, out input)) return false;
                 physicalColumn = input;
                 firstOrdinal = ordinal;
             }
             else
             {
                 var matched = previous.FirstOrDefault(p =>
-                    TrySelectedKey(field.Name, p.OutputName, qualifier));
+                    TrySelectedKey(field.Item, p.OutputName, qualifier));
                 if (string.IsNullOrEmpty(matched.OutputName)) return false;
                 input = matched.OutputName;
                 physicalColumn = matched.PhysicalColumn;
                 firstOrdinal = matched.FirstOrdinal;
             }
-            var alias = item.Alias?.Value ?? input;
+            var alias = item.Alias?.Value.Value ?? input;
             if (!SafeName(alias) || !usedOutputs.Add(alias)
                 || !usedInputs.Add(input)) return false;
             results.Add(new ProjectionLineage(alias, physicalColumn, firstOrdinal));
@@ -455,7 +452,7 @@ internal static class SqlServerCteLiveProofDiscovery
     // The Host only discovers candidate physical lineage; the F# admission
     // gate and live sys.index_columns proof remain independent authorities.
     private static bool TryBuildCteLineage(
-        ImmutableArray<CteDefinition> ctes,
+        ImmutableArray<S.Cte> ctes,
         out string finalCte, out ImmutableArray<ProjectionLineage> outputs,
         out string physicalTable, out ImmutableArray<string> diamondJoinKeys)
     {
@@ -467,7 +464,7 @@ internal static class SqlServerCteLiveProofDiscovery
     }
 
     private static bool TryBuildDiamond(
-        ImmutableArray<CteDefinition> ctes,
+        ImmutableArray<S.Cte> ctes,
         out string finalCte, out ImmutableArray<ProjectionLineage> outputs,
         out string physicalTable, out ImmutableArray<string> diamondJoinKeys)
     {
@@ -481,31 +478,31 @@ internal static class SqlServerCteLiveProofDiscovery
             || Same(rhsCte, finalCte) || ctes.Any(c => c.RecursiveScope))
             return false;
 
-        bool Branch(CteDefinition cte, out string physical,
+        bool Branch(S.Cte cte, out string physical,
             out ImmutableArray<ProjectionLineage> fields)
         {
             physical = "";
             fields = ImmutableArray<ProjectionLineage>.Empty;
-            if (cte.Query is not SelectStatement q
-                || q.From is not NamedTableSource table
-                || !cte.ColumnAliases.IsDefaultOrEmpty
-                || q.Ctes.Length != 0 || q.Joins.Length != 0
-                || q.Distinct || q.DistinctOn.Length != 0
-                || q.GroupBy.Length != 0 || q.Having is not null
-                || q.OrderBy.Length != 0 || q.Limit.HasValue
-                || q.Offset.HasValue || q.FetchPercent.HasValue
-                || q.FetchWithTies || q.Select.Length is < 2 or > 32
-                || !TryPhysicalTable(table.Name, out physical)) return false;
-            var builder = ImmutableArray.CreateBuilder<ProjectionLineage>(q.Select.Length);
+            if (cte.Query is not { SetOperations.IsEmpty: true } q
+                || q.Head.From?.Value is not S.TableSource.NamedTable table
+                || !cte.ColumnAliases.IsEmpty
+                || q.Head.Ctes.Length != 0 || q.Head.Joins.Length != 0
+                || q.Head.Distinct || q.Head.DistinctOn is not null
+                || q.Head.GroupBy.Length != 0 || q.Head.Having is not null
+                || q.OrderBy.Length != 0 || q.Limit is not null
+                || q.Offset is not null || q.FetchPercent is not null
+                || q.FetchWithTies || q.Head.Projection.Length is < 2 or > 32
+                || !TryPhysicalTable(table.Item1, out physical)) return false;
+            var builder = ImmutableArray.CreateBuilder<ProjectionLineage>(q.Head.Projection.Length);
             var names = new HashSet<string>(StringComparer.Ordinal);
             var sourceFields = new HashSet<string>(StringComparer.Ordinal);
-            for (var i = 0; i < q.Select.Length; i++)
+            for (var i = 0; i < q.Head.Projection.Length; i++)
             {
-                var item = q.Select[i];
-                if (item.Expression is not ColumnExpr column
-                    || !TryPhysicalKey(column.Name, table, out var field))
+                var item = q.Head.Projection[i];
+                if (item.Expression.Unwrapped is not S.Expr.Column column
+                    || !TryPhysicalKey(column.Item, table, out var field))
                     return false;
-                var name = item.Alias?.Value ?? field;
+                var name = item.Alias?.Value.Value ?? field;
                 if (!SafeName(name) || !names.Add(name)
                     || !sourceFields.Add(field)) return false;
                 builder.Add(new ProjectionLineage(name, field, i));
@@ -517,59 +514,59 @@ internal static class SqlServerCteLiveProofDiscovery
         if (!Branch(ctes[0], out physicalTable, out var lhs)
             || !Branch(ctes[1], out var otherTable, out var rhs)
             || !Same(physicalTable, otherTable)
-             || ctes[2].Query is not SelectStatement merge
-            || !ctes[2].ColumnAliases.IsDefaultOrEmpty
-            || merge.Ctes.Length != 0
-            || merge.From is not NamedTableSource left
-            || left.Alias is null || !SafeName(left.Alias.Value)
-            || !TrySingleName(left.Name, out var leftCte) || !Same(leftCte, lhsCte)
-            || merge.Joins.Length != 1)
+             || ctes[2].Query is not { SetOperations.IsEmpty: true } merge
+            || !ctes[2].ColumnAliases.IsEmpty
+            || merge.Head.Ctes.Length != 0
+            || merge.Head.From?.Value is not S.TableSource.NamedTable left
+            || left.Item2 is null || !SafeName(left.Item2.Value.Value)
+            || !TrySingleName(left.Item1, out var leftCte) || !Same(leftCte, lhsCte)
+            || merge.Head.Joins.Length != 1)
             return false;
-        var join = merge.Joins[0];
-        if (join.IsNatural || !join.UsingColumns.IsDefaultOrEmpty
-            || !SameOperator(join.Kind, "INNER") || join.Predicate is null
-            || join.Source is not NamedTableSource right
-            || right.Alias is null || !SafeName(right.Alias.Value)
-            || Same(left.Alias.Value, right.Alias.Value)
-            || !TrySingleName(right.Name, out var rightCte) || !Same(rightCte, rhsCte)
-            || merge.Where is not null || merge.Distinct
-            || merge.DistinctOn.Length != 0 || merge.GroupBy.Length != 0
-            || merge.Having is not null || merge.OrderBy.Length != 0
-            || merge.Limit.HasValue || merge.Offset.HasValue
-            || merge.FetchPercent.HasValue || merge.FetchWithTies
-            || merge.Select.Length is < 2 or > 32)
+        var join = merge.Head.Joins[0];
+        if (join.IsNaturalJoin || join.UsingColumns is not null
+            || !join.Kind.IsInner || join.Predicate is null
+            || join.Source is not S.TableSource.NamedTable right
+            || right.Item2 is null || !SafeName(right.Item2.Value.Value)
+            || Same(left.Item2.Value.Value, right.Item2.Value.Value)
+            || !TrySingleName(right.Item1, out var rightCte) || !Same(rightCte, rhsCte)
+            || merge.Head.Where?.Value is not null || merge.Head.Distinct
+            || merge.Head.DistinctOn is not null || merge.Head.GroupBy.Length != 0
+            || merge.Head.Having is not null || merge.OrderBy.Length != 0
+            || merge.Limit is not null || merge.Offset is not null
+            || merge.FetchPercent is not null || merge.FetchWithTies
+            || merge.Head.Projection.Length is < 2 or > 32)
             return false;
 
         // Join edges determine a candidate physical key tuple. The actual
         // table UNIQUE index and target equality must prove EXACTLY that
         // tuple later, so a payload-only join can never authorize a write.
-        var comparisons = new Stack<SqlExpr>();
-        comparisons.Push(join.Predicate);
+        var comparisons = new Stack<S.Expr>();
+        comparisons.Push(join.Predicate.Value);
         var joinFields = new HashSet<string>(StringComparer.Ordinal);
         while (comparisons.Count > 0)
         {
             if (comparisons.Count > 4 || joinFields.Count > 2) return false;
-            if (comparisons.Pop() is not BinaryExpr comparison) return false;
-            if (SameOperator(comparison.Operator, "AND"))
+            if (comparisons.Pop().Unwrapped is not S.Expr.Binary comparison) return false;
+            if (comparison.Item1.IsAnd)
             {
-                comparisons.Push(comparison.Left);
-                comparisons.Push(comparison.Right);
+                comparisons.Push(comparison.Item2.Unwrapped);
+                comparisons.Push(comparison.Item3.Unwrapped);
                 continue;
             }
-            if (!SameOperator(comparison.Operator, "=")) return false;
+            if (!comparison.Item1.IsEqual) return false;
             var matched = false;
             foreach (var l in lhs)
             {
-                if (!IsCteKey(comparison.Left, left.Alias.Value, l.OutputName)
-                    && !IsCteKey(comparison.Right, left.Alias.Value, l.OutputName))
+                if (!IsCteKey(comparison.Item2.Unwrapped, left.Item2.Value.Value, l.OutputName)
+                    && !IsCteKey(comparison.Item3.Unwrapped, left.Item2.Value.Value, l.OutputName))
                     continue;
                 foreach (var r in rhs)
                 {
                     if (!Same(l.PhysicalColumn, r.PhysicalColumn)) continue;
-                    if ((IsCteKey(comparison.Left, left.Alias.Value, l.OutputName)
-                         && IsCteKey(comparison.Right, right.Alias.Value, r.OutputName))
-                        || (IsCteKey(comparison.Right, left.Alias.Value, l.OutputName)
-                            && IsCteKey(comparison.Left, right.Alias.Value, r.OutputName)))
+                    if ((IsCteKey(comparison.Item2.Unwrapped, left.Item2.Value.Value, l.OutputName)
+                         && IsCteKey(comparison.Item3.Unwrapped, right.Item2.Value.Value, r.OutputName))
+                        || (IsCteKey(comparison.Item3.Unwrapped, left.Item2.Value.Value, l.OutputName)
+                            && IsCteKey(comparison.Item2.Unwrapped, right.Item2.Value.Value, r.OutputName)))
                     {
                         if (!joinFields.Add(l.PhysicalColumn)) return false;
                         matched = true;
@@ -582,17 +579,17 @@ internal static class SqlServerCteLiveProofDiscovery
         }
         if (joinFields.Count != 2) return false;
 
-        var projected = ImmutableArray.CreateBuilder<ProjectionLineage>(merge.Select.Length);
+        var projected = ImmutableArray.CreateBuilder<ProjectionLineage>(merge.Head.Projection.Length);
         var used = new HashSet<string>(StringComparer.Ordinal);
         var usedInputs = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in merge.Select)
+        foreach (var item in merge.Head.Projection)
         {
-            if (item.Expression is not ColumnExpr col) return false;
+            if (item.Expression.Unwrapped is not S.Expr.Column col) return false;
             var input = lhs.FirstOrDefault(p =>
-                TrySelectedKey(col.Name, p.OutputName, left.Alias.Value));
+                TrySelectedKey(col.Item, p.OutputName, left.Item2.Value.Value));
             if (string.IsNullOrEmpty(input.OutputName)
                 || !usedInputs.Add(input.OutputName)) return false;
-            var alias = item.Alias?.Value ?? input.OutputName;
+            var alias = item.Alias?.Value.Value ?? input.OutputName;
             if (!SafeName(alias) || !used.Add(alias)) return false;
             projected.Add(new ProjectionLineage(
                 alias, input.PhysicalColumn, input.FirstOrdinal));
@@ -611,21 +608,21 @@ internal static class SqlServerCteLiveProofDiscovery
         // this deliberately closed M07 executable subset.
         foreach (var definition in ctes.Take(2))
         {
-            if (definition.Query is not SelectStatement branchQuery)
+            if (definition.Query is not { SetOperations.IsEmpty: true } branchQuery)
                 return false;
-            if (branchQuery.Where is null) continue;
-            if (branchQuery.From is not NamedTableSource physicalBranch
-                || physicalBranch.Alias is null
-                || !SafeName(physicalBranch.Alias.Value)) return false;
-            var correlated = branchQuery.Where switch
+            if (branchQuery.Head.Where?.Value is null) continue;
+            if (branchQuery.Head.From?.Value is not S.TableSource.NamedTable physicalBranch
+                || physicalBranch.Item2 is null
+                || !SafeName(physicalBranch.Item2.Value.Value)) return false;
+            var correlated = branchQuery.Head.Where?.Value.Unwrapped switch
             {
-                ExistsExpr exists => exists,
-                UnaryExpr unary when SameOperator(unary.Operator, "NOT")
-                                     && unary.Operand is ExistsExpr negated => negated,
+                S.Expr.Exists exists => exists,
+                S.Expr.Unary unary when unary.Item1.IsNot
+                                     && unary.Item2.Unwrapped is S.Expr.Exists negated => negated,
                 _ => null
             };
             if (correlated is null || !ProvenCorrelatedKeyExists(
-                correlated, physicalBranch.Alias.Value, physicalTable,
+                correlated, physicalBranch.Item2.Value.Value, physicalTable,
                 diamondJoinKeys)) return false;
         }
         outputs = projected.MoveToImmutable();
@@ -633,7 +630,7 @@ internal static class SqlServerCteLiveProofDiscovery
     }
 
     private static bool TryBuildDirectProjectionChain(
-        ImmutableArray<CteDefinition> ctes,
+        ImmutableArray<S.Cte> ctes,
         out string finalCte, out ImmutableArray<ProjectionLineage> finalColumns,
         out string physicalTable)
     {
@@ -647,29 +644,29 @@ internal static class SqlServerCteLiveProofDiscovery
             if (!TrySingleName(cte.Name, out var cteName)
                 || !seen.Add(cteName)
                 || cte.RecursiveScope
-                || cte.Query is not SelectStatement select
-                || select.Ctes.Length != 0
-                || select.Joins.Length > 1
+                || cte.Query is not { SetOperations.IsEmpty: true } select
+                || select.Head.Ctes.Length != 0
+                || select.Head.Joins.Length > 1
 
-                || select.Distinct || select.DistinctOn.Length != 0
-                || select.GroupBy.Length != 0
-                || select.Having is not null || select.OrderBy.Length != 0
-                || select.Limit.HasValue || select.Offset.HasValue
-                || select.FetchPercent.HasValue || select.FetchWithTies
-                || select.Select.Length is < 1 or > 32
-                || select.From is null
-                || (!cte.ColumnAliases.IsDefaultOrEmpty
-                    && cte.ColumnAliases.Length != select.Select.Length))
+                || select.Head.Distinct || select.Head.DistinctOn is not null
+                || select.Head.GroupBy.Length != 0
+                || select.Head.Having is not null || select.OrderBy.Length != 0
+                || select.Limit is not null || select.Offset is not null
+                || select.FetchPercent is not null || select.FetchWithTies
+                || select.Head.Projection.Length is < 1 or > 32
+                || select.Head.From?.Value is null
+                || (!cte.ColumnAliases.IsEmpty
+                    && cte.ColumnAliases.Length != select.Head.Projection.Length))
                 return false;
 
-            var named = select.From as NamedTableSource;
-            var derived = i == 0 ? select.From as DerivedTableSource : null;
+            var named = select.Head.From?.Value as S.TableSource.NamedTable;
+            var derived = i == 0 ? select.Head.From?.Value as S.TableSource.DerivedTable : null;
             var derivedColumns = ImmutableArray<ProjectionLineage>.Empty;
             if (i == 0)
             {
                 if (named is not null)
                 {
-                    if (!TryPhysicalTable(named.Name, out physicalTable))
+                    if (!TryPhysicalTable(named.Item1, out physicalTable))
                         return false;
                 }
                 else if (derived is null
@@ -678,35 +675,35 @@ internal static class SqlServerCteLiveProofDiscovery
                     return false;
             }
             else if (named is null
-                     || !TrySingleName(named.Name, out var namedCte)
+                     || !TrySingleName(named.Item1, out var namedCte)
                      || !Same(namedCte, finalCte))
                 return false;
 
             // Source cardinality is still inspected by the existing
             // physical/self/second JOIN gate. Derived roots permit NO join.
             var knownPhysicalTable = physicalTable;
-            if (derived is not null && (select.Joins.Length != 0
-                || select.Where is not null))
+            if (derived is not null && (select.Head.Joins.Length != 0
+                || select.Head.Where?.Value is not null))
                 return false;
             if (named is not null
-                && select.Joins.Any(join => !ProvenSingletonJoin(join)
+                && select.Head.Joins.Any(join => !ProvenSingletonJoin(join)
                     && !(i == 0 && (HasPhysicalSelfJoinShape(named, join, knownPhysicalTable)
                         || HasDistinctPhysicalJoinShape(named, join, knownPhysicalTable)))))
                 return false;
 
-            if (select.Where is not null
+            if (select.Head.Where?.Value is { } filter
                 && (named is null
-                    || !SafeCteFilter(select.Where, named, i, knownPhysicalTable)))
+                    || !SafeCteFilter(filter, named, i, knownPhysicalTable)))
                 return false;
 
-            var next = ImmutableArray.CreateBuilder<ProjectionLineage>(select.Select.Length);
+            var next = ImmutableArray.CreateBuilder<ProjectionLineage>(select.Head.Projection.Length);
             var usedOutputs = new HashSet<string>(StringComparer.Ordinal);
             var usedInputs = new HashSet<string>(StringComparer.Ordinal);
-            var qualifier = derived?.Alias.Value ?? named?.Alias?.Value ??
+            var qualifier = derived?.Item2.Value ?? named?.Item2?.Value.Value ??
                 (i == 0 ? physicalTable.Split('.')[1] : finalCte);
-            foreach (var (item, ordinal) in select.Select.Select((item, ordinal) => (item, ordinal)))
+            foreach (var (item, ordinal) in select.Head.Projection.Select((item, ordinal) => (item, ordinal)))
             {
-                if (item.Expression is not ColumnExpr column)
+                if (item.Expression.Unwrapped is not S.Expr.Column column)
                     return false;
 
                 string physicalColumn;
@@ -715,7 +712,7 @@ internal static class SqlServerCteLiveProofDiscovery
                 if (i == 0 && derived is null)
                 {
                     if (named is null
-                        || !TryPhysicalKey(column.Name, named, out inputName))
+                        || !TryPhysicalKey(column.Item, named, out inputName))
                         return false;
                     physicalColumn = inputName;
                     firstOrdinal = ordinal;
@@ -725,15 +722,15 @@ internal static class SqlServerCteLiveProofDiscovery
                     var previousColumns = derived is not null
                         ? derivedColumns : finalColumns;
                     var previous = previousColumns.FirstOrDefault(p =>
-                        TrySelectedKey(column.Name, p.OutputName, qualifier));
+                        TrySelectedKey(column.Item, p.OutputName, qualifier));
                     if (string.IsNullOrEmpty(previous.OutputName))
                         return false;
                     inputName = previous.OutputName;
                     physicalColumn = previous.PhysicalColumn;
                     firstOrdinal = previous.FirstOrdinal;
                 }
-                var output = cte.ColumnAliases.IsDefaultOrEmpty
-                    ? item.Alias?.Value ?? inputName
+                var output = cte.ColumnAliases.IsEmpty
+                    ? item.Alias?.Value.Value ?? inputName
                     : TrySingleName(cte.ColumnAliases[ordinal], out var columnAlias)
                         ? columnAlias : "";
                 if (!SafeName(output) || !usedOutputs.Add(output)
@@ -752,99 +749,100 @@ internal static class SqlServerCteLiveProofDiscovery
     // EXISTS over the already live-attested physical source is admitted.
     // Other query-bearing predicates cannot borrow its unique index.
     private static bool SafeCteFilter(
-        SqlExpr predicate, NamedTableSource root, int hop,
+        S.Expr predicate, S.TableSource.NamedTable root, int hop,
         string physicalSource)
     {
-        if (predicate is ExistsExpr exists)
+        if (predicate.Unwrapped is S.Expr.Exists exists)
         {
-            if (hop != 0 || root.Alias is null
-                || !SafeName(root.Alias.Value))
+            if (hop != 0 || root.Item2 is null
+                || !SafeName(root.Item2.Value.Value))
                 return false;
             // The whole WHERE must be the semi-/anti-join predicate.
             // A separate SQL expression around EXISTS needs a distinct
             // proof of deterministic Boolean behavior.
-            return ProvenCorrelatedKeyExists(exists, root.Alias.Value, physicalSource);
+            return ProvenCorrelatedKeyExists(exists, root.Item2.Value.Value, physicalSource);
         }
-        if (predicate is UnaryExpr unary && SameOperator(unary.Operator, "NOT")
-            && unary.Operand is ExistsExpr negated)
-            return hop == 0 && root.Alias is not null
-                && ProvenCorrelatedKeyExists(negated, root.Alias.Value, physicalSource);
+        if (predicate.Unwrapped is S.Expr.Unary unary && unary.Item1.IsNot
+            && unary.Item2.Unwrapped is S.Expr.Exists negated)
+            return hop == 0 && root.Item2 is not null
+                && ProvenCorrelatedKeyExists(negated, root.Item2.Value.Value, physicalSource);
         return !ContainsQueryPredicate(predicate);
     }
 
-    private static bool ContainsQueryPredicate(SqlExpr expr)
+    private static bool ContainsQueryPredicate(S.Expr expr)
     {
-        var todo = new Stack<SqlExpr>();
+        var todo = new Stack<S.Expr>();
         todo.Push(expr);
         var budget = 256;
         while (todo.Count > 0)
         {
             if (--budget < 0) return true;
-            switch (todo.Pop())
+            switch (todo.Pop().Unwrapped)
             {
-                case ExistsExpr:
-                case SubqueryExpr:
+                case S.Expr.Exists:
+                case S.Expr.InSubquery:
+                case S.Expr.ScalarSubquery:
                     return true;
-                case UnaryExpr unary:
-                    todo.Push(unary.Operand);
+                case S.Expr.Unary unary:
+                    todo.Push(unary.Item2);
                     break;
-                case BinaryExpr binary:
-                    todo.Push(binary.Right);
-                    todo.Push(binary.Left);
+                case S.Expr.Binary binary:
+                    todo.Push(binary.Item3.Unwrapped);
+                    todo.Push(binary.Item2.Unwrapped);
                     break;
-                case FunctionCallExpr function:
-                    foreach (var arg in function.Arguments) todo.Push(arg);
-                    foreach (var order in function.AggregateOrderBy)
+                case S.Expr.FunctionCall function:
+                    foreach (var arg in function.Item.Arguments) todo.Push(arg);
+                    foreach (var order in function.Item.AggregateOrderBy)
                         todo.Push(order.Expression);
                     break;
-                case RegexExpr regex:
-                    todo.Push(regex.Value);
-                    todo.Push(regex.Pattern);
+                case S.Expr.RegexMatch regex:
+                    todo.Push(regex.value);
+                    todo.Push(regex.pattern);
                     break;
-                case PostgresJsonAccessExpr json:
-                    todo.Push(json.Value);
+                case S.Expr.PostgresJsonAccess json:
+                    todo.Push(json.value);
                     break;
-                case FilterExpr filter:
-                    todo.Push(filter.Expression);
-                    todo.Push(filter.Predicate);
+                case S.Expr.FilteredAggregate filter:
+                    todo.Push(filter.Item1);
+                    todo.Push(filter.Item2);
                     break;
-                case WindowedExpr windowed:
-                    todo.Push(windowed.Expression);
-                    foreach (var part in windowed.Window.PartitionBy) todo.Push(part);
-                    foreach (var order in windowed.Window.OrderBy)
+                case S.Expr.Windowed windowed:
+                    todo.Push(windowed.Item1);
+                    foreach (var part in windowed.Item2.PartitionBy) todo.Push(part);
+                    foreach (var order in windowed.Item2.OrderBy)
                         todo.Push(order.Expression);
                     break;
-                case CastExpr cast:
-                    todo.Push(cast.Expression);
+                case S.Expr.Cast cast:
+                    todo.Push(cast.Item1);
                     break;
-                case ExtractExpr extract:
-                    todo.Push(extract.Expression);
+                case S.Expr.Extract extract:
+                    todo.Push(extract.Item2);
                     break;
-                case CaseExpr @case:
-                    foreach (var branch in @case.Branches)
+                case S.Expr.SearchedCase @case:
+                    foreach (var branch in @case.Item1.Items)
                     {
                         todo.Push(branch.Condition);
-                        todo.Push(branch.Value);
+                        todo.Push(branch.Result);
                     }
-                    if (@case.ElseExpression is not null)
-                        todo.Push(@case.ElseExpression);
+                    if (@case.Item2?.Value is { } fallback)
+                        todo.Push(fallback);
                     break;
-                case InExpr @in:
-                    todo.Push(@in.Value);
-                    foreach (var item in @in.Items) todo.Push(item);
+                case S.Expr.InList @in:
+                    todo.Push(@in.Item1);
+                    foreach (var item in @in.Item2.Items) todo.Push(item);
                     break;
-                case BetweenExpr between:
-                    todo.Push(between.Value);
-                    todo.Push(between.Lower);
-                    todo.Push(between.Upper);
+                case S.Expr.Between between:
+                    todo.Push(between.Item1);
+                    todo.Push(between.Item2);
+                    todo.Push(between.Item3);
                     break;
-                case IsNullExpr isNull:
-                    todo.Push(isNull.Value);
+                case S.Expr.IsNull isNull:
+                    todo.Push(isNull.Item1);
                     break;
-                case ColumnExpr:
-                case HsSqlAgent.SqlCore.Core.Binding.BoundColumnExpr:
-                case LiteralExpr:
-                case IntervalExpr:
+                case S.Expr.Column:
+                case S.Expr.BoundColumn:
+                case S.Expr.Literal:
+                case S.Expr.Interval:
                     break;
                 // Unknown CLR expression classes must not conceal a
                 // correlated/subquery read under an attested key proof.
@@ -856,55 +854,55 @@ internal static class SqlServerCteLiveProofDiscovery
     }
 
     private static bool ProvenCorrelatedKeyExists(
-        ExistsExpr predicate, string outerAlias, string physicalSource,
+        S.Expr.Exists predicate, string outerAlias, string physicalSource,
         IReadOnlyList<string>? requiredKeys = null)
     {
-        if (predicate.Query is not SelectStatement query
-            || query.Ctes.Length != 0 || query.Joins.Length != 0
-            || query.From is not NamedTableSource filtered
-            || filtered.Alias is null || !SafeName(filtered.Alias.Value)
-            || Same(outerAlias, filtered.Alias.Value)
-            || !TryPhysicalTable(filtered.Name, out var table)
+        if (predicate.Item1 is not { SetOperations.IsEmpty: true } query
+            || query.Head.Ctes.Length != 0 || query.Head.Joins.Length != 0
+            || query.Head.From?.Value is not S.TableSource.NamedTable filtered
+            || filtered.Item2 is null || !SafeName(filtered.Item2.Value.Value)
+            || Same(outerAlias, filtered.Item2.Value.Value)
+            || !TryPhysicalTable(filtered.Item1, out var table)
             || !Same(table, physicalSource)
-            || query.Select.Length != 1
-            || query.Select[0].Expression is not LiteralExpr
-            || query.Distinct || query.DistinctOn.Length != 0
-            || query.GroupBy.Length != 0 || query.Having is not null
-            || query.OrderBy.Length != 0 || query.Limit.HasValue
-            || query.Offset.HasValue || query.FetchPercent.HasValue
-            || query.FetchWithTies || query.Where is null)
+            || query.Head.Projection.Length != 1
+            || query.Head.Projection[0].Expression.Unwrapped is not S.Expr.Literal
+            || query.Head.Distinct || query.Head.DistinctOn is not null
+            || query.Head.GroupBy.Length != 0 || query.Head.Having is not null
+            || query.OrderBy.Length != 0 || query.Limit is not null
+            || query.Offset is not null || query.FetchPercent is not null
+            || query.FetchWithTies || query.Head.Where?.Value is not { } filter)
             return false;
 
         var pair = new HashSet<string>(StringComparer.Ordinal);
-        var inner = filtered.Alias.Value;
-        var pending = new Stack<SqlExpr>();
-        pending.Push(query.Where);
+        var inner = filtered.Item2.Value.Value;
+        var pending = new Stack<S.Expr>();
+        pending.Push(filter);
         var budget = 256;
         while (pending.Count > 0)
         {
             if (--budget < 0) return false;
-            if (pending.Pop() is not BinaryExpr binary)
+            if (pending.Pop().Unwrapped is not S.Expr.Binary binary)
                 return false;
-            if (SameOperator(binary.Operator, "AND"))
+            if (binary.Item1.IsAnd)
             {
-                pending.Push(binary.Left);
-                pending.Push(binary.Right);
+                pending.Push(binary.Item2.Unwrapped);
+                pending.Push(binary.Item3.Unwrapped);
                 continue;
             }
-            if (!SameOperator(binary.Operator, "="))
+            if (!binary.Item1.IsEqual)
                 return false;
-            if (TryAliasKey(binary.Left, inner, out var innerName)
-                && TryAliasKey(binary.Right, outerAlias, out var outerName)
-                || TryAliasKey(binary.Right, inner, out innerName)
-                && TryAliasKey(binary.Left, outerAlias, out outerName))
+            if (TryAliasKey(binary.Item2.Unwrapped, inner, out var innerName)
+                && TryAliasKey(binary.Item3.Unwrapped, outerAlias, out var outerName)
+                || TryAliasKey(binary.Item3.Unwrapped, inner, out innerName)
+                && TryAliasKey(binary.Item2.Unwrapped, outerAlias, out outerName))
             {
                 if (!Same(innerName, outerName) || !pair.Add(innerName))
                     return false;
             }
-            else if (!((TryAliasKey(binary.Left, inner, out _)
-                      && binary.Right is LiteralExpr)
-                       || (TryAliasKey(binary.Right, inner, out _)
-                           && binary.Left is LiteralExpr)))
+            else if (!((TryAliasKey(binary.Item2.Unwrapped, inner, out _)
+                      && binary.Item3.Unwrapped is S.Expr.Literal)
+                       || (TryAliasKey(binary.Item3.Unwrapped, inner, out _)
+                           && binary.Item2.Unwrapped is S.Expr.Literal)))
                 return false;
         }
         // Require the whole attested key equality; physical columns are
@@ -919,52 +917,52 @@ internal static class SqlServerCteLiveProofDiscovery
     // The second physical table is not trusted until an independent
     // enabled/unfiltered UNIQUE index is attested with exact integer kinds.
     private static bool HasDistinctPhysicalJoinShape(
-        NamedTableSource primary, JoinSource join, string physicalSource) =>
-        primary.Alias is not null && SafeName(primary.Alias.Value)
-        && !join.IsNatural && join.UsingColumns.IsDefaultOrEmpty
-        && (SameOperator(join.Kind, "INNER") || SameOperator(join.Kind, "LEFT"))
+        S.TableSource.NamedTable primary, S.Join join, string physicalSource) =>
+        primary.Item2 is not null && SafeName(primary.Item2.Value.Value)
+        && !join.IsNaturalJoin && join.UsingColumns is null
+        && (join.Kind.IsInner || join.Kind.IsLeft)
         && join.Predicate is not null
-        && join.Source is NamedTableSource secondary
-        && secondary.Alias is not null && SafeName(secondary.Alias.Value)
-        && !Same(primary.Alias.Value, secondary.Alias.Value)
-        && TryPhysicalTable(secondary.Name, out var joinedTable)
+        && join.Source is S.TableSource.NamedTable secondary
+        && secondary.Item2 is not null && SafeName(secondary.Item2.Value.Value)
+        && !Same(primary.Item2.Value.Value, secondary.Item2.Value.Value)
+        && TryPhysicalTable(secondary.Item1, out var joinedTable)
         && !Same(physicalSource, joinedTable);
 
     private static bool TryDescribeDistinctPhysicalJoin(
-        NamedTableSource primary, JoinSource join,
+        S.TableSource.NamedTable primary, S.Join join,
         string physicalSource, string targetTable, string[] primaryKeys,
         out string? joinedTable, out ImmutableArray<string> joinedKeys)
     {
         joinedTable = null;
         joinedKeys = ImmutableArray<string>.Empty;
         if (!HasDistinctPhysicalJoinShape(primary, join, physicalSource)
-            || join.Source is not NamedTableSource secondary
-            || !TryPhysicalTable(secondary.Name, out var physicalJoined)
+            || join.Source is not S.TableSource.NamedTable secondary
+            || !TryPhysicalTable(secondary.Item1, out var physicalJoined)
             || Same(physicalJoined, targetTable)
             || join.Predicate is null || primaryKeys.Length is < 1 or > 2)
             return false;
 
         var matched = new string?[primaryKeys.Length];
-        var pending = new Stack<SqlExpr>();
-        pending.Push(join.Predicate);
+        var pending = new Stack<S.Expr>();
+        pending.Push(join.Predicate.Value);
         var budget = 256;
         while (pending.Count > 0)
         {
             if (--budget < 0) return false;
-            if (pending.Pop() is not BinaryExpr binary) continue;
-            if (SameOperator(binary.Operator, "AND"))
+            if (pending.Pop().Unwrapped is not S.Expr.Binary binary) continue;
+            if (binary.Item1.IsAnd)
             {
-                pending.Push(binary.Left);
-                pending.Push(binary.Right);
+                pending.Push(binary.Item2.Unwrapped);
+                pending.Push(binary.Item3.Unwrapped);
                 continue;
             }
-            if (!SameOperator(binary.Operator, "=")) continue;
+            if (!binary.Item1.IsEqual) continue;
             for (var i = 0; i < primaryKeys.Length; i++)
             {
-                if ((IsCteKey(binary.Left, primary.Alias!.Value, primaryKeys[i])
-                     && TryAliasKey(binary.Right, secondary.Alias!.Value, out var name))
-                    || (IsCteKey(binary.Right, primary.Alias!.Value, primaryKeys[i])
-                        && TryAliasKey(binary.Left, secondary.Alias!.Value, out name)))
+                if ((IsCteKey(binary.Item2.Unwrapped, primary.Item2!.Value.Value, primaryKeys[i])
+                     && TryAliasKey(binary.Item3.Unwrapped, secondary.Item2!.Value.Value, out var name))
+                    || (IsCteKey(binary.Item3.Unwrapped, primary.Item2!.Value.Value, primaryKeys[i])
+                        && TryAliasKey(binary.Item2.Unwrapped, secondary.Item2!.Value.Value, out name)))
                 {
                     if (matched[i] is not null) return false;
                     matched[i] = name;
@@ -979,15 +977,15 @@ internal static class SqlServerCteLiveProofDiscovery
         return true;
     }
 
-    private static bool TryAliasKey(SqlExpr expression, string alias, out string key)
+    private static bool TryAliasKey(S.Expr expression, string alias, out string key)
     {
         key = "";
-        if (expression is not ColumnExpr column
-            || column.Name.Parts.Length != 2
-            || !Same(column.Name.Parts[0].Value, alias)
-            || !SafeName(column.Name.Parts[1].Value))
+        if (expression.Unwrapped is not S.Expr.Column column
+            || column.Item.Parts.Length != 2
+            || !Same(column.Item.Parts[0].Value, alias)
+            || !SafeName(column.Item.Parts[1].Value))
             return false;
-        key = column.Name.Parts[1].Value;
+        key = column.Item.Parts[1].Value;
         return true;
     }
 
@@ -995,49 +993,49 @@ internal static class SqlServerCteLiveProofDiscovery
     // one source row if every key component participates in an ordinary
     // mandatory equality between two distinct table aliases.
     private static bool HasPhysicalSelfJoinShape(
-        NamedTableSource primary, JoinSource join, string physicalTable) =>
-        primary.Alias is not null && SafeName(primary.Alias.Value)
-        && !join.IsNatural && join.UsingColumns.IsDefaultOrEmpty
-        && (SameOperator(join.Kind, "INNER") || SameOperator(join.Kind, "LEFT"))
+        S.TableSource.NamedTable primary, S.Join join, string physicalTable) =>
+        primary.Item2 is not null && SafeName(primary.Item2.Value.Value)
+        && !join.IsNaturalJoin && join.UsingColumns is null
+        && (join.Kind.IsInner || join.Kind.IsLeft)
         && join.Predicate is not null
-        && join.Source is NamedTableSource secondary
-        && secondary.Alias is not null && SafeName(secondary.Alias.Value)
-        && !Same(primary.Alias.Value, secondary.Alias.Value)
-        && TryPhysicalTable(secondary.Name, out var secondTable)
+        && join.Source is S.TableSource.NamedTable secondary
+        && secondary.Item2 is not null && SafeName(secondary.Item2.Value.Value)
+        && !Same(primary.Item2.Value.Value, secondary.Item2.Value.Value)
+        && TryPhysicalTable(secondary.Item1, out var secondTable)
         && Same(physicalTable, secondTable);
 
     private static bool ProvenPhysicalSelfJoin(
-        NamedTableSource primary, JoinSource join,
+        S.TableSource.NamedTable primary, S.Join join,
         string physicalTable, string[] uniqueKeys)
     {
         if (!HasPhysicalSelfJoinShape(primary, join, physicalTable)
             || uniqueKeys.Length is < 1 or > 2
-            || join.Source is not NamedTableSource secondary
+            || join.Source is not S.TableSource.NamedTable secondary
             || join.Predicate is null)
             return false;
 
         var matched = new bool[uniqueKeys.Length];
-        var pending = new Stack<SqlExpr>();
-        pending.Push(join.Predicate);
+        var pending = new Stack<S.Expr>();
+        pending.Push(join.Predicate.Value);
         var budget = 256;
         while (pending.Count > 0)
         {
             if (--budget < 0) return false;
-            if (pending.Pop() is not BinaryExpr binary) continue;
-            if (SameOperator(binary.Operator, "AND"))
+            if (pending.Pop().Unwrapped is not S.Expr.Binary binary) continue;
+            if (binary.Item1.IsAnd)
             {
-                pending.Push(binary.Left);
-                pending.Push(binary.Right);
+                pending.Push(binary.Item2.Unwrapped);
+                pending.Push(binary.Item3.Unwrapped);
                 continue;
             }
-            if (!SameOperator(binary.Operator, "=")) continue;
+            if (!binary.Item1.IsEqual) continue;
             for (var i = 0; i < uniqueKeys.Length; i++)
             {
                 var key = uniqueKeys[i];
-                if ((IsCteKey(binary.Left, primary.Alias!.Value, key)
-                     && IsCteKey(binary.Right, secondary.Alias!.Value, key))
-                    || (IsCteKey(binary.Right, primary.Alias!.Value, key)
-                        && IsCteKey(binary.Left, secondary.Alias!.Value, key)))
+                if ((IsCteKey(binary.Item2.Unwrapped, primary.Item2!.Value.Value, key)
+                     && IsCteKey(binary.Item3.Unwrapped, secondary.Item2!.Value.Value, key))
+                    || (IsCteKey(binary.Item3.Unwrapped, primary.Item2!.Value.Value, key)
+                        && IsCteKey(binary.Item2.Unwrapped, secondary.Item2!.Value.Value, key)))
                 {
                     if (matched[i]) return false;
                     matched[i] = true;
@@ -1054,39 +1052,39 @@ internal static class SqlServerCteLiveProofDiscovery
     /// can yield at most one. This is a syntax proof, not an inferred
     /// uniqueness claim about another physical table.
     /// </summary>
-    private static bool ProvenSingletonJoin(JoinSource join)
+    private static bool ProvenSingletonJoin(S.Join join)
     {
-        if (join.IsNatural || !join.UsingColumns.IsDefaultOrEmpty
-            || join.Source is not DerivedTableSource { IsLateral: false } derived
-            || !SafeName(derived.Alias.Value)
-            || derived.Query is not SelectStatement singleton
-            || singleton.Ctes.Length != 0 || singleton.From is not null
-            || singleton.Joins.Length != 0
-            || singleton.Select.Length != 1
-            || singleton.Select[0].Expression is not LiteralExpr
-            || singleton.Select[0].Alias is not { } singletonAlias
-            || !SafeName(singletonAlias.Value)
-            || singleton.Distinct || singleton.DistinctOn.Length != 0
-            || singleton.Where is not null || singleton.GroupBy.Length != 0
-            || singleton.Having is not null || singleton.OrderBy.Length != 0
-            || singleton.Limit.HasValue || singleton.Offset.HasValue
-            || singleton.FetchPercent.HasValue || singleton.FetchWithTies)
+        if (join.IsNaturalJoin || join.UsingColumns is not null
+            || join.Source is not S.TableSource.DerivedTable derived
+            || !SafeName(derived.Item2.Value)
+            || derived.Item1 is not { SetOperations.IsEmpty: true } singleton
+            || singleton.Head.Ctes.Length != 0 || singleton.Head.From?.Value is not null
+            || singleton.Head.Joins.Length != 0
+            || singleton.Head.Projection.Length != 1
+            || singleton.Head.Projection[0].Expression.Unwrapped is not S.Expr.Literal
+            || singleton.Head.Projection[0].Alias is not { } singletonAlias
+            || !SafeName(singletonAlias.Value.Value)
+            || singleton.Head.Distinct || singleton.Head.DistinctOn is not null
+            || singleton.Head.Where?.Value is not null || singleton.Head.GroupBy.Length != 0
+            || singleton.Head.Having is not null || singleton.OrderBy.Length != 0
+            || singleton.Limit is not null || singleton.Offset is not null
+            || singleton.FetchPercent is not null || singleton.FetchWithTies)
             return false;
 
-        if (SameOperator(join.Kind, "CROSS"))
+        if (join.Kind.IsCross)
             return join.Predicate is null;
-        if (!SameOperator(join.Kind, "INNER")
-            && !SameOperator(join.Kind, "LEFT"))
+        if (!join.Kind.IsInner
+            && !join.Kind.IsLeft)
             return false;
 
-        return join.Predicate is BinaryExpr equality
-               && SameOperator(equality.Operator, "=")
-               && equality.Left is LiteralExpr
-               && equality.Right is LiteralExpr;
+        return join.Predicate?.Value.Unwrapped is S.Expr.Binary equality
+               && equality.Item1.IsEqual
+               && equality.Item2.Unwrapped is S.Expr.Literal
+               && equality.Item3.Unwrapped is S.Expr.Literal;
     }
 
     private static bool TrySelectedKey(
-        SqlIdentifier identifier, string expectedKey, string qualifier) =>
+        S.Identifier identifier, string expectedKey, string qualifier) =>
         identifier.Parts.Length switch
         {
             1 => Same(identifier.Parts[0].Value, expectedKey),
@@ -1095,14 +1093,13 @@ internal static class SqlServerCteLiveProofDiscovery
             _ => false
         };
 
-    private static ImmutableArray<TableSource> GetSources(
-        ImmutableArray<TableSource> primary,
-        ImmutableArray<NamedTableSource> legacy) =>
-        !primary.IsDefaultOrEmpty
-            ? primary
-            : legacy.Cast<TableSource>().ToImmutableArray();
+    private static bool TrySingleName(S.IdentifierPart identifier, out string name)
+    {
+        name = identifier.Value;
+        return SafeName(name);
+    }
 
-    private static bool TryPhysicalTable(SqlIdentifier identifier, out string table)
+    private static bool TryPhysicalTable(S.Identifier identifier, out string table)
     {
         table = "";
         if (identifier.Parts.Length != 2) return false;
@@ -1113,14 +1110,14 @@ internal static class SqlServerCteLiveProofDiscovery
         return true;
     }
 
-    private static bool TrySingleName(SqlIdentifier identifier, out string name)
+    private static bool TrySingleName(S.Identifier identifier, out string name)
     {
         name = identifier.Parts.Length == 1 ? identifier.Parts[0].Value : "";
         return SafeName(name);
     }
 
     private static bool TryPhysicalKey(
-        SqlIdentifier identifier, NamedTableSource source, out string key)
+        S.Identifier identifier, S.TableSource.NamedTable source, out string key)
     {
         key = "";
         if (identifier.Parts.Length == 1)
@@ -1130,7 +1127,7 @@ internal static class SqlServerCteLiveProofDiscovery
         }
         if (identifier.Parts.Length == 2
             && Same(identifier.Parts[0].Value,
-                source.Alias?.Value ?? source.Name.Parts[1].Value))
+                source.Item2?.Value.Value ?? source.Item1.Parts[1].Value))
         {
             key = identifier.Parts[1].Value;
             return SafeName(key);
@@ -1139,24 +1136,24 @@ internal static class SqlServerCteLiveProofDiscovery
     }
 
     private static bool TryTargetKey(
-        SqlExpr expression, string targetTable, out string key)
+        S.Expr expression, string targetTable, out string key)
     {
         key = "";
-        if (expression is not ColumnExpr column || column.Name.Parts.Length != 3)
+        if (expression.Unwrapped is not S.Expr.Column column || column.Item.Parts.Length != 3)
             return false;
         var parts = targetTable.Split('.');
-        if (!Same(column.Name.Parts[0].Value, parts[0])
-            || !Same(column.Name.Parts[1].Value, parts[1]))
+        if (!Same(column.Item.Parts[0].Value, parts[0])
+            || !Same(column.Item.Parts[1].Value, parts[1]))
             return false;
-        key = column.Name.Parts[2].Value;
+        key = column.Item.Parts[2].Value;
         return SafeName(key);
     }
 
-    private static bool IsCteKey(SqlExpr expression, string qualifier, string key) =>
-        expression is ColumnExpr column
-        && column.Name.Parts.Length == 2
-        && Same(column.Name.Parts[0].Value, qualifier)
-        && Same(column.Name.Parts[1].Value, key);
+    private static bool IsCteKey(S.Expr expression, string qualifier, string key) =>
+        expression.Unwrapped is S.Expr.Column column
+        && column.Item.Parts.Length == 2
+        && Same(column.Item.Parts[0].Value, qualifier)
+        && Same(column.Item.Parts[1].Value, key);
 
     private static bool Same(string left, string right) =>
         string.Equals(left, right, StringComparison.Ordinal);

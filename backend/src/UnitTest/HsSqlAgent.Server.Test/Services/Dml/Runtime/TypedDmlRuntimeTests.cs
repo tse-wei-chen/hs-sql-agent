@@ -73,7 +73,7 @@ public class TypedDmlRuntimeTests
         provider.SetupGet(x => x.Type).Returns(SqlAgentToolType.Postgres);
         var source = new Mock<IDmlSchemaSnapshotSource>(MockBehavior.Strict);
         var runtime = new TypedDmlRuntime(schemaSnapshotSource: source.Object);
-        var mutation = CoreSqlTextParser.ParseDml(
+        var mutation = SqlDocument.ParseDml(
             "INSERT INTO public.users (id, name) VALUES (1, 'Alice')",
             SqlAgentToolType.Postgres);
 
@@ -90,7 +90,7 @@ public class TypedDmlRuntimeTests
     {
         var provider = new Mock<ISqlProvider>(MockBehavior.Strict);
         var runtime = new TypedDmlRuntime();
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO public.users (name) SELECT name FROM public.pending_users",
             SqlAgentToolType.Postgres);
 
@@ -119,7 +119,7 @@ public class TypedDmlRuntimeTests
         provider.SetupGet(x => x.Type).Returns(SqlAgentToolType.Postgres);
         provider.SetupGet(x => x.Connections).Returns(connections);
 
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO public.users (id, name) VALUES (1, 'Alice'), (2, 'Bob')",
             SqlAgentToolType.Postgres);
         IReadOnlySet<string> allowedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase)

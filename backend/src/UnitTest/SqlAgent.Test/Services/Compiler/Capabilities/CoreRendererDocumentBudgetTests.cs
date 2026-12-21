@@ -1,11 +1,10 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Ast;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -15,11 +14,9 @@ public sealed class CoreRendererDocumentBudgetTests
     [Fact]
     public void ParsedAst_OversizedQuotedIdentifier_IsDeniedBeforeEscapingAllocation()
     {
-        var parsed = CoreSqlTextParser.ParseQuery("SELECT id FROM users", SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var identifier = new SqlIdentifier(ImmutableArray.Create(
-            new IdentifierPart(new string('x', 16_777_217), true, SourceSpan.Unknown, true)), SourceSpan.Unknown);
-        select.Select[0].Expression = new ColumnExpr(identifier, SourceSpan.Unknown);
+        var parsed = SqlDocument.ParseDml("DELETE FROM users WHERE id = 1", SqlAgentToolType.Postgres)
+            .WithMutationTarget(new string('x', 16_777_217));
+
         var ownerThread = Environment.CurrentManagedThreadId;
         long renderingAllocation = -1;
         var subscriptions = new List<IDisposable>();
@@ -37,9 +34,8 @@ public sealed class CoreRendererDocumentBudgetTests
         }));
         try
         {
-            var error = Assert.Throws<SqlCompilationException>(() => CoreSqlCompiler.CreateDefault().Compile(
-                parsed, SqlAgentToolType.Postgres, new SqlPlanValidationContext("document-output-budget-v1"),
-                new SqlExecutionPlanPolicy()));
+            var error = Assert.Throws<SqlCompilationException>(() => SqlCoreFacade.CompileDml(
+                parsed, SqlAgentToolType.Postgres, new SqlPlanValidationContext("document-output-budget-v1")));
             Assert.Equal("SQL_COMPILER_RENDERED_OUTPUT_LIMIT", error.Diagnostic?.Code);
             Assert.Equal(SqlDiagnosticStage.RenderingInvariant, error.Diagnostic?.Stage);
             Assert.Equal(SqlDiagnosticCategory.Resource, error.Diagnostic?.Category);

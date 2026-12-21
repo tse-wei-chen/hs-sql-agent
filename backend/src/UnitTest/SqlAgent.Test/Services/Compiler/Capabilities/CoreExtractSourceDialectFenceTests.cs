@@ -1,6 +1,6 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Enums;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -63,7 +63,7 @@ public sealed class CoreExtractSourceDialectFenceTests
     }
 
     private static object Parse(SqlAgentToolType source, string field) =>
-        CoreSqlTextParser.ParseQuery(
+        SqlDocument.ParseQuery(
             "SELECT EXTRACT(" + field + " FROM event_time) AS part_value FROM events",
             source);
 }

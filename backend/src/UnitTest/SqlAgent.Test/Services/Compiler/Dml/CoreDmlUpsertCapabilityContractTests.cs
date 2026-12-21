@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -86,7 +87,7 @@ public sealed class CoreDmlUpsertCapabilityContractTests
             Upsert(SqlCapabilityMatrix.ForProvider(
                 SqlAgentToolType.Firebird)).Status);
 
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (id, name) VALUES (1, 'Alice') " +
             "ON CONFLICT (id) DO UPDATE SET id = excluded.id, name = excluded.name",
             SqlAgentToolType.Postgres);
@@ -103,23 +104,23 @@ public sealed class CoreDmlUpsertCapabilityContractTests
             StringComparison.OrdinalIgnoreCase);
     }
 
-    private static ParsedStatement UpsertStatement() =>
-        CoreSqlTextParser.ParseDml(
+    private static SqlDocument UpsertStatement() =>
+        SqlDocument.ParseDml(
             "INSERT INTO users (id, name) VALUES (1, 'Alice') " +
             "ON CONFLICT (id) DO UPDATE SET name = excluded.name",
             SqlAgentToolType.Postgres);
 
     private static CompiledSqlCommand Compile(
-        ParsedStatement parsed,
+        SqlDocument parsed,
         SqlAgentToolType targetProvider,
         SqlProviderCapabilityProfile? targetProfile,
         DmlConflictTargetAssurance? assurance) =>
-        CoreDmlCompiler.CreateDefault().Compile(
+        SqlCoreFacade.CompileDml(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("dml-upsert-contract-v1"),
             targetProfile: targetProfile,
-            conflictTargetAssurance: assurance);
+            conflictTargetAssurance: assurance, policy: null);
 
     private static SqlCapability Upsert(ProviderSqlCapabilities matrix) =>
         Assert.Single(

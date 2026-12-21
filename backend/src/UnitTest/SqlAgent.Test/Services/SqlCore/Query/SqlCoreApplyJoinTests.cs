@@ -1,6 +1,6 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Enums;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -20,16 +20,16 @@ public sealed class SqlCoreApplyJoinTests
     public void NativeApplyRoundTripsAsTypedJoin(SqlAgentToolType provider, string apply)
     {
         var profile = Profile(provider, provider == SqlAgentToolType.Oracle ? 19 : 16);
-        var parsed = CoreSqlTextParser.ParseQuery(Statement(apply), provider, profile);
-        var stmt = Assert.IsType<SelectStatement>(parsed.Statement);
-        var join = Assert.Single(stmt.Joins);
-        Assert.Equal(apply, join.Kind);
-        Assert.IsType<DerivedTableSource>(join.Source);
+        var parsed = SqlDocument.ParseQuery(Statement(apply), provider, profile);
+        var stmt = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var join = Assert.Single(stmt.Head.Joins);
+        Assert.Equal(apply == "OUTER APPLY", Assert.IsType<S.Join.ApplyJoin>(join).Item1.IsOuterApply);
+        Assert.IsType<S.TableSource.DerivedTable>(join.Source);
         var result = SqlCoreFacade.CompileQuery(
             Statement(apply), provider, provider,
             new SqlPlanValidationContext("apply-native"),
             new SqlExecutionPlanPolicy(0), profile, profile);
-        Assert.Equal(SqlStatementKind.Select, result.Kind);
+        Assert.Equal(SqlStatementKind.Query, result.Kind);
         Assert.Contains(apply + " (", result.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(" JOIN ", result.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(result.Parameters, p => Convert.ToInt64(p.Value) == 5L);
@@ -39,9 +39,9 @@ public sealed class SqlCoreApplyJoinTests
     public void SqlServerApplyRequiresNoOnAndRecognizesCorrelatedScope()
     {
         const string sql = "SELECT u.ID, q.ID FROM USERS u OUTER APPLY (SELECT u.ID AS ID) q";
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.MsSqlServer);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.MsSqlServer);
         var command = SqlCoreFacade.CompileQuery(sql, SqlAgentToolType.MsSqlServer, SqlAgentToolType.MsSqlServer, new SqlPlanValidationContext("apply-correlation"), new SqlExecutionPlanPolicy(0), TestContext.Current.CancellationToken);
-        Assert.Equal("OUTER APPLY", Assert.Single(Assert.IsType<SelectStatement>(parsed.Statement).Joins).Kind);
+        Assert.True(Assert.IsType<S.Join.ApplyJoin>(Assert.Single(Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item.Head.Joins)).Item1.IsOuterApply);
         Assert.Contains("OUTER APPLY", command.Sql, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -52,7 +52,7 @@ public sealed class SqlCoreApplyJoinTests
     [InlineData(SqlAgentToolType.Firebird)]
     public void OtherSourceDialectsRejectApply(SqlAgentToolType source)
     {
-        var error = Record.Exception(() => CoreSqlTextParser.ParseQuery(Statement("CROSS APPLY"), source));
+        var error = Record.Exception(() => SqlDocument.ParseQuery(Statement("CROSS APPLY"), source));
         Assert.NotNull(error);
         Assert.True(error is SqlParseException or SqlCompilationException, error.ToString());
     }
@@ -64,7 +64,7 @@ public sealed class SqlCoreApplyJoinTests
     [InlineData("OUTER APPLY ORDERS o")]
     public void InvalidApplyShapesFailClosed(string suffix)
     {
-        var error = Record.Exception(() => CoreSqlTextParser.ParseQuery(
+        var error = Record.Exception(() => SqlDocument.ParseQuery(
             "SELECT u.ID FROM USERS u " + suffix, SqlAgentToolType.MsSqlServer));
         Assert.NotNull(error);
         Assert.True(error is SqlParseException or SqlCompilationException, error.ToString());
@@ -75,7 +75,7 @@ public sealed class SqlCoreApplyJoinTests
     [InlineData(12, 0)]
     public void OracleLegacySourceVersionFailsClosed(int major, int minor)
     {
-        var error = Assert.Throws<SqlParseException>(() => CoreSqlTextParser.ParseQuery(
+        var error = Assert.Throws<SqlParseException>(() => SqlDocument.ParseQuery(
             Statement("OUTER APPLY"), SqlAgentToolType.Oracle, Profile(SqlAgentToolType.Oracle, major, minor)));
         Assert.Contains("select.apply_join", error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -83,7 +83,7 @@ public sealed class SqlCoreApplyJoinTests
     [Fact]
     public void OracleUndeclaredSourceVersionFailsClosed()
     {
-        var error = Assert.Throws<SqlParseException>(() => CoreSqlTextParser.ParseQuery(
+        var error = Assert.Throws<SqlParseException>(() => SqlDocument.ParseQuery(
             Statement("CROSS APPLY"), SqlAgentToolType.Oracle));
         Assert.Contains("select.apply_join", error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -92,9 +92,9 @@ public sealed class SqlCoreApplyJoinTests
     public void OracleOldTargetVersionFailsClosed()
     {
         var source = Profile(SqlAgentToolType.Oracle, 19);
-        var parsed = CoreSqlTextParser.ParseQuery(Statement("OUTER APPLY"), SqlAgentToolType.Oracle, source);
+        var parsed = SqlDocument.ParseQuery(Statement("OUTER APPLY"), SqlAgentToolType.Oracle, source);
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(parsed, SqlAgentToolType.Oracle,
+            SqlCoreFacade.CompileQuery(parsed, SqlAgentToolType.Oracle,
                 new SqlPlanValidationContext("oracle-apply-old-target"),
                 new SqlExecutionPlanPolicy(0), Profile(SqlAgentToolType.Oracle, 11, 2)));
         Assert.Contains("select.apply_join", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -107,9 +107,9 @@ public sealed class SqlCoreApplyJoinTests
     {
         var profile = Profile(source, source == SqlAgentToolType.Oracle ? 19 : 16);
         var targetProfile = Profile(target, target == SqlAgentToolType.Oracle ? 19 : 16);
-        var parsed = CoreSqlTextParser.ParseQuery(Statement("CROSS APPLY"), source, profile);
+        var parsed = SqlDocument.ParseQuery(Statement("CROSS APPLY"), source, profile);
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(parsed, target,
+            SqlCoreFacade.CompileQuery(parsed, target,
                 new SqlPlanValidationContext("apply-cross-provider"),
                 new SqlExecutionPlanPolicy(0), targetProfile));
         Assert.Contains("select.apply_join", error.Message, StringComparison.OrdinalIgnoreCase);

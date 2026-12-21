@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -100,7 +101,7 @@ public sealed class CoreDatePartCapabilityContractTests
     public void PostgresParse_UnknownDatePart_RemainsFailClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT EXTRACT(FOOBAR FROM order_date) FROM public.orders",
                 SqlAgentToolType.Postgres));
 
@@ -108,8 +109,8 @@ public sealed class CoreDatePartCapabilityContractTests
     }
 
     private static CompiledSqlCommand Compile(string sql) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(
                 sql,
                 SqlAgentToolType.Postgres),
             SqlAgentToolType.Postgres,

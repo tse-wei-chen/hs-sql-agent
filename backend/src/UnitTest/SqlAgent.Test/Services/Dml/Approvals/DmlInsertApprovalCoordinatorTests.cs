@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using System.Collections.Immutable;
 using System.Data.Common;
 using Microsoft.Data.Sqlite;
@@ -249,10 +250,10 @@ public sealed class DmlInsertApprovalCoordinatorTests
     private static ValidatedDmlPlan CreatePlan()
     {
         const string policyVersion = "policy-insert-v1";
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (id, name) VALUES (1, 'Alice'), (2, 'Bob')",
             SqlAgentToolType.Sqlite);
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Sqlite,
             new SqlPlanValidationContext(policyVersion));

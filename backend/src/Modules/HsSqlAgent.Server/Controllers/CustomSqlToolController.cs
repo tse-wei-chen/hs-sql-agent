@@ -1,3 +1,4 @@
+using HsSqlAgent.Provider.Abstractions;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Security.Cryptography;
@@ -8,8 +9,8 @@ using Admin.Service.Data.Entites;
 using Admin.Service.Interfaces;
 using Admin.Service.Models;
 using Common.Interfaces;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.SqlParsing;
 using HsSqlAgent.Server.Authorization;
 using HsSqlAgent.Server.Models;
 using HsSqlAgent.Server.Services;
@@ -471,7 +472,7 @@ public class CustomSqlToolController : ControllerBase
             var sql = CustomToolSqlTemplate.RenderForValidation(tool.SqlTemplate, tool.ParametersJson);
             if (IsDml(tool))
             {
-                var parsedBatch = CoreDmlBatchTextParser.ParseDmlBatch(sql, dbType);
+                var parsedBatch = SqlMutationBatch.Parse(sql, dbType);
                 var validationContext = new SqlPlanValidationContext("custom-tool-definition-validation");
                 var dmlPolicy = new DmlCompilationPolicy(
                     policy?.RequireWhereForUpdate ?? true,
@@ -481,7 +482,7 @@ public class CustomSqlToolController : ControllerBase
 
                 foreach (var parsedDml in parsedBatch.Statements)
                 {
-                    TypedDmlRuntime.EnsureSupportedStatement(parsedDml.Statement);
+                    TypedDmlRuntime.EnsureSupportedStatement(parsedDml.Syntax);
                     var command = SqlCoreFacade.CompileDml(
                         parsedDml,
                         dbType,

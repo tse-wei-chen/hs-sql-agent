@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,15 +8,15 @@ public class CoreDmlAssignmentExpressionTests
     [Fact]
     public void ParseUpdate_CurrentDate_IsModeledAsCurrentTemporalFunction()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE orders SET order_date = CURRENT_DATE, required_date = CURRENT_DATE WHERE order_id = 11077",
             SqlAgentToolType.Postgres);
-        var update = Assert.IsType<UpdateStatement>(parsed.Statement);
+        var update = Assert.IsType<S.Statement.UpdateStatement>(parsed.Syntax).Item;
 
         Assert.Equal(2, update.Assignments.Length);
         Assert.All(update.Assignments, assignment =>
         {
-            var function = Assert.IsType<FunctionCallExpr>(assignment.Value);
+            var function = Assert.IsType<S.Expr.FunctionCall>(assignment.Value.Unwrapped).Item;
             Assert.Equal("CURRENT_DATE", Assert.Single(function.Name.Parts).Value, ignoreCase: true);
             Assert.Empty(function.Arguments);
             Assert.False(function.IsDistinct);
@@ -53,17 +54,17 @@ public class CoreDmlAssignmentExpressionTests
     public void ParseAndCompileUpdate_PostgresDateCast_BecomesTypedParameterizedLiteral()
     {
         const string sql = "UPDATE orders SET order_date = '2026-08-23'::date, required_date = '2026-08-23'::date WHERE order_id = 11077";
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
-        var update = Assert.IsType<UpdateStatement>(parsed.Statement);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
+        var update = Assert.IsType<S.Statement.UpdateStatement>(parsed.Syntax).Item;
 
         Assert.All(update.Assignments, assignment =>
         {
-            var literal = Assert.IsType<LiteralExpr>(assignment.Value);
-            var date = Assert.IsType<SqlDateValue>(literal.Value);
-            Assert.Equal(new DateOnly(2026, 8, 23), date.Value);
+            var literal = Assert.IsType<S.Expr.Literal>(assignment.Value.Unwrapped);
+            var date = Assert.IsType<S.ScalarValue.Date>(literal.Item).Item;
+            Assert.Equal(new DateOnly(2026, 8, 23), date);
         });
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -118,16 +119,16 @@ public class CoreDmlAssignmentExpressionTests
     [Fact]
     public void ParseUpdate_ArithmeticAssignment_IsStructuredExpression()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE orders SET quantity = quantity + 1 WHERE order_id = 11077",
             SqlAgentToolType.Postgres);
-        var update = Assert.IsType<UpdateStatement>(parsed.Statement);
+        var update = Assert.IsType<S.Statement.UpdateStatement>(parsed.Syntax).Item;
         var assignment = Assert.Single(update.Assignments);
-        var binary = Assert.IsType<BinaryExpr>(assignment.Value);
+        var binary = Assert.IsType<S.Expr.Binary>(assignment.Value.Unwrapped);
 
-        Assert.Equal("+", binary.Operator);
-        Assert.IsType<ColumnExpr>(binary.Left);
-        Assert.Equal(1L, Convert.ToInt64(Assert.IsType<LiteralExpr>(binary.Right).Value));
+        Assert.Equal(S.BinaryOperator.Add, binary.Item1);
+        Assert.IsType<S.Expr.Column>(binary.Item2.Unwrapped);
+        Assert.Equal(1L, Assert.IsType<S.ScalarValue.Integer>(Assert.IsType<S.Expr.Literal>(binary.Item3.Unwrapped).Item).Item);
     }
 
     [Theory]
@@ -223,13 +224,13 @@ public class CoreDmlAssignmentExpressionTests
     [Fact]
     public void ParseInsert_CurrentDate_IsModeledAsScalarExpression()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO orders(order_date) VALUES (CURRENT_DATE)",
             SqlAgentToolType.Postgres);
-        var insert = Assert.IsType<InsertStatement>(parsed.Statement);
-        var values = Assert.IsType<InsertValuesSource>(insert.Source);
-        var row = Assert.Single(values.Rows);
-        var function = Assert.IsType<FunctionCallExpr>(Assert.Single(row));
+        var insert = Assert.IsType<S.Statement.InsertStatement>(parsed.Syntax).Item;
+        var values = Assert.IsType<S.InsertInput.Values>(insert.Input);
+        var row = Assert.Single(values.Item.Items);
+        var function = Assert.IsType<S.Expr.FunctionCall>(Assert.Single(row.Items).Unwrapped).Item;
 
         Assert.Equal("CURRENT_DATE", Assert.Single(function.Name.Parts).Value, ignoreCase: true);
         Assert.Empty(function.Arguments);
@@ -239,8 +240,8 @@ public class CoreDmlAssignmentExpressionTests
         string sql,
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider) =>
-        CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(sql, sourceDialect),
+        SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"));
 }

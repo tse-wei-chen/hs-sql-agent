@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -55,8 +56,8 @@ public sealed class CoreStandaloneTimeCapabilityContractTests
 
     private static CompiledSqlCommand Compile(
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(
                 "SELECT TIME '12:34:56'",
                 SqlAgentToolType.Postgres),
             targetProvider,
