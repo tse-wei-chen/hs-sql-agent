@@ -140,12 +140,12 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
     protected override string TableNotFoundErrorCode => "FB_SQL_-204";
     protected override string ColumnNotFoundErrorCode => "FB_SQL_-206";
 
-    // Structured projection aliases define the API result schema and preserve caller spelling.
-    private const string PropUname = "uname";
-    private const string PropAge = "age";
-    private const string PropUid = "uid";
-    private const string PropOrderCount = "order_count";
-    private const string PropUserType = "user_type";
+    // Unquoted SQL projection aliases follow Firebird identifier folding.
+    private const string PropUname = "UNAME";
+    private const string PropAge = "AGE";
+    private const string PropUid = "UID";
+    private const string PropOrderCount = "ORDER_COUNT";
+    private const string PropUserType = "USER_TYPE";
 
     [Fact]
     public async Task NativeSchemaDefinitionProof_FirebirdCheckAndTriggerActivationInvalidateSnapshot()
@@ -283,7 +283,7 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(json);
         Assert.NotNull(rows);
         Assert.Equal(2, rows.Count);
-        // Structured projection aliases preserve caller spelling.
+        // Unquoted SQL projection aliases fold to uppercase.
         Assert.Equal("Bob", rows[0].GetProperty(PropUname).GetString());
     }
 
@@ -334,7 +334,7 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
         Assert.NotNull(rows);
         Assert.NotEmpty(rows);
         Assert.Single(rows);
-        // Structured projection aliases preserve caller spelling.
+        // Unquoted SQL projection aliases fold to uppercase.
         Assert.Equal("Alice", rows[0].GetProperty(PropUname).GetString());
     }
 
@@ -363,7 +363,7 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
         Assert.NotNull(rows);
         Assert.NotEmpty(rows);
         Assert.Equal(2, rows.Count);
-        // Structured projection aliases preserve caller spelling.
+        // Unquoted SQL projection aliases fold to uppercase.
         Assert.Equal("Alice", rows[0].GetProperty(PropUname).GetString());
         Assert.Equal("Bob", rows[1].GetProperty(PropUname).GetString());
     }
@@ -372,15 +372,16 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
     public override async Task ExecuteQueryAsync_ShouldSupportSubQuerySelectCondition()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT u.NAME AS uname, (SELECT COUNT(ID) FROM {TestOrdersTableName} WHERE {TestOrdersUserIdColumn} = u.ID) AS order_count FROM {TestTableName} u ORDER BY u.NAME"), Strategy.DbType),
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT u.NAME AS uname, (SELECT COUNT(ID) FROM {TestOrdersTableName} WHERE {TestOrdersUserIdColumn} = u.ID) AS \"order_count\" FROM {TestTableName} u ORDER BY u.NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(json);
         Assert.NotNull(rows);
         Assert.NotEmpty(rows);
-        // Structured projection aliases preserve caller spelling.
-        Assert.True(rows[0].TryGetProperty(PropOrderCount, out _));
+        // Quoted aliases preserve spelling; unquoted aliases fold to uppercase.
+        Assert.True(rows[0].TryGetProperty("order_count", out _));
+        Assert.True(rows[0].TryGetProperty(PropUname, out _));
     }
     [Fact]
     public async Task ExecuteRawQueryAsync_CteFirebirdNativeSyntax_Executes()

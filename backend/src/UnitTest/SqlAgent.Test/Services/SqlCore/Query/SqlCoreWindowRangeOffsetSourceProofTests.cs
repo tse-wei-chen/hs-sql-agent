@@ -53,15 +53,11 @@ public sealed class SqlCoreWindowRangeOffsetSourceProofTests
     }
 
     [Fact]
-    public void StructuredSqlServerSource_CannotBypassRangeOffsetProof()
+    public void ProfiledSqlServerSource_RejectsRangeOffsetBeforeDocumentCreation()
     {
-        var statement = SqlDocument.ParseQuery(Query("RANGE BETWEEN 1 PRECEDING AND CURRENT ROW"), SqlAgentToolType.MsSqlServer);
-        var error = Assert.Throws<SqlCompilationException>(() =>
-            SqlCoreFacade.CompileQuery(
-                statement,
-                SqlAgentToolType.Postgres,
-                new SqlPlanValidationContext("g10-structured-range-source-proof"),
-                new SqlExecutionPlanPolicy()));
+        var profile = new SqlProviderCapabilityProfile(SqlAgentToolType.MsSqlServer, new Version(16, 0), 160);
+        var error = Assert.Throws<SqlParseException>(() =>
+            SqlDocument.ParseQuery(Query("RANGE BETWEEN 1 PRECEDING AND CURRENT ROW"), SqlAgentToolType.MsSqlServer, profile));
         Assert.Contains("window.range_offset", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 

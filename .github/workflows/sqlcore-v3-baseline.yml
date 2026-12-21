@@ -60,8 +60,16 @@ jobs:
             echo "::error::The immutable published v3.1.0 tag moved or does not resolve to its audited SHA"
             exit 1
           fi
-          cp candidate/backend/tools/HsSqlAgent.SqlCore.Benchmarks/Program.cs baseline/backend/tools/HsSqlAgent.SqlCore.Benchmarks/Program.cs
-          cp candidate/backend/tools/HsSqlAgent.SqlCore.Benchmarks/SqlCoreV3Baseline.cs baseline/backend/tools/HsSqlAgent.SqlCore.Benchmarks/SqlCoreV3Baseline.cs
+          harness=backend/tools/HsSqlAgent.SqlCore.Benchmarks
+          for file in Program.cs SqlCoreV3Baseline.cs; do
+            # Core 0.3 uses the legacy namespace; keep the same benchmark corpus.
+            # This adapts only the harness source, not the ABI signatures being checked.
+            if grep -q '^using HsSqlAgent\.SqlCore' "baseline/$harness/$file"; then
+              sed 's/HsSqlCore\.Compiler/HsSqlAgent.SqlCore/g' "candidate/$harness/$file" > "baseline/$harness/$file"
+            else
+              cp "candidate/$harness/$file" "baseline/$harness/$file"
+            fi
+          done
       - name: Capture baseline and candidate .NET 10 public ABI + parse/compile inventory
         shell: bash
         run: |

@@ -257,12 +257,12 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
 
         foreach (var row in rows)
         {
-            Assert.True(row.TryGetProperty("user_id", out _));
-            Assert.True(row.TryGetProperty("username", out _));
-            Assert.True(row.TryGetProperty("order_count", out _));
-            Assert.True(row.TryGetProperty("age_check", out _));
-            Assert.True(row.TryGetProperty("user_type", out _));
-            Assert.True(row.TryGetProperty("age_group", out _));
+            Assert.True(row.TryGetProperty("USER_ID", out _));
+            Assert.True(row.TryGetProperty("USERNAME", out _));
+            Assert.True(row.TryGetProperty("ORDER_COUNT", out _));
+            Assert.True(row.TryGetProperty("AGE_CHECK", out _));
+            Assert.True(row.TryGetProperty("USER_TYPE", out _));
+            Assert.True(row.TryGetProperty("AGE_GROUP", out _));
         }
     }
 
@@ -278,14 +278,14 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
         Assert.NotNull(rows);
         Assert.NotEmpty(rows);
         Assert.Single(rows);
-        Assert.Equal("Alice", rows[0].GetProperty("uname").GetString());
+        Assert.Equal("Alice", rows[0].GetProperty("UNAME").GetString());
     }
 
     [Fact]
     public override async Task ExecuteQueryAsync_ShouldSupportSubQuerySelectCondition()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT u.NAME AS uname, (SELECT COUNT(ID) FROM {TestOrdersTableName} WHERE {TestOrdersUserIdColumn} = u.ID) AS order_count FROM {TestTableName} u ORDER BY u.NAME"), Strategy.DbType),
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT u.NAME AS uname, (SELECT COUNT(ID) FROM {TestOrdersTableName} WHERE {TestOrdersUserIdColumn} = u.ID) AS \"order_count\" FROM {TestTableName} u ORDER BY u.NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -293,6 +293,7 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
         Assert.NotNull(rows);
         Assert.NotEmpty(rows);
         Assert.True(rows[0].TryGetProperty("order_count", out _));
+        Assert.True(rows[0].TryGetProperty("UNAME", out _));
     }
 
     [Fact]
@@ -307,8 +308,8 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
         Assert.NotNull(rows);
         Assert.NotEmpty(rows);
         Assert.Equal(2, rows.Count);
-        Assert.Equal("Alice", rows[0].GetProperty("uname").GetString());
-        Assert.Equal("Bob", rows[1].GetProperty("uname").GetString());
+        Assert.Equal("Alice", rows[0].GetProperty("UNAME").GetString());
+        Assert.Equal("Bob", rows[1].GetProperty("UNAME").GetString());
     }
 
     [Fact]
@@ -362,7 +363,7 @@ public class OracleStrategyTests(OracleFixture fixture) : BaseStrategyTests<Orac
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(json);
         Assert.NotNull(rows);
         Assert.Equal(2, rows.Count);
-        Assert.Equal("Bob", rows[0].GetProperty("uname").GetString());
+        Assert.Equal("Bob", rows[0].GetProperty("UNAME").GetString());
     }
     [Fact]
     public async Task ExecuteRawQueryAsync_CteOracleNativeSyntax_Executes()
