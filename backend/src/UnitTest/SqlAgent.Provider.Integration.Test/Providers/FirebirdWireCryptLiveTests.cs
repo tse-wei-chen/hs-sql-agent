@@ -1,8 +1,9 @@
+using HsSqlAgent.Provider.Abstractions;
 using System.Data;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using FirebirdSql.Data.FirebirdClient;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler.Models;
 using Xunit;
 
 namespace SqlAgent.Test.Providers;

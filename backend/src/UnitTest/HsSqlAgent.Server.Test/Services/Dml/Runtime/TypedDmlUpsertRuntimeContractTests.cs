@@ -8,10 +8,10 @@ public sealed class TypedDmlUpsertRuntimeContractTests
     [Fact]
     public void BoundedPostgresUpsert_IsOnlyStructurallyAdmitted_NotInsertValuesApproval()
     {
-        var statement = CoreSqlTextParser.ParseDml(
+        var statement = SqlDocument.ParseDml(
             "INSERT INTO users (id, name) VALUES (1, 'Alice') " +
             "ON CONFLICT (id) DO UPDATE SET name = excluded.name",
-            SqlAgentToolType.Postgres).Statement;
+            SqlAgentToolType.Postgres).Syntax;
 
         // This guard checks only the closed AST shape. The factory and
         // coordinator must still require the physically attested
@@ -25,7 +25,7 @@ public sealed class TypedDmlUpsertRuntimeContractTests
     public void ConflictUpdate_FunctionExpression_IsRejectedBeforeHostAtParser()
     {
         Assert.ThrowsAny<Exception>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "INSERT INTO users (id, name) VALUES (1, 'Alice') " +
                 "ON CONFLICT (id) DO UPDATE SET name=upper(excluded.name)",
                 SqlAgentToolType.Postgres));
@@ -36,9 +36,9 @@ public sealed class TypedDmlUpsertRuntimeContractTests
     [InlineData("ON CONFLICT (id) DO UPDATE SET name = 'forged'")]
     public void UnprovenUpsert_RemainsOutsideHostStructuralAdmission(string conflict)
     {
-        var statement = CoreSqlTextParser.ParseDml(
+        var statement = SqlDocument.ParseDml(
             "INSERT INTO users (id, name) VALUES (1, 'Alice') " + conflict,
-            SqlAgentToolType.Postgres).Statement;
+            SqlAgentToolType.Postgres).Syntax;
 
         Assert.False(TypedDmlRuntime.SupportsStatement(statement));
         Assert.Throws<NotSupportedException>(() =>

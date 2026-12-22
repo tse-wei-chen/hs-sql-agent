@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,16 +8,16 @@ public sealed class CoreNaturalJoinCapabilityTests
     [Fact]
     public void Parse_PostgresNaturalJoin_IsStructured()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM alpha NATURAL JOIN beta",
             SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var join = Assert.Single(select.Joins);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var join = Assert.Single(select.Head.Joins);
 
-        Assert.True(join.IsNatural);
-        Assert.Equal("INNER", join.Kind, ignoreCase: true);
+        Assert.True(join.IsNaturalJoin);
+        Assert.Equal(S.JoinKind.Inner, join.Kind);
         Assert.Null(join.Predicate);
-        Assert.True(join.UsingColumns.IsDefaultOrEmpty);
+        Assert.Null(join.UsingColumns);
     }
 
     [Theory]
@@ -26,7 +27,7 @@ public sealed class CoreNaturalJoinCapabilityTests
     [InlineData(SqlAgentToolType.Oracle)]
     public void Compile_NaturalJoin_UsesNativeProviderSyntax(SqlAgentToolType provider)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM alpha NATURAL LEFT JOIN beta",
             provider);
 
@@ -38,15 +39,14 @@ public sealed class CoreNaturalJoinCapabilityTests
     [Fact]
     public void Compile_PostgresNaturalJoinLateral_PreservesNativeCorrelationAndNaturalMatch()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT u.id FROM users u NATURAL JOIN LATERAL (SELECT u.id AS id) q",
             SqlAgentToolType.Postgres);
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var join = Assert.Single(select.Joins);
-        Assert.True(join.IsNatural);
-        var lateral = Assert.IsType<DerivedTableSource>(join.Source);
-        Assert.True(lateral.IsLateral);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var join = Assert.Single(select.Head.Joins);
+        Assert.True(join.IsNaturalJoin);
+        Assert.IsType<S.TableSource.LateralDerivedTable>(join.Source);
 
         var command = Compile(parsed, SqlAgentToolType.Postgres);
 
@@ -56,7 +56,7 @@ public sealed class CoreNaturalJoinCapabilityTests
     [Fact]
     public void Compile_PostgresNaturalLeftJoinLateral_PreservesNativeCorrelationAndOuterJoinShape()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT u.id FROM users u NATURAL LEFT JOIN LATERAL (SELECT u.id AS id) q",
             SqlAgentToolType.Postgres);
 
@@ -71,7 +71,7 @@ public sealed class CoreNaturalJoinCapabilityTests
     public void Parse_PostgresNaturalRightOrFullJoinLateral_RemainsFailClosed(string joinKind)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 $"SELECT u.id FROM users u NATURAL {joinKind} JOIN LATERAL (SELECT u.id AS id) q",
                 SqlAgentToolType.Postgres));
 
@@ -82,7 +82,7 @@ public sealed class CoreNaturalJoinCapabilityTests
     public void Parse_SqlServerNaturalJoin_FailsAtSourceBoundary()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT id FROM alpha NATURAL JOIN beta",
                 SqlAgentToolType.MsSqlServer));
 
@@ -93,7 +93,7 @@ public sealed class CoreNaturalJoinCapabilityTests
     [Fact]
     public void Compile_PostgresNaturalJoinToSqlServer_FailsBeforeRender()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM alpha NATURAL JOIN beta",
             SqlAgentToolType.Postgres);
 
@@ -108,7 +108,7 @@ public sealed class CoreNaturalJoinCapabilityTests
     public void Parse_NaturalJoinCannotCarryOn()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT id FROM alpha NATURAL JOIN beta ON alpha.id = beta.id",
                 SqlAgentToolType.Postgres));
 
@@ -120,7 +120,7 @@ public sealed class CoreNaturalJoinCapabilityTests
     public void Parse_NaturalJoinCannotCarryUsing()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT id FROM alpha NATURAL JOIN beta USING (id)",
                 SqlAgentToolType.Postgres));
 
@@ -132,7 +132,7 @@ public sealed class CoreNaturalJoinCapabilityTests
     public void Parse_MySqlNaturalFullJoin_StillUsesExistingFullJoinGate()
     {
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT id FROM alpha NATURAL FULL JOIN beta",
                 SqlAgentToolType.MySQL));
 
@@ -170,9 +170,9 @@ public sealed class CoreNaturalJoinCapabilityTests
             item => item.Id == "join.natural");
 
     private static CompiledSqlCommand Compile(
-        ParsedStatement parsed,
+        SqlDocument parsed,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
+        SqlCoreFacade.CompileQuery(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("natural-join-v1"),

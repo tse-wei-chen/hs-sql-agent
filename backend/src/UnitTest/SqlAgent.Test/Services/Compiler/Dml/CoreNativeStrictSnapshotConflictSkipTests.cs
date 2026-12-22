@@ -1,4 +1,5 @@
-using HsSqlAgent.SqlCore.Core.Pipeline;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -19,9 +20,9 @@ public sealed class CoreNativeStrictSnapshotConflictSkipTests
     {
         const string sql =
             "INSERT INTO users (id, name) VALUES (7, 'new-name') ON CONFLICT (id) DO NOTHING";
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Sqlite, Profile);
-        var command = CoreDmlCompiler.CreateDefault().Compile(parsed,
-            SqlAgentToolType.Sqlite, Context(SqlAgentToolType.Sqlite), targetProfile: Profile);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Sqlite, Profile);
+        var command = SqlCoreFacade.CompileDml(parsed,
+            SqlAgentToolType.Sqlite, Context(SqlAgentToolType.Sqlite), targetProfile: Profile, policy: null, conflictTargetAssurance: null);
         Assert.Contains("ON CONFLICT", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("DO NOTHING", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(SqlStatementKind.Insert, command.Kind);
@@ -34,10 +35,10 @@ public sealed class CoreNativeStrictSnapshotConflictSkipTests
     [InlineData("INSERT INTO users (id, name) VALUES (7,'n') ON CONFLICT (id) DO NOTHING RETURNING id")]
     public void SqliteStrictSnapshot_UnprovedConflictShape_StillFailsClosed(string sql)
     {
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Sqlite, Profile);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Sqlite, Profile);
         var failure = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(parsed, SqlAgentToolType.Sqlite,
-                Context(SqlAgentToolType.Sqlite), targetProfile: Profile));
+            SqlCoreFacade.CompileDml(parsed, SqlAgentToolType.Sqlite,
+                Context(SqlAgentToolType.Sqlite), targetProfile: Profile, policy: null, conflictTargetAssurance: null));
         Assert.Contains("Strict snapshot", failure.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -46,8 +47,8 @@ public sealed class CoreNativeStrictSnapshotConflictSkipTests
     {
         const string sql =
             "INSERT INTO users (id, name) VALUES (7,'n') ON CONFLICT (id) DO NOTHING";
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
-        var command = CoreDmlCompiler.CreateDefault().Compile(parsed, SqlAgentToolType.Postgres,
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
+        var command = SqlCoreFacade.CompileDml(parsed, SqlAgentToolType.Postgres,
             Context(SqlAgentToolType.Postgres));
         Assert.Contains("ON CONFLICT", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("DO NOTHING", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -60,8 +61,8 @@ public sealed class CoreNativeStrictSnapshotConflictSkipTests
     {
         const string sql =
             "INSERT INTO users (id, name) VALUES (7,'n') ON CONFLICT (id) DO NOTHING RETURNING id";
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
-        var command = CoreDmlCompiler.CreateDefault().Compile(parsed,
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
+        var command = SqlCoreFacade.CompileDml(parsed,
             SqlAgentToolType.Postgres, Context(SqlAgentToolType.Postgres));
         Assert.True(command.ReturnsRows);
         Assert.Contains("RETURNING", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -78,9 +79,9 @@ public sealed class CoreNativeStrictSnapshotConflictSkipTests
     {
         var sql = "INSERT INTO users (id,name) VALUES (7,'n') " +
             "ON CONFLICT(id) DO NOTHING " + returning;
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
         var failure = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(parsed,
+            SqlCoreFacade.CompileDml(parsed,
                 SqlAgentToolType.Postgres, Context(SqlAgentToolType.Postgres)));
         Assert.Contains("Strict snapshot", failure.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -91,8 +92,8 @@ public sealed class CoreNativeStrictSnapshotConflictSkipTests
         const string sql =
             "INSERT INTO users (id, name) VALUES (7,'n') " +
             "ON CONFLICT (id) DO UPDATE SET name=excluded.name";
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
-        var command = CoreDmlCompiler.CreateDefault().Compile(parsed,
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
+        var command = SqlCoreFacade.CompileDml(parsed,
             SqlAgentToolType.Postgres, Context(SqlAgentToolType.Postgres));
         Assert.Contains("DO UPDATE", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("EXCLUDED", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -106,9 +107,9 @@ public sealed class CoreNativeStrictSnapshotConflictSkipTests
     [InlineData("INSERT INTO users (id, name) VALUES (7,'n') ON CONFLICT (id) DO UPDATE SET name=excluded.name RETURNING id, id")]
     public void PostgresStrictSnapshot_UnprovedConflictShape_FailsAtSchemaValidation(string sql)
     {
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
         var failure = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(parsed, SqlAgentToolType.Postgres,
+            SqlCoreFacade.CompileDml(parsed, SqlAgentToolType.Postgres,
                 Context(SqlAgentToolType.Postgres)));
         Assert.Contains("Strict snapshot", failure.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -120,7 +121,7 @@ public sealed class CoreNativeStrictSnapshotConflictSkipTests
             "INSERT INTO users (id, name) VALUES (7,'n') " +
             "ON CONFLICT (id) DO UPDATE SET name=upper(excluded.name)";
         var failure = Assert.ThrowsAny<Exception>(() =>
-            CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres));
+            SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres));
         Assert.Contains("ON CONFLICT", failure.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -129,9 +130,9 @@ public sealed class CoreNativeStrictSnapshotConflictSkipTests
     {
         const string sql =
             "INSERT INTO users (id, name) VALUES (7,'n') ON CONFLICT (missing) DO NOTHING";
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
         Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(parsed, SqlAgentToolType.Postgres,
+            SqlCoreFacade.CompileDml(parsed, SqlAgentToolType.Postgres,
                 Context(SqlAgentToolType.Postgres)));
     }
 
@@ -140,9 +141,9 @@ public sealed class CoreNativeStrictSnapshotConflictSkipTests
     {
         const string sql =
             "INSERT INTO users (id, unknown) VALUES (7,'n') ON CONFLICT (unknown) DO NOTHING";
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Sqlite, Profile);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Sqlite, Profile);
         Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(parsed, SqlAgentToolType.Sqlite,
-                Context(SqlAgentToolType.Sqlite), targetProfile: Profile));
+            SqlCoreFacade.CompileDml(parsed, SqlAgentToolType.Sqlite,
+                Context(SqlAgentToolType.Sqlite), targetProfile: Profile, policy: null, conflictTargetAssurance: null));
     }
 }

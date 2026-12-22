@@ -1,7 +1,7 @@
 using Common.Models;
 using HsSqlAgent.Server.Services;
 using HsSqlAgent.Server.Tools;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Moq;
 using Xunit;
 

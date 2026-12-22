@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -28,9 +29,9 @@ public sealed class CorePostgresRealWorldRegressionTests
     [InlineData(SqlAgentToolType.MySQL)]
     public void Compile_Quarter_OracleTargetPreservesGregorianMonthAndSingleOperand(SqlAgentToolType source)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT EXTRACT(QUARTER FROM order_date) FROM orders", source);
-        var command = CoreSqlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileQuery(
             parsed, SqlAgentToolType.Oracle,
             new SqlPlanValidationContext("oracle-quarter-contract"),
             new SqlExecutionPlanPolicy());
@@ -94,8 +95,8 @@ public sealed class CorePostgresRealWorldRegressionTests
     }
 
     private static CompiledSqlCommand Compile(string sql) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(
                 sql,
                 SqlAgentToolType.Postgres),
             SqlAgentToolType.Postgres,

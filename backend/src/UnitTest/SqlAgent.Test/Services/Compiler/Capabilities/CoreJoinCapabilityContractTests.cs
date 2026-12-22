@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -222,8 +223,8 @@ public sealed class CoreJoinCapabilityContractTests
     public void Compile_UsingJoin_RemainsNativeForSupportedSourceAndTarget(
         SqlAgentToolType provider)
     {
-        var command = CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(
+        var command = SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(
                 "SELECT id FROM users JOIN archived USING (id)",
                 provider),
             provider,
@@ -237,8 +238,8 @@ public sealed class CoreJoinCapabilityContractTests
     public void Compile_UsingJoinToSqlServer_FailsClosed()
     {
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
-                CoreSqlTextParser.ParseQuery(
+            SqlCoreFacade.CompileQuery(
+                SqlDocument.ParseQuery(
                     "SELECT id FROM users JOIN archived USING (id)",
                     SqlAgentToolType.Postgres),
                 SqlAgentToolType.MsSqlServer,
@@ -253,7 +254,7 @@ public sealed class CoreJoinCapabilityContractTests
     public void Parse_UsingJoinFromSqlServer_FailsClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT id FROM users JOIN archived USING (id)",
                 SqlAgentToolType.MsSqlServer));
 
@@ -269,8 +270,8 @@ public sealed class CoreJoinCapabilityContractTests
             "(SELECT a.id FROM alpha AS a RIGHT JOIN beta AS b ON a.id = b.id) AS x";
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
-                CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres),
+            SqlCoreFacade.CompileQuery(
+                SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres),
                 SqlAgentToolType.Sqlite,
                 new SqlPlanValidationContext("join-profile-nested-v1"),
                 new SqlExecutionPlanPolicy()));
@@ -287,8 +288,8 @@ public sealed class CoreJoinCapabilityContractTests
             "SELECT a.id FROM alpha AS a RIGHT JOIN beta AS b ON a.id = b.id";
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
-                CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres),
+            SqlCoreFacade.CompileDml(
+                SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres),
                 SqlAgentToolType.Sqlite,
                 new SqlPlanValidationContext("join-profile-dml-v1")));
 
@@ -305,8 +306,8 @@ public sealed class CoreJoinCapabilityContractTests
     {
         var sql =
             $"SELECT u.id FROM users AS u {joinKind} JOIN archived AS a ON a.id = u.id";
-        return CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect, sourceProfile),
+        return SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect, sourceProfile),
             targetProvider,
             new SqlPlanValidationContext("join-capability-contract-v2"),
             new SqlExecutionPlanPolicy(),

@@ -45,5 +45,4 @@
     <ProjectReference Include="..\..\Modules\HsSqlAgent.SqliteMigrations\HsSqlAgent.SqliteMigrations.csproj" />
     <ProjectReference Include="..\..\Modules\HsSqlAgent.PostgresMigrations\HsSqlAgent.PostgresMigrations.csproj" />
   </ItemGroup>
-
 </Project>

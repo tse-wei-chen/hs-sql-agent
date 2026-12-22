@@ -1,12 +1,12 @@
 using System.Collections.Immutable;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
 using HsSqlAgent.Provider.Abstractions;
 using SqlAgent.Service.Core.Execution;
 using System.Data.Common;
 using Moq;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Microsoft.Data.SqlClient;
 using Xunit;
 
@@ -108,7 +108,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
             var sql = prefix + (update
                 ? "UPDATE dbo.[" + dst + "] SET label = 'changed' FROM " + alias
                 : "DELETE FROM dbo.[" + dst + "] FROM " + alias) + where;
-            var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer, profile);
+            var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer, profile);
             Assert.StartsWith("WITH ", SqlCoreFacade.CompileDml(parsed,
                 SqlAgentToolType.MsSqlServer, context, new DmlCompilationPolicy(),
                 profile, null).Sql, StringComparison.OrdinalIgnoreCase);
@@ -122,7 +122,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                     alias + ".b)", StringComparison.Ordinal)
             })
                 Assert.ThrowsAny<Exception>(() => SqlCoreFacade.CompileDml(
-                    CoreSqlTextParser.ParseDml(rejected,
+                    SqlDocument.ParseDml(rejected,
                         SqlAgentToolType.MsSqlServer, profile),
                     SqlAgentToolType.MsSqlServer, context,
                     new DmlCompilationPolicy(), profile, null));

@@ -1,4 +1,4 @@
-using System.Collections.Immutable;
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -8,17 +8,11 @@ public sealed class CoreDmlReturningExpressionTests
     [Fact]
     public void Compile_PostgresExpressionReturning_LowersBindingFreeTargetRowExpression()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
-            "DELETE FROM users WHERE id = 1 RETURNING id",
+        var parsed = SqlDocument.ParseDml(
+            "DELETE FROM users WHERE id = 1 RETURNING id + id AS doubled_id",
             SqlAgentToolType.Postgres);
-        var expression = new BinaryExpr(
-            new ColumnExpr(SqlIdentifier.Unquoted("id", SourceSpan.Unknown), SourceSpan.Unknown),
-            "+",
-            new ColumnExpr(SqlIdentifier.Unquoted("id", SourceSpan.Unknown), SourceSpan.Unknown),
-            SourceSpan.Unknown);
-        parsed = WithExpression(parsed, expression, "doubled_id");
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -33,18 +27,18 @@ public sealed class CoreDmlReturningExpressionTests
     [Fact]
     public void Compile_PostgresRichReturning_CrossLowersToFirebird5()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING id + 1 AS next_id",
             SqlAgentToolType.Postgres);
         var firebirdProfile = new SqlProviderCapabilityProfile(
             SqlAgentToolType.Firebird,
             ServerVersion: new Version(5, 0));
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Firebird,
             new SqlPlanValidationContext("firebird-rich-returning-target-v1"),
-            targetProfile: firebirdProfile);
+            targetProfile: firebirdProfile, policy: null, conflictTargetAssurance: null);
 
         Assert.True(command.ReturnsRows);
         Assert.Contains("RETURNING", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -57,12 +51,12 @@ public sealed class CoreDmlReturningExpressionTests
         var profile = new SqlProviderCapabilityProfile(
             SqlAgentToolType.Firebird,
             ServerVersion: new Version(5, 0));
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING id + 1 AS next_id",
             SqlAgentToolType.Firebird,
             profile);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("firebird-rich-returning-source-v1"));
@@ -76,16 +70,16 @@ public sealed class CoreDmlReturningExpressionTests
     public void Compile_Sqlite335_RawScalarReturningExpression_RendersNatively()
     {
         var profile = SqliteProfile(new Version(3, 35));
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET score = score + 1 WHERE id = 1 RETURNING score + 2 AS next_score",
             SqlAgentToolType.Sqlite,
             profile);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Sqlite,
             new SqlPlanValidationContext("sqlite-returning-expression-v1"),
-            targetProfile: profile);
+            targetProfile: profile, policy: null, conflictTargetAssurance: null);
 
         Assert.True(command.ReturnsRows);
         Assert.Contains("RETURNING", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -96,17 +90,17 @@ public sealed class CoreDmlReturningExpressionTests
     [Fact]
     public void Compile_PostgresRichReturningToSqlite_RemainsNativeOnly()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING id + 1 AS next_id",
             SqlAgentToolType.Postgres);
         var profile = SqliteProfile(new Version(3, 35));
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Sqlite,
                 new SqlPlanValidationContext("sqlite-returning-expression-cross-v1"),
-                targetProfile: profile));
+                targetProfile: profile, policy: null, conflictTargetAssurance: null));
 
         Assert.Contains("dml.returning.expression", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("native-only", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -119,16 +113,16 @@ public sealed class CoreDmlReturningExpressionTests
 
         var error = Assert.ThrowsAny<Exception>(() =>
         {
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 "UPDATE users SET name = profiles.name FROM profiles WHERE users.id = profiles.user_id RETURNING profiles.name AS returned_name",
                 SqlAgentToolType.Sqlite,
                 profile);
 
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Sqlite,
                 new SqlPlanValidationContext("sqlite-returning-expression-scope-v1"),
-                targetProfile: profile);
+                targetProfile: profile, policy: null, conflictTargetAssurance: null);
         });
 
         Assert.Contains("RETURNING", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -148,7 +142,7 @@ public sealed class CoreDmlReturningExpressionTests
         var profile = SqliteProfile(new Version(major, minor));
 
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "UPDATE users SET score = score + 1 WHERE id = 1 RETURNING score + 2 AS next_score",
                 SqlAgentToolType.Sqlite,
                 profile));
@@ -160,17 +154,11 @@ public sealed class CoreDmlReturningExpressionTests
     [Fact]
     public void Compile_LiteralBearingExpressionReturning_IsParameterizedInsideNativeDmlFragment()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
-            "DELETE FROM users WHERE id = 1 RETURNING id",
+        var parsed = SqlDocument.ParseDml(
+            "DELETE FROM users WHERE id = 1 RETURNING id + 2",
             SqlAgentToolType.Postgres);
-        var expression = new BinaryExpr(
-            new ColumnExpr(SqlIdentifier.Unquoted("id", SourceSpan.Unknown), SourceSpan.Unknown),
-            "+",
-            new LiteralExpr(2, SourceSpan.Unknown),
-            SourceSpan.Unknown);
-        parsed = WithExpression(parsed, expression, null);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -191,10 +179,10 @@ public sealed class CoreDmlReturningExpressionTests
         // RETURNING permits only the proven target-row scalar subset.
         // Arithmetic trees previously consumed one CLR frame per Binary.
         var arithmetic = "id" + string.Concat(Enumerable.Repeat(" + 1", depth));
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING " + arithmetic + " AS calculated",
             SqlAgentToolType.Postgres);
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed, SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("returning-iterative-arithmetic-v1"));
 
@@ -209,11 +197,11 @@ public sealed class CoreDmlReturningExpressionTests
     public void Compile_DeepReturningCasePredicate_StillAdmitsOnlyProvenLocalRowSubset()
     {
         var condition = string.Join(" AND ", Enumerable.Repeat("id > 0", 64));
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING "
             + "CASE WHEN " + condition + " THEN id + 1 ELSE id - 1 END AS result",
             SqlAgentToolType.Postgres);
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed, SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("returning-iterative-case-v1"));
 
@@ -227,11 +215,11 @@ public sealed class CoreDmlReturningExpressionTests
     {
         var arithmetic = "id" + string.Concat(Enumerable.Repeat(" + id", 64))
             + " + SUM(id)";
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING " + arithmetic,
             SqlAgentToolType.Postgres);
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed, SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("returning-iterative-negative-v1")));
 
@@ -242,11 +230,11 @@ public sealed class CoreDmlReturningExpressionTests
     [Fact]
     public void Compile_DirectPortableScalarFunctionReturning_IsAllowed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING lower(name) AS normalized_name",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -260,12 +248,12 @@ public sealed class CoreDmlReturningExpressionTests
     [Fact]
     public void Compile_AggregateFunctionReturning_RemainsFailClosed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING sum(id)",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1")));
@@ -277,12 +265,12 @@ public sealed class CoreDmlReturningExpressionTests
     [Fact]
     public void Compile_UnknownFunctionReturning_RemainsFailClosed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING mystery(name)",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1")));
@@ -293,36 +281,4 @@ public sealed class CoreDmlReturningExpressionTests
 
     private static SqlProviderCapabilityProfile SqliteProfile(Version version) =>
         new(SqlAgentToolType.Sqlite, ServerVersion: version);
-
-    private static ParsedStatement WithExpression(
-        ParsedStatement parsed,
-        SqlExpr expression,
-        string? alias)
-    {
-        IdentifierPart? aliasPart = alias is null
-            ? null
-            : new IdentifierPart(alias, false, SourceSpan.Unknown);
-        var item = new DmlReturningExpressionItem(expression, aliasPart, SourceSpan.Unknown);
-        var returning = ImmutableArray.Create<DmlReturningItem>(item);
-
-        switch (parsed.Statement)
-        {
-            case InsertStatement insert:
-                insert.Returning = returning;
-                parsed.Statement = insert;
-                break;
-            case UpdateStatement update:
-                update.Returning = returning;
-                parsed.Statement = update;
-                break;
-            case DeleteStatement delete:
-                delete.Returning = returning;
-                parsed.Statement = delete;
-                break;
-            default:
-                throw new InvalidOperationException("Expected DML statement.");
-        }
-
-        return parsed;
-    }
 }

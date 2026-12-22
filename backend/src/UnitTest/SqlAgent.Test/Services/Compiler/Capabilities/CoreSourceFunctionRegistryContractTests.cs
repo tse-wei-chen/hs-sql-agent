@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -292,8 +293,8 @@ public sealed class CoreSourceFunctionRegistryContractTests
         string sql,
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("source-function-registry-v1"),
             new SqlExecutionPlanPolicy());

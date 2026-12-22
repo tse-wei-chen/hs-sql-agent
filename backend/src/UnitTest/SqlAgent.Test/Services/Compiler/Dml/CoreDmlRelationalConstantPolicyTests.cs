@@ -1,7 +1,8 @@
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -46,9 +47,9 @@ public sealed class CoreDmlRelationalConstantPolicyTests
     public void DefaultPolicy_DeniesNumericRelationalTautologies(
         SqlAgentToolType provider, string sql, string expectedCode)
     {
-        var parsed = CoreSqlTextParser.ParseDml(sql, provider);
+        var parsed = SqlDocument.ParseDml(sql, provider);
         var error = Assert.Throws<UnauthorizedAccessException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed, provider, new SqlPlanValidationContext("relational-proof-v1")));
 
         var diagnostic = Assert.IsType<SqlDiagnostic>(error.Data[DiagnosticKey]);
@@ -89,8 +90,8 @@ public sealed class CoreDmlRelationalConstantPolicyTests
     public void DefaultPolicy_DoesNotClaimUnknownOrFalseIsAlwaysTrue(
         SqlAgentToolType provider, string sql)
     {
-        var parsed = CoreSqlTextParser.ParseDml(sql, provider);
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseDml(sql, provider);
+        var command = SqlCoreFacade.CompileDml(
             parsed, provider, new SqlPlanValidationContext("relational-proof-v1"));
         Assert.False(string.IsNullOrWhiteSpace(command.Sql));
     }
@@ -103,9 +104,9 @@ public sealed class CoreDmlRelationalConstantPolicyTests
         var policy = new DmlCompilationPolicy(false, false, true, true);
         foreach (var provider in Enum.GetValues<SqlAgentToolType>())
         {
-            var parsed = CoreSqlTextParser.ParseDml(sql, provider);
-            var command = CoreDmlCompiler.CreateDefault().Compile(
-                parsed, provider, new SqlPlanValidationContext("explicit-relational-v1"), policy);
+            var parsed = SqlDocument.ParseDml(sql, provider);
+            var command = SqlCoreFacade.CompileDml(
+                parsed, provider, new SqlPlanValidationContext("explicit-relational-v1"), policy: policy, targetProfile: null, conflictTargetAssurance: null);
             Assert.False(string.IsNullOrWhiteSpace(command.Sql));
         }
     }

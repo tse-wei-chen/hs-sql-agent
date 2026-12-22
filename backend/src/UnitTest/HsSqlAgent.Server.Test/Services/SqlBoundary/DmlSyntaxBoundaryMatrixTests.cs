@@ -118,7 +118,7 @@ public sealed class DmlSyntaxBoundaryMatrixTests
         string renderedTableMarker)
     {
         var fixture = SyntaxBoundaryTestSupport.DmlProvider(dialect);
-        var parsed = CoreSqlTextParser.ParseDml(sql, dialect);
+        var parsed = SqlDocument.ParseDml(sql, dialect);
         var policy = SyntaxBoundaryTestSupport.Policy();
         policy.DmlMaxAffectedRows = expectedRows;
         IReadOnlySet<string> allowedTables =
@@ -199,7 +199,7 @@ public sealed class DmlSyntaxBoundaryMatrixTests
         string sql)
     {
         var provider = new Mock<ISqlProvider>(MockBehavior.Strict);
-        var parsed = CoreSqlTextParser.ParseDml(sql, dialect);
+        var parsed = SqlDocument.ParseDml(sql, dialect);
         var approvalContext = new DmlApprovalExecutionContext(
             "syntax-matrix-principal",
             "syntax-matrix-target",

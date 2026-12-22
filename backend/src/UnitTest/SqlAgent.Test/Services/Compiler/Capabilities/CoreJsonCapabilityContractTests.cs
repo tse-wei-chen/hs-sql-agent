@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -103,8 +104,8 @@ public sealed class CoreJsonCapabilityContractTests
     private static CompiledSqlCommand Compile(
         string sql,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.MySQL),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.MySQL),
             targetProvider,
             new SqlPlanValidationContext("json-capability-contract-v1"),
             new SqlExecutionPlanPolicy());

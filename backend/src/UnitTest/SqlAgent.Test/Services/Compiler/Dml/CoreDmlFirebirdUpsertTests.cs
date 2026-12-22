@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,26 +8,26 @@ public sealed class CoreDmlFirebirdUpsertTests
     [Fact]
     public void Parse_FirebirdUpdateOrInsert_ModelsExplicitMatchingAndFullProposedRowUpdate()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE OR INSERT INTO users (id, name) VALUES (1, 'Alice') MATCHING (id)",
             SqlAgentToolType.Firebird);
-        var insert = Assert.IsType<InsertStatement>(parsed.Statement);
-        var conflict = Assert.IsType<InsertConflictClause>(insert.Conflict);
+        var insert = Assert.IsType<S.Statement.InsertStatement>(parsed.Syntax).Item;
+        var conflict = Assert.IsType<S.InsertConflict>(insert.Conflict.Value);
 
-        Assert.Equal(InsertConflictActionKind.UpdateProposedValues, conflict.Action);
-        Assert.Equal(["id"], conflict.TargetColumns.Select(IdentifierText).ToArray());
-        Assert.Equal(["id", "name"], conflict.Assignments.Select(x => IdentifierText(x.Column)).ToArray());
-        Assert.Equal(["id", "name"], conflict.Assignments.Select(x => IdentifierText(Assert.IsType<SqlIdentifier>(x.ProposedColumn))).ToArray());
+        Assert.True(conflict.Action.IsUpdateProposedValues);
+        Assert.Equal(["id"], conflict.TargetColumns.Value.Items.Select(IdentifierText).ToArray());
+        Assert.Equal(["id", "name"], Assert.IsType<S.InsertConflictAction.UpdateProposedValues>(conflict.Action).Item.Items.Select(x => IdentifierText(x.Target)).ToArray());
+        Assert.Equal(["id", "name"], Assert.IsType<S.InsertConflictAction.UpdateProposedValues>(conflict.Action).Item.Items.Select(x => IdentifierText(Assert.IsType<S.ConflictValue.ConflictProposedColumn>(x.Value).Item)).ToArray());
     }
 
     [Fact]
     public void Compile_FirebirdSourceToPostgres_CanonicalizesNativeUpdateOrInsert()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE OR INSERT INTO users (id, name) VALUES (1, 'Alice') MATCHING (id)",
             SqlAgentToolType.Firebird);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -39,16 +40,16 @@ public sealed class CoreDmlFirebirdUpsertTests
     [Fact]
     public void Compile_FirebirdTarget_WithPrimaryKeyAssurance_UsesNativeUpdateOrInsertMatching()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (id, name) VALUES (1, 'Alice') " +
             "ON CONFLICT (id) DO UPDATE SET id = excluded.id, name = excluded.name",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Firebird,
             new SqlPlanValidationContext("policy-v1"),
-            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]));
+            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null);
 
         Assert.StartsWith("UPDATE OR INSERT INTO", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("MATCHING (\"id\")", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -62,7 +63,7 @@ public sealed class CoreDmlFirebirdUpsertTests
         var parsed = FullUpdateParsed();
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Firebird,
                 new SqlPlanValidationContext("policy-v1")));
@@ -77,11 +78,11 @@ public sealed class CoreDmlFirebirdUpsertTests
         var parsed = FullUpdateParsed();
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Firebird,
                 new SqlPlanValidationContext("policy-v1"),
-                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["tenant_id", "id"])));
+                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["tenant_id", "id"]), policy: null, targetProfile: null));
 
         Assert.Contains("complete resolved primary key", error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -89,17 +90,17 @@ public sealed class CoreDmlFirebirdUpsertTests
     [Fact]
     public void Compile_FirebirdTarget_PartialConflictUpdate_FailsClosed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (id, name) VALUES (1, 'Alice') " +
             "ON CONFLICT (id) DO UPDATE SET name = excluded.name",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Firebird,
                 new SqlPlanValidationContext("policy-v1"),
-                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"])));
+                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null));
 
         Assert.Contains("every supplied INSERT column", error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -107,16 +108,16 @@ public sealed class CoreDmlFirebirdUpsertTests
     [Fact]
     public void Compile_FirebirdTarget_DoNothing_RemainsFailClosed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (id, name) VALUES (1, 'Alice') ON CONFLICT (id) DO NOTHING",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Firebird,
                 new SqlPlanValidationContext("policy-v1"),
-                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"])));
+                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null));
 
         Assert.Contains("DO NOTHING", error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -127,17 +128,17 @@ public sealed class CoreDmlFirebirdUpsertTests
         var profile = new SqlProviderCapabilityProfile(
             SqlAgentToolType.Firebird,
             ServerVersion: new Version(5, 0));
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE OR INSERT INTO users (id, name) VALUES (1, 'Alice') MATCHING (id) RETURNING id",
             SqlAgentToolType.Firebird,
             profile);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Firebird,
             new SqlPlanValidationContext("policy-v1"),
             targetProfile: profile,
-            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]));
+            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null);
 
         var matchingIndex = command.Sql.IndexOf("MATCHING", StringComparison.OrdinalIgnoreCase);
         var returningIndex = command.Sql.IndexOf("RETURNING", StringComparison.OrdinalIgnoreCase);
@@ -150,18 +151,18 @@ public sealed class CoreDmlFirebirdUpsertTests
     public void Parse_FirebirdUpdateOrInsert_RequiresExplicitMatching()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "UPDATE OR INSERT INTO users (id, name) VALUES (1, 'Alice')",
                 SqlAgentToolType.Firebird));
 
         Assert.Contains("explicit MATCHING", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static ParsedStatement FullUpdateParsed() => CoreSqlTextParser.ParseDml(
+    private static SqlDocument FullUpdateParsed() => SqlDocument.ParseDml(
         "INSERT INTO users (id, name) VALUES (1, 'Alice') " +
         "ON CONFLICT (id) DO UPDATE SET id = excluded.id, name = excluded.name",
         SqlAgentToolType.Postgres);
 
-    private static string IdentifierText(SqlIdentifier identifier) =>
+    private static string IdentifierText(S.Identifier identifier) =>
         string.Join('.', identifier.Parts.Select(part => part.Value));
 }

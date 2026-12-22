@@ -1,7 +1,7 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -48,7 +48,7 @@ public sealed class SqlCoreIsoWeekCrossProviderTests
         SqlAgentToolType source, string expectedDiagnostic)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT EXTRACT(WEEK FROM order_date) FROM orders", source));
         Assert.Contains(expectedDiagnostic, error.Message, StringComparison.OrdinalIgnoreCase);
     }

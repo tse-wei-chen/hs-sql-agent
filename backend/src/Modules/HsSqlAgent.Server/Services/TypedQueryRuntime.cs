@@ -1,5 +1,5 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Binding;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Binding;
 using System.Data;
 using System.Data.Common;
 using HsSqlAgent.Provider.Abstractions;

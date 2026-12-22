@@ -1,5 +1,5 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.SqlParsing;
 using System.Diagnostics;
 using System.Text.Json;
 using Admin.Service.Data.Entites;
@@ -75,7 +75,7 @@ public class CustomToolProxy(
         CustomSqlTool? tool = null;
         QueryFacts? auditQueryFacts = null;
         SqlAgentToolType? auditQueryDialect = null;
-        ParsedDmlBatch? auditDml = null;
+        SqlMutationBatch? auditDml = null;
         string? auditApprovalRequestId = null;
         string renderedSql = string.Empty;
         try
@@ -160,7 +160,7 @@ public class CustomToolProxy(
                     cancellationToken);
                 auditDml = parsedDml;
                 foreach (var statement in parsedDml.Statements)
-                    TypedDmlRuntime.EnsureSupportedStatement(statement.Statement);
+                    TypedDmlRuntime.EnsureSupportedStatement(statement.Syntax);
 
                 var approvalContext = DmlApprovalExecutionContextResolver.FromMcp(
                     _httpContextAccessor.HttpContext,
@@ -370,7 +370,7 @@ public class CustomToolProxy(
             facts.ContainsSubquery
         });
 
-    private static string DescribeDml(ParsedDmlBatch parsedDml, string? approvalRequestId) =>
+    private static string DescribeDml(SqlMutationBatch parsedDml, string? approvalRequestId) =>
         JsonSerializer.Serialize(new
         {
             StatementCount = parsedDml.Count,
@@ -380,7 +380,7 @@ public class CustomToolProxy(
                 .ToArray()
         });
 
-    private static string DmlOperationName(ParsedDmlBatch parsedDml) =>
+    private static string DmlOperationName(SqlMutationBatch parsedDml) =>
         parsedDml.Count == 1
             ? DmlAuditStatement.DescribeTarget(parsedDml.Statements[0]).Operation.ToLowerInvariant()
             : "transaction";

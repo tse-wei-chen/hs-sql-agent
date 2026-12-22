@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Xunit;
 
 namespace HsSqlAgent.Server.Test.Services;

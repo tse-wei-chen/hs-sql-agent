@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,19 +8,10 @@ public class CoreSqlCompilerTests
     [Fact]
     public void Compile_BasicQuery_ProducesParameterizedImmutableCommand()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            Alias = "u",
-            SelectColumns = [new FieldSelectCondition { FieldName = "u.id" }],
-            WhereColumnsAndValues =
-            [
-                new BasicWhereCondition { FieldName = "u.name", Operator = "=", Value = "alice" }
-            ]
-        };
+        const string sql = "SELECT u.id FROM users u WHERE u.name = 'alice'";
 
         var command = Compile(
-            definition,
+            sql,
             SqlAgentToolType.Postgres,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext(
@@ -42,21 +34,10 @@ public class CoreSqlCompilerTests
     [Fact]
     public void Compile_CrossDialectFunction_UsesCanonicalTargetName()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            SelectColumns =
-            [
-                new FunctionSelectCondition
-                {
-                    FunctionName = "LEN",
-                    Arguments = [new FieldSelectCondition { FieldName = "name" }]
-                }
-            ]
-        };
+        const string sql = "SELECT LEN(name) FROM users";
 
         var command = Compile(
-            definition,
+            sql,
             SqlAgentToolType.MsSqlServer,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"),
@@ -69,40 +50,10 @@ public class CoreSqlCompilerTests
     [Fact]
     public void Compile_FilterAndWindow_ProducesParameterizedPostgresExpression()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "orders",
-            SelectColumns =
-            [
-                new FunctionSelectCondition
-                {
-                    FunctionName = "SUM",
-                    Arguments = [new FieldSelectCondition { FieldName = "amount" }],
-                    FilterWhereConditions =
-                    [
-                        new BasicWhereCondition { FieldName = "status", Operator = "=", Value = "open" }
-                    ],
-                    Window = new WindowDefinition
-                    {
-                        PartitionBy = [new FieldGroupByCondition { FieldName = "customer_id" }],
-                        OrderBy = [new FieldOrderByCondition { FieldName = "created_at", Direction = SortDirection.Asc }],
-                        Frame = new WindowFrameDefinition
-                        {
-                            Unit = WindowFrameUnit.Rows,
-                            Start = new WindowFrameBound
-                            {
-                                Kind = WindowFrameBoundKind.Preceding,
-                                Offset = 1
-                            },
-                            End = new WindowFrameBound { Kind = WindowFrameBoundKind.CurrentRow }
-                        }
-                    }
-                }
-            ]
-        };
+        const string sql = "SELECT SUM(amount) FILTER (WHERE status = 'open') OVER (PARTITION BY customer_id ORDER BY created_at ASC ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM orders";
 
         var command = Compile(
-            definition,
+            sql,
             SqlAgentToolType.Postgres,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"),
@@ -118,27 +69,12 @@ public class CoreSqlCompilerTests
     [Fact]
     public void Compile_FilterForUnsupportedProvider_FailsClosed()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "orders",
-            SelectColumns =
-            [
-                new FunctionSelectCondition
-                {
-                    FunctionName = "SUM",
-                    Arguments = [new FieldSelectCondition { FieldName = "amount" }],
-                    FilterWhereConditions =
-                    [
-                        new BasicWhereCondition { FieldName = "status", Operator = "=", Value = "open" }
-                    ]
-                }
-            ]
-        };
+        const string sql = "SELECT SUM(amount) FILTER (WHERE status = 'open') FROM orders";
 
         var ex = Assert.Throws<SqlCompilationException>(() =>
             Compile(
-                definition,
-                SqlAgentToolType.MySQL,
+                sql,
+                SqlAgentToolType.Postgres,
                 SqlAgentToolType.MySQL,
                 new SqlPlanValidationContext("policy-v1"),
                 new SqlExecutionPlanPolicy()));
@@ -152,31 +88,10 @@ public class CoreSqlCompilerTests
     [InlineData(SqlAgentToolType.Sqlite)]
     public void Compile_SetOperationWithOuterTail_LowersAtQueryLevel(SqlAgentToolType provider)
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "active_users",
-            SelectColumns = [new FieldSelectCondition { FieldName = "id" }],
-            CombineConditions =
-            [
-                new CombineCondition
-                {
-                    Query = new QueryDefinition
-                    {
-                        TableName = "archived_users",
-                        SelectColumns = [new FieldSelectCondition { FieldName = "id" }]
-                    }
-                }
-            ],
-            OrderByColumns =
-            [
-                new FieldOrderByCondition { FieldName = "id", Direction = SortDirection.Desc }
-            ],
-            Limit = 10,
-            Offset = 5
-        };
+        const string sql = "SELECT id FROM active_users UNION SELECT id FROM archived_users ORDER BY id DESC LIMIT 10 OFFSET 5";
 
         var command = Compile(
-            definition,
+            sql,
             provider,
             provider,
             new SqlPlanValidationContext("policy-v1"),
@@ -198,15 +113,11 @@ public class CoreSqlCompilerTests
     [Fact]
     public void Compile_WhitelistViolation_CannotReachLowering()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "secrets",
-            SelectColumns = [new FieldSelectCondition { FieldName = "id" }]
-        };
+        const string sql = "SELECT id FROM secrets";
 
         Assert.Throws<UnauthorizedAccessException>(() =>
             Compile(
-                definition,
+                sql,
                 SqlAgentToolType.Postgres,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext(
@@ -216,13 +127,13 @@ public class CoreSqlCompilerTests
     }
 
     private static CompiledSqlCommand Compile(
-        QueryDefinition definition,
+        string sql,
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider,
         SqlPlanValidationContext validationContext,
         SqlExecutionPlanPolicy executionPolicy) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            new ParsedStatement(QueryDefinitionCoreMapper.Map(definition), sourceDialect),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect),
             targetProvider,
             validationContext,
             executionPolicy);

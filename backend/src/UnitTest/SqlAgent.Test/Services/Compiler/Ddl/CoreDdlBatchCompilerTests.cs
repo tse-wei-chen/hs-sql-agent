@@ -1,6 +1,6 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Ddl;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Ddl;
+using HsSqlCore.Compiler.Enums;
 using Xunit;
 
 namespace SqlAgent.Test.Services;

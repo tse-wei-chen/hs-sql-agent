@@ -1,3 +1,4 @@
+using HsSqlAgent.Provider.Abstractions;
 using System.Data.Common;
 using System.Text.Json;
 using Admin.Service.Data.Entites;

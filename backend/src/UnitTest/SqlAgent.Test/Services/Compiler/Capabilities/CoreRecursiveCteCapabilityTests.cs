@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -12,11 +13,11 @@ public sealed class CoreRecursiveCteCapabilityTests
     [Fact]
     public void Parse_WithRecursiveWithoutSelfReference_IsPreservedStructurally()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "WITH RECURSIVE x AS (SELECT 1) SELECT * FROM x",
             SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var cte = Assert.Single(select.Ctes);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var cte = Assert.Single(select.Head.Ctes);
 
         Assert.True(cte.RecursiveScope);
     }
@@ -24,7 +25,7 @@ public sealed class CoreRecursiveCteCapabilityTests
     [Fact]
     public void Compile_RecursiveUnionAllSelfReference_EmitsNativePostgresSemantics()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             RecursiveSql,
             SqlAgentToolType.Postgres);
 
@@ -37,7 +38,7 @@ public sealed class CoreRecursiveCteCapabilityTests
     [Fact]
     public void Compile_RecursiveAnchorCannotReferenceItself()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "WITH RECURSIVE x AS (SELECT id FROM x) SELECT * FROM x",
             SqlAgentToolType.Postgres);
 
@@ -51,7 +52,7 @@ public sealed class CoreRecursiveCteCapabilityTests
     [Fact]
     public void Compile_RecursiveTermRequiresExactlyOneDirectSelfReference()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "WITH RECURSIVE x(n) AS (" +
             "SELECT 1 UNION ALL SELECT a.n + b.n FROM x a JOIN x b ON TRUE" +
             ") SELECT n FROM x",
@@ -79,7 +80,7 @@ public sealed class CoreRecursiveCteCapabilityTests
             + nested + " FROM x WHERE n < 3) SELECT n FROM x";
 
         var command = Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres),
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres),
             SqlAgentToolType.Postgres);
 
         Assert.Contains("WITH RECURSIVE", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -108,7 +109,7 @@ public sealed class CoreRecursiveCteCapabilityTests
             + " UNION ALL SELECT n + 1 FROM x "
             + "WHERE n < 3 AND EXISTS (SELECT 1 FROM x)) SELECT n FROM x";
 
-        var parsed = CoreSqlTextParser.ParseQuery(sql, dialect, profile);
+        var parsed = SqlDocument.ParseQuery(sql, dialect, profile);
         var error = Assert.Throws<SqlCompilationException>(() =>
             Compile(parsed, dialect, profile));
 
@@ -120,7 +121,7 @@ public sealed class CoreRecursiveCteCapabilityTests
     public void Parse_Postgres83RecursiveCte_FailsAtSourceBoundary()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "WITH RECURSIVE x AS (SELECT 1) SELECT * FROM x",
                 SqlAgentToolType.Postgres,
                 Profile(SqlAgentToolType.Postgres, 8, 3)));
@@ -133,7 +134,7 @@ public sealed class CoreRecursiveCteCapabilityTests
     [Fact]
     public void Compile_Postgres83RecursiveTarget_FailsBeforeRender()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "WITH RECURSIVE x AS (SELECT 1) SELECT * FROM x",
             SqlAgentToolType.Postgres);
 
@@ -164,7 +165,7 @@ public sealed class CoreRecursiveCteCapabilityTests
               "SELECT 1 FROM RDB$DATABASE UNION ALL SELECT n + 1 FROM x WHERE n < 3" +
               ") SELECT n FROM x"
             : RecursiveSql;
-        var parsed = CoreSqlTextParser.ParseQuery(sql, provider, profile);
+        var parsed = SqlDocument.ParseQuery(sql, provider, profile);
 
         var command = Compile(parsed, provider, profile);
 
@@ -184,7 +185,7 @@ public sealed class CoreRecursiveCteCapabilityTests
         string minimum)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "WITH RECURSIVE x AS (SELECT 1) SELECT * FROM x",
                 provider,
                 Profile(provider, major, minor, build)));
@@ -202,7 +203,7 @@ public sealed class CoreRecursiveCteCapabilityTests
         SqlAgentToolType provider)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "WITH RECURSIVE x AS (SELECT 1) SELECT * FROM x",
                 provider));
 
@@ -214,7 +215,7 @@ public sealed class CoreRecursiveCteCapabilityTests
     public void Compile_FirebirdRecursiveMemberRequiresUnionAll()
     {
         var profile = Profile(SqlAgentToolType.Firebird, 5, 0, 0);
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "WITH RECURSIVE x(n) AS (" +
             "SELECT 1 FROM RDB$DATABASE UNION SELECT n + 1 FROM x WHERE n < 3" +
             ") SELECT n FROM x",
@@ -233,7 +234,7 @@ public sealed class CoreRecursiveCteCapabilityTests
     public void Compile_MySqlRecursiveAggregate_RemainsOutsidePortableSubset()
     {
         var profile = Profile(SqlAgentToolType.MySQL, 8, 4, 0);
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "WITH RECURSIVE x(n) AS (" +
             "SELECT 1 UNION ALL SELECT SUM(n) FROM x" +
             ") SELECT n FROM x",
@@ -251,7 +252,7 @@ public sealed class CoreRecursiveCteCapabilityTests
     [Fact]
     public void Compile_PostgresRecursiveCteToMySql_FailsAtTargetProof()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "WITH RECURSIVE x AS (SELECT 1) SELECT * FROM x",
             SqlAgentToolType.Postgres);
 
@@ -312,10 +313,10 @@ public sealed class CoreRecursiveCteCapabilityTests
             item => item.Id == "select.recursive_cte");
 
     private static CompiledSqlCommand Compile(
-        ParsedStatement parsed,
+        SqlDocument parsed,
         SqlAgentToolType targetProvider,
         SqlProviderCapabilityProfile? targetProfile = null) =>
-        CoreSqlCompiler.CreateDefault().Compile(
+        SqlCoreFacade.CompileQuery(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("recursive-cte-v1"),

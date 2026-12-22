@@ -1,6 +1,6 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -79,18 +79,18 @@ public sealed class CoreSqlRendererValuesBudgetTests
     [InlineData(SqlAgentToolType.Oracle)]
     public void JoinedDelete_StreamsSourcesInParameterOrder(SqlAgentToolType target)
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users USING " +
             "(SELECT id FROM profiles WHERE id = 11) AS p, " +
             "(SELECT id FROM profiles WHERE id = 22) AS q " +
             "WHERE users.id = p.id AND p.id = q.id AND users.id = 33",
             SqlAgentToolType.Postgres);
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed, target,
             new SqlPlanValidationContext("joined-delete-source-stream-v1"),
             targetProfile: target == SqlAgentToolType.Oracle
                 ? new SqlProviderCapabilityProfile(target, ServerVersion: new Version(26, 0))
-                : null);
+                : null, policy: null, conflictTargetAssurance: null);
         Assert.Equal(new long[] { 11, 22, 33 },
             command.Parameters.Select(p => Convert.ToInt64(p.Value)));
     }

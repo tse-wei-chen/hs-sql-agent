@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -75,13 +76,13 @@ public sealed class CoreFirebirdTimeZoneCastProfileTests
     [Fact]
     public void Compile_SameDialectFirebirdTimeZoneCast_CannotBypassTargetProfile()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT CAST('2026-08-28 00:00:00+00:00' AS TIMESTAMP WITH TIME ZONE)",
             SqlAgentToolType.Firebird,
             FirebirdProfile(4));
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 parsed,
                 SqlAgentToolType.Firebird,
                 new SqlPlanValidationContext("firebird-time-zone-cast-v1"),
@@ -98,17 +99,17 @@ public sealed class CoreFirebirdTimeZoneCastProfileTests
     [Fact]
     public void CompileDml_FirebirdTimeZoneCast_CannotBypassTargetProfile()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE events SET event_time = CAST(CURRENT_TIMESTAMP AS TIMESTAMP WITH TIME ZONE) WHERE id = 1",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Firebird,
                 new SqlPlanValidationContext("firebird-time-zone-cast-v1"),
-                new DmlCompilationPolicy(),
-                targetProfile: null));
+                policy: new DmlCompilationPolicy(),
+                targetProfile: null, conflictTargetAssurance: null));
 
         Assert.Contains(
             "temporal.firebird_time_zone_type",
@@ -121,8 +122,8 @@ public sealed class CoreFirebirdTimeZoneCastProfileTests
         string sql,
         SqlAgentToolType sourceDialect,
         SqlProviderCapabilityProfile? targetProfile) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect),
             SqlAgentToolType.Firebird,
             new SqlPlanValidationContext("firebird-time-zone-cast-v1"),
             new SqlExecutionPlanPolicy(),

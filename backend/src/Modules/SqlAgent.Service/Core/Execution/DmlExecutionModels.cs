@@ -1,5 +1,5 @@
 using System.Collections.Immutable;
-using HsSqlAgent.SqlCore.Core.Pipeline;
+using HsSqlCore.Compiler.Core.Pipeline;
 
 namespace SqlAgent.Service.Core.Execution;
 

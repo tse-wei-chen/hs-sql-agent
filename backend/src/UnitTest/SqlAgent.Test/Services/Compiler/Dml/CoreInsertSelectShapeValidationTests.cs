@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -70,8 +71,8 @@ public class CoreInsertSelectShapeValidationTests
         string sql,
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider) =>
-        CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(sql, sourceDialect),
+        SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"));
 }

@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using HsSqlAgent.SqlCore.Core.Compilation;
+using HsSqlCore.Compiler.Core.Compilation;
 
 namespace HsSqlAgent.Server.Services;
 

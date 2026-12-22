@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -147,8 +148,8 @@ public class CoreInsertSelectCteCompatibilityTests
     private static CompiledSqlCommand Compile(
         string sql,
         SqlAgentToolType targetProvider = SqlAgentToolType.Postgres) =>
-        CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres),
+        SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"));
 }

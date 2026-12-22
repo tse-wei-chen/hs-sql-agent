@@ -1,9 +1,9 @@
 using System;
 using System.Linq;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Catalog;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Script;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Catalog;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Script;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -132,7 +132,7 @@ public sealed class SqlCoreProceduralIntentTests
     {
         // This is not an implicit PSQL variable binding feature:
         // the script lexer and execution compiler still reject :variables.
-        Assert.Throws<HsSqlAgent.SqlCore.SqlParsing.SqlParseException>(() =>
+        Assert.Throws<HsSqlCore.Compiler.SqlParsing.SqlParseException>(() =>
             Analyze("EXECUTE BLOCK AS BEGIN SELECT 1 INTO :id; END;",
                 SqlAgentToolType.Firebird));
     }

@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -38,8 +39,8 @@ public sealed class CoreScalarBooleanCapabilityContractTests
     public void Compile_BooleanProjection_SupportedTargets_RemainAccepted(
         SqlAgentToolType targetProvider)
     {
-        var command = CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(
+        var command = SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(
                 "SELECT id = 1 FROM users",
                 SqlAgentToolType.Postgres),
             targetProvider,
@@ -56,8 +57,8 @@ public sealed class CoreScalarBooleanCapabilityContractTests
         SqlAgentToolType targetProvider)
     {
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
-                CoreSqlTextParser.ParseQuery(
+            SqlCoreFacade.CompileQuery(
+                SqlDocument.ParseQuery(
                     "SELECT id = 1 FROM users",
                     SqlAgentToolType.Postgres),
                 targetProvider,

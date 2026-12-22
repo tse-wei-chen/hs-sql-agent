@@ -1,9 +1,8 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Ast;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Models;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Models;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -20,7 +19,7 @@ public sealed class PostgresNativeCapabilityGrammarMatrixTests
 
     private sealed record OrderingShape(
         string Sql,
-        NullOrderingKind Expected);
+        S.NullOrdering Expected);
 
     private sealed record FetchShape(
         string Sql,
@@ -80,17 +79,17 @@ public sealed class PostgresNativeCapabilityGrammarMatrixTests
             "default-null-order",
             new OrderingShape(
                 "",
-                NullOrderingKind.Default)),
+                S.NullOrdering.Default)),
         new(
             "nulls-first",
             new OrderingShape(
                 " NULLS FIRST",
-                NullOrderingKind.First)),
+                S.NullOrdering.NullsFirst)),
         new(
             "nulls-last",
             new OrderingShape(
                 " NULLS LAST",
-                NullOrderingKind.Last))
+                S.NullOrdering.NullsLast))
     ];
 
     private static readonly GrammarVariant<FetchShape>[] FetchShapes =
@@ -176,40 +175,39 @@ public sealed class PostgresNativeCapabilityGrammarMatrixTests
         string sql,
         bool expectedDistinctOn,
         string? lateralRenderedMarker,
-        NullOrderingKind expectedNullOrdering,
+        S.NullOrdering expectedNullOrdering,
         bool expectedFetchWithTies)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             sql,
             SqlAgentToolType.Postgres,
             Profile);
         var native = NativeSelect(
-            parsed.Statement,
+            parsed.Syntax,
             placement);
 
-        Assert.Equal(expectedDistinctOn, !native.DistinctOn.IsDefaultOrEmpty);
+        Assert.Equal(expectedDistinctOn, native.Head.DistinctOn is not null);
         Assert.Equal(
             expectedDistinctOn ? 1 : 0,
-            native.DistinctOn.Length);
+            native.Head.DistinctOn?.Value.Length ?? 0);
 
         var order = Assert.Single(native.OrderBy);
         Assert.Equal(expectedNullOrdering, order.NullOrdering);
         Assert.Equal(expectedFetchWithTies, native.FetchWithTies);
 
         if (expectedFetchWithTies)
-            Assert.Equal(5, native.Limit);
+            Assert.Equal(5, native.Limit?.Value.Value);
         else
-            Assert.False(native.Limit.HasValue);
+            Assert.False(native.Limit is not null);
 
         if (lateralRenderedMarker is null)
         {
-            Assert.Empty(native.Joins);
+            Assert.Empty(native.Head.Joins);
         }
         else
         {
-            var join = Assert.Single(native.Joins);
-            var derived = Assert.IsType<DerivedTableSource>(join.Source);
-            Assert.True(derived.IsLateral, name);
+            var join = Assert.Single(native.Head.Joins);
+            Assert.IsType<S.TableSource.LateralDerivedTable>(join.Source);
         }
 
         var facts = SqlCoreInspection.GetQueryFacts(parsed);
@@ -246,10 +244,10 @@ public sealed class PostgresNativeCapabilityGrammarMatrixTests
                 command.Sql,
                 StringComparison.OrdinalIgnoreCase);
 
-        if (expectedNullOrdering == NullOrderingKind.First)
+        if (expectedNullOrdering == S.NullOrdering.NullsFirst)
             Assert.Contains("NULLS FIRST", command.Sql, StringComparison.OrdinalIgnoreCase);
 
-        if (expectedNullOrdering == NullOrderingKind.Last)
+        if (expectedNullOrdering == S.NullOrdering.NullsLast)
             Assert.Contains("NULLS LAST", command.Sql, StringComparison.OrdinalIgnoreCase);
 
         if (expectedFetchWithTies)
@@ -264,15 +262,15 @@ public sealed class PostgresNativeCapabilityGrammarMatrixTests
         }
     }
 
-    private static SelectStatement NativeSelect(
-        SqlStatement statement,
+    private static S.Query NativeSelect(
+        S.Statement statement,
         string placement)
     {
-        var root = Assert.IsType<SelectStatement>(statement);
+        var root = Assert.IsType<S.Statement.QueryStatement>(statement).Item;
         if (placement == "root")
             return root;
 
-        var cte = Assert.Single(root.Ctes);
-        return Assert.IsType<SelectStatement>(cte.Query);
+        var cte = Assert.Single(root.Head.Ctes);
+        return cte.Query;
     }
 }

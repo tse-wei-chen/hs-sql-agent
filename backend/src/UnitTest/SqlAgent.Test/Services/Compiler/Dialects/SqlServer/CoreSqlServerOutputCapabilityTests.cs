@@ -1,8 +1,9 @@
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Models;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Models;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -21,8 +22,8 @@ public sealed class CoreSqlServerOutputCapabilityTests
         string sql,
         string outputFragment)
     {
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer);
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer);
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MsSqlServer,
             Context("users", operation));
@@ -35,12 +36,12 @@ public sealed class CoreSqlServerOutputCapabilityTests
     [Fact]
     public void Compile_Output_WithoutNoTriggerAssurance_FailsTargetCapability()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET name = 'Alice' OUTPUT INSERTED.id WHERE id = 1",
             SqlAgentToolType.MsSqlServer);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.MsSqlServer,
                 new SqlPlanValidationContext("sqlserver-output-missing-assurance-v1")));
@@ -57,12 +58,12 @@ public sealed class CoreSqlServerOutputCapabilityTests
         string assuredTable,
         DmlOperation assuredOperation)
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET name = 'Alice' OUTPUT INSERTED.id WHERE id = 1",
             SqlAgentToolType.MsSqlServer);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.MsSqlServer,
                 Context(assuredTable, assuredOperation)));
@@ -80,7 +81,7 @@ public sealed class CoreSqlServerOutputCapabilityTests
         string expectedImage)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer));
+            SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer));
 
         Assert.Contains("OUTPUT", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(expectedImage, error.Message, StringComparison.OrdinalIgnoreCase);
@@ -90,7 +91,7 @@ public sealed class CoreSqlServerOutputCapabilityTests
     public void Parse_SqlServerReturningSpelling_FailsClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "DELETE FROM users WHERE id = 1 RETURNING id",
                 SqlAgentToolType.MsSqlServer));
 
@@ -102,7 +103,7 @@ public sealed class CoreSqlServerOutputCapabilityTests
     public void Parse_OutputRichExpression_RemainsFailClosed()
     {
         Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "UPDATE users SET id = 2 OUTPUT INSERTED.id + 1 WHERE id = 1",
                 SqlAgentToolType.MsSqlServer));
     }
@@ -110,23 +111,23 @@ public sealed class CoreSqlServerOutputCapabilityTests
     [Fact]
     public void Compile_OutputCrossProvider_RemainsNativeOnly()
     {
-        var sqlServer = CoreSqlTextParser.ParseDml(
+        var sqlServer = SqlDocument.ParseDml(
             "DELETE FROM users OUTPUT DELETED.id WHERE id = 1",
             SqlAgentToolType.MsSqlServer);
 
         var toPostgres = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 sqlServer,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("sqlserver-output-cross-v1")));
         Assert.Contains("native-only", toPostgres.Message, StringComparison.OrdinalIgnoreCase);
 
-        var postgres = CoreSqlTextParser.ParseDml(
+        var postgres = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 1 RETURNING id",
             SqlAgentToolType.Postgres);
 
         var toSqlServer = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 postgres,
                 SqlAgentToolType.MsSqlServer,
                 Context("users", DmlOperation.Delete)));

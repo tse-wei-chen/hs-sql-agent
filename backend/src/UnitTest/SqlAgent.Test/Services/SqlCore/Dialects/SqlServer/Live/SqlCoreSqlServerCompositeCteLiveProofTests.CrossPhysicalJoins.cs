@@ -1,12 +1,12 @@
 using System.Collections.Immutable;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
 using HsSqlAgent.Provider.Abstractions;
 using SqlAgent.Service.Core.Execution;
 using System.Data.Common;
 using Moq;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Microsoft.Data.SqlClient;
 using Xunit;
 
@@ -212,7 +212,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                     ? " AND " + cte + ".a = j.j1 AND " + cte + ".b = j.j2"
                       + " AND j.extra = 5"
                     : "");
-            var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer, profile);
+            var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer, profile);
             var compiled = SqlCoreFacade.CompileDml(parsed, SqlAgentToolType.MsSqlServer,
                 context, new DmlCompilationPolicy(), profile, null);
             Assert.StartsWith("WITH ", compiled.Sql, StringComparison.OrdinalIgnoreCase);
@@ -239,7 +239,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                 {
                     Assert.NotEqual(sql, invalid);
                     Assert.ThrowsAny<Exception>(() => SqlCoreFacade.CompileDml(
-                        CoreSqlTextParser.ParseDml(invalid, SqlAgentToolType.MsSqlServer, profile),
+                        SqlDocument.ParseDml(invalid, SqlAgentToolType.MsSqlServer, profile),
                         SqlAgentToolType.MsSqlServer, context,
                         new DmlCompilationPolicy(), profile, null));
                 }
@@ -255,7 +255,7 @@ public sealed partial class SqlCoreSqlServerCompositeCteLiveProofTests
                 sql.Replace("j.j2", "CAST(j.j2 AS BIGINT)", StringComparison.Ordinal)
             })
                     Assert.Throws<SqlCompilationException>(() => SqlCoreFacade.CompileDml(
-                        CoreSqlTextParser.ParseDml(invalid, SqlAgentToolType.MsSqlServer, profile),
+                        SqlDocument.ParseDml(invalid, SqlAgentToolType.MsSqlServer, profile),
                         SqlAgentToolType.MsSqlServer, context,
                         new DmlCompilationPolicy(), profile, null));
 

@@ -1,5 +1,5 @@
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlTranslation.DateFormats;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlTranslation.DateFormats;
 using Xunit;
 
 namespace SqlAgent.Test.Services;

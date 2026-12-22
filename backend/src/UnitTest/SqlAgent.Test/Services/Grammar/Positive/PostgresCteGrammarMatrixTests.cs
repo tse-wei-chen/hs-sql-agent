@@ -1,11 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Ast;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -77,10 +76,10 @@ public sealed class PostgresCteGrammarMatrixTests
         string expectedTablesCsv,
         int projectionWidth)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres);
-        var root = Head(parsed.Statement);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
+        var root = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
 
-        AssertRootShape(parsed.Statement, root, rootShape, projectionWidth);
+        AssertRootShape(parsed.Syntax, root, rootShape, projectionWidth);
         var effectiveBody = EffectiveBody(root, rootShape);
         AssertBodyShape(effectiveBody, bodyShape);
 
@@ -139,190 +138,156 @@ public sealed class PostgresCteGrammarMatrixTests
                 .Append(extra)
                 .Distinct(StringComparer.OrdinalIgnoreCase));
 
-    private static SelectStatement Head(SqlStatement statement) =>
-        statement switch
-        {
-            SelectStatement select => select,
-            QueryStatement query => query.Head,
-            _ => throw new Xunit.Sdk.XunitException(
-                $"Expected query/select AST, got {statement.GetType().Name}.")
-        };
-
-    private static SqlStatement EffectiveBody(SelectStatement root, string rootShape)
+    private static S.Query EffectiveBody(S.Query root, string rootShape)
     {
         var outer = rootShape == "multiple"
-            ? root.Ctes[0]
-            : Assert.Single(root.Ctes);
+            ? root.Head.Ctes[0]
+            : Assert.Single(root.Head.Ctes);
 
         if (rootShape != "nested-cte")
             return outer.Query;
 
-        var nestedHead = Head(outer.Query);
-        var inner = Assert.Single(nestedHead.Ctes);
+        var nestedHead = outer.Query;
+        var inner = Assert.Single(nestedHead.Head.Ctes);
         return inner.Query;
     }
 
     private static void AssertRootShape(
-        SqlStatement statement,
-        SelectStatement root,
+        S.Statement statement,
+        S.Query root,
         string rootShape,
         int projectionWidth)
     {
         switch (rootShape)
         {
             case "simple":
-                Assert.Single(root.Ctes);
+                Assert.Single(root.Head.Ctes);
                 break;
             case "column-alias":
-                Assert.Single(root.Ctes);
-                Assert.Equal(projectionWidth, root.Ctes[0].ColumnAliases.Length);
+                Assert.Single(root.Head.Ctes);
+                Assert.Equal(projectionWidth, root.Head.Ctes[0].ColumnAliases.Length);
                 break;
             case "multiple":
-                Assert.Equal(2, root.Ctes.Length);
+                Assert.Equal(2, root.Head.Ctes.Length);
                 break;
             case "root-union":
-                Assert.Single(root.Ctes);
-                var setQuery = Assert.IsType<QueryStatement>(statement);
+                Assert.Single(root.Head.Ctes);
+                var setQuery = Assert.IsType<S.Statement.QueryStatement>(statement).Item;
                 Assert.Single(setQuery.SetOperations);
-                Assert.Equal(SetOperationKind.UnionAll, setQuery.SetOperations[0].Kind);
+                Assert.Equal(S.SetOperator.UnionAll, setQuery.SetOperations[0].Operator);
                 break;
             case "nested-cte":
-                Assert.Single(root.Ctes);
-                Assert.Single(Head(root.Ctes[0].Query).Ctes);
+                Assert.Single(root.Head.Ctes);
+                Assert.Single(root.Head.Ctes[0].Query.Head.Ctes);
                 break;
             case "subquery-reference":
-                Assert.Single(root.Ctes);
-                Assert.IsType<DerivedTableSource>(root.From);
+                Assert.Single(root.Head.Ctes);
+                Assert.IsType<S.TableSource.DerivedTable>(root.Head.From.Value);
                 break;
             case "physical-table-join":
-                Assert.Single(root.Ctes);
-                Assert.Single(root.Joins);
-                Assert.NotNull(root.Joins[0].Predicate);
+                Assert.Single(root.Head.Ctes);
+                Assert.Single(root.Head.Joins);
+                Assert.NotNull(root.Head.Joins[0].Predicate);
                 break;
             case "quoted-identifier":
-                Assert.Single(root.Ctes);
-                var part = Assert.Single(root.Ctes[0].Name.Parts);
+                Assert.Single(root.Head.Ctes);
+                var part = root.Head.Ctes[0].Name;
                 Assert.True(part.WasQuoted);
                 Assert.Equal("CaseCte", part.Value);
                 break;
             case "root-order-limit":
-                Assert.Single(root.Ctes);
+                Assert.Single(root.Head.Ctes);
                 Assert.NotEmpty(root.OrderBy);
-                Assert.Equal(3, root.Limit);
-                Assert.Equal(1, root.Offset);
+                Assert.Equal(3, root.Limit.Value.Value);
+                Assert.Equal(1, root.Offset.Value.Value);
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(rootShape), rootShape, null);
         }
     }
 
-    private static void AssertBodyShape(SqlStatement body, string bodyShape)
+    private static void AssertBodyShape(S.Query body, string bodyShape)
     {
-        var head = Head(body);
+        var head = body;
 
         switch (bodyShape)
         {
             case "plain":
-                Assert.NotNull(head.From);
+                Assert.NotNull(head.Head.From);
                 break;
             case "where-ilike":
-                Assert.NotNull(head.Where);
+                Assert.NotNull(head.Head.Where);
                 break;
             case "join-on":
-                Assert.Single(head.Joins);
-                Assert.NotNull(head.Joins[0].Predicate);
-                Assert.True(head.Joins[0].UsingColumns.IsDefaultOrEmpty);
+                Assert.Single(head.Head.Joins);
+                Assert.NotNull(head.Head.Joins[0].Predicate);
+                Assert.Null(head.Head.Joins[0].UsingColumns);
                 break;
             case "join-using":
-                Assert.Single(head.Joins);
-                Assert.Null(head.Joins[0].Predicate);
-                Assert.Single(head.Joins[0].UsingColumns);
+                Assert.Single(head.Head.Joins);
+                Assert.Null(head.Head.Joins[0].Predicate);
+                Assert.Single(head.Head.Joins[0].UsingColumns.Value);
                 break;
             case "group-having":
-                Assert.NotEmpty(head.GroupBy);
-                Assert.NotNull(head.Having);
+                Assert.NotEmpty(head.Head.GroupBy);
+                Assert.NotNull(head.Head.Having);
                 break;
             case "window":
-                Assert.Contains(head.Select, item => ContainsNode<WindowedExpr>(item.Expression));
+                Assert.Contains(head.Head.Projection, item => ContainsNode<S.Expr.Windowed>(item.Expression));
                 break;
             case "filter":
-                Assert.Contains(head.Select, item => ContainsNode<FilterExpr>(item.Expression));
+                Assert.Contains(head.Head.Projection, item => ContainsNode<S.Expr.FilteredAggregate>(item.Expression));
                 break;
             case "subquery":
-                Assert.True(ContainsNode<SubqueryExpr>(head.Where));
+                Assert.True(ContainsNode<S.Expr.InSubquery>(head.Head.Where.Value));
                 break;
             case "set-operation":
-                var setQuery = Assert.IsType<QueryStatement>(body);
+                var setQuery = body;
                 Assert.Single(setQuery.SetOperations);
-                Assert.Equal(SetOperationKind.Union, setQuery.SetOperations[0].Kind);
+                Assert.Equal(S.SetOperator.Union, setQuery.SetOperations[0].Operator);
                 break;
             case "order-limit-offset":
-                Assert.True(HasOrder(body));
-                Assert.Equal(10, Limit(body));
-                Assert.Equal(1, Offset(body));
+                Assert.NotEmpty(body.OrderBy);
+                Assert.Equal(10, body.Limit.Value.Value);
+                Assert.Equal(1, body.Offset.Value.Value);
                 break;
             case "postfix-cast":
-                Assert.True(ContainsNode<CastExpr>(head.Where));
+                Assert.True(ContainsNode<S.Expr.Cast>(head.Head.Where.Value));
                 break;
             case "interval":
-                Assert.True(ContainsNode<IntervalExpr>(head.Where));
+                Assert.True(ContainsNode<S.Expr.Interval>(head.Head.Where.Value));
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(bodyShape), bodyShape, null);
         }
     }
 
-    private static bool HasOrder(SqlStatement statement) =>
-        statement switch
-        {
-            SelectStatement select => !select.OrderBy.IsDefaultOrEmpty,
-            QueryStatement query => !query.OrderBy.IsDefaultOrEmpty || !query.Head.OrderBy.IsDefaultOrEmpty,
-            _ => false
-        };
-
-    private static int? Limit(SqlStatement statement) =>
-        statement switch
-        {
-            SelectStatement select => select.Limit,
-            QueryStatement query when query.Limit.HasValue => query.Limit,
-            QueryStatement query => query.Head.Limit,
-            _ => null
-        };
-
-    private static int? Offset(SqlStatement statement) =>
-        statement switch
-        {
-            SelectStatement select => select.Offset,
-            QueryStatement query when query.Offset.HasValue => query.Offset,
-            QueryStatement query => query.Head.Offset,
-            _ => null
-        };
-
-    private static bool ContainsNode<T>(SqlExpr? expression)
-        where T : SqlExpr
+    private static bool ContainsNode<T>(S.Expr? expression)
+        where T : S.Expr
     {
         if (expression is null)
             return false;
+        expression = expression.Unwrapped;
         if (expression is T)
             return true;
 
         return expression switch
         {
-            UnaryExpr unary => ContainsNode<T>(unary.Operand),
-            BinaryExpr binary => ContainsNode<T>(binary.Left) || ContainsNode<T>(binary.Right),
-            FunctionCallExpr function => function.Arguments.Any(ContainsNode<T>),
-            FilterExpr filter => ContainsNode<T>(filter.Expression) || ContainsNode<T>(filter.Predicate),
-            WindowedExpr windowed when windowed.Window is not null =>
-                ContainsNode<T>(windowed.Expression)
-                || windowed.Window.PartitionBy.Any(ContainsNode<T>)
-                || windowed.Window.OrderBy.Any(item => ContainsNode<T>(item.Expression)),
-            CastExpr cast => ContainsNode<T>(cast.Expression),
-            ExtractExpr extract => ContainsNode<T>(extract.Expression),
-            InExpr @in => ContainsNode<T>(@in.Value) || @in.Items.Any(ContainsNode<T>),
-            BetweenExpr between => ContainsNode<T>(between.Value)
-                || ContainsNode<T>(between.Lower)
-                || ContainsNode<T>(between.Upper),
-            IsNullExpr isNull => ContainsNode<T>(isNull.Value),
+            S.Expr.Unary unary => ContainsNode<T>(unary.Item2),
+            S.Expr.Binary binary => ContainsNode<T>(binary.Item2) || ContainsNode<T>(binary.Item3),
+            S.Expr.FunctionCall function => function.Item.Arguments.Any(ContainsNode<T>),
+            S.Expr.FilteredAggregate filter => ContainsNode<T>(filter.Item1) || ContainsNode<T>(filter.Item2),
+            S.Expr.Windowed windowed when windowed.Item2 is not null =>
+                ContainsNode<T>(windowed.Item1)
+                || windowed.Item2.PartitionBy.Any(ContainsNode<T>)
+                || windowed.Item2.OrderBy.Any(item => ContainsNode<T>(item.Expression)),
+            S.Expr.Cast cast => ContainsNode<T>(cast.Item1),
+            S.Expr.Extract extract => ContainsNode<T>(extract.Item2),
+            S.Expr.InList @in => ContainsNode<T>(@in.Item1) || @in.Item2.Items.Any(ContainsNode<T>),
+            S.Expr.Between between => ContainsNode<T>(between.Item1)
+                || ContainsNode<T>(between.Item2)
+                || ContainsNode<T>(between.Item3),
+            S.Expr.IsNull isNull => ContainsNode<T>(isNull.Item1),
             _ => false
         };
     }

@@ -1,9 +1,10 @@
+using SqlAgent.Service.Factories;
 using Admin.Service.Data;
 using Admin.Service.Data.Entites;
 using Admin.Service.Models;
 using Common.Interfaces;
 using HsSqlAgent.Server.Background;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler.Models;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;

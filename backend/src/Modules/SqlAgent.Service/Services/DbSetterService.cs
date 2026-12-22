@@ -1,3 +1,4 @@
+using HsSqlAgent.Provider.Abstractions;
 using System.Data.Common;
 using SqlAgent.Service.Interfaces;
 using SqlAgent.Service.Factories;

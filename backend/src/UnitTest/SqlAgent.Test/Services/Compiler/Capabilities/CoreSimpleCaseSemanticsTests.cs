@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using System.Collections.Immutable;
 using Xunit;
 
@@ -8,15 +9,14 @@ public class CoreSimpleCaseSemanticsTests
     [Fact]
     public void Parse_SimpleCaseWithFunctionOperand_UsesFirstClassNode()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT CASE ABS(id) WHEN 1 THEN 'one' ELSE 'other' END FROM users",
             SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
 
-        var simple = Assert.IsType<SimpleCaseExpr>(Assert.Single(select.Select).Expression);
-        var comparison = Assert.IsType<BinaryExpr>(Assert.Single(simple.Branches).Condition);
-        Assert.Equal("=", comparison.Operator);
-        Assert.IsType<FunctionCallExpr>(comparison.Left);
+        var simple = Assert.IsType<S.Expr.SimpleCase>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
+        Assert.True(simple.Item1.Unwrapped.IsFunctionCall);
+        Assert.True(Assert.Single(simple.Item2.Items).Match.Unwrapped.IsLiteral);
     }
 
     [Fact]
@@ -48,96 +48,49 @@ public class CoreSimpleCaseSemanticsTests
     [Fact]
     public void Compile_DmlSimpleCaseFunctionOperand_IsEmittedOnce()
     {
-        var command = CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(
+        var command = SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(
                 "DELETE FROM orders WHERE CASE ABS(id) " +
                 "WHEN 1 THEN TRUE WHEN 2 THEN FALSE ELSE FALSE END",
                 SqlAgentToolType.Postgres),
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"),
-            new DmlCompilationPolicy());
+            policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null);
 
         Assert.Contains("CASE ABS(", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(1, CountOccurrences(command.Sql, "ABS(", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
-    public void Compile_MalformedSimpleCaseWithDifferentBranchOperand_FailsClosed()
+    public void Parse_SimpleCaseBranchesShareOneImmutableOperand()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT CASE id WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'other' END FROM users",
             SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var projection = Assert.Single(select.Select);
-        var simple = Assert.IsType<SimpleCaseExpr>(projection.Expression);
-        var branches = simple.Branches.ToArray();
-        var second = Assert.IsType<BinaryExpr>(branches[1].Condition);
-        branches[1] = new CaseBranch(
-            new BinaryExpr(
-                new ColumnExpr(
-                    SqlIdentifier.Unquoted("other_id", SourceSpan.Unknown),
-                    SourceSpan.Unknown),
-                second.Operator,
-                second.Right,
-                second.Span,
-                second.LikeEscape),
-            branches[1].Value);
-
-        var malformedSimple = new SimpleCaseExpr(
-            branches.ToImmutableArray(),
-            simple.ElseExpression,
-            simple.Span);
-        var malformedProjection = new SelectItem(
-            malformedSimple,
-            projection.Alias,
-            projection.Span);
-        var malformedSelect = new SelectStatement(
-            select.Ctes,
-            select.Distinct,
-            [malformedProjection],
-            select.From,
-            select.Joins,
-            select.Where,
-            select.GroupBy,
-            select.Having,
-            select.OrderBy,
-            select.Limit,
-            select.Offset,
-            select.Span);
-        parsed.Statement = malformedSelect;
-        parsed.EnforceSourceDialectSyntax = false;
-        var malformed = parsed;
-
-        var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
-                malformed,
-                SqlAgentToolType.Postgres,
-                new SqlPlanValidationContext(
-                    "simple-case-native-v1",
-                    new HashSet<string>(
-                        ["users"],
-                        StringComparer.OrdinalIgnoreCase)),
-                new SqlExecutionPlanPolicy()));
-
-        Assert.Contains("Simple CASE", error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("canonical operand", error.Message, StringComparison.OrdinalIgnoreCase);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var projection = Assert.Single(select.Head.Projection);
+        var simple = Assert.IsType<S.Expr.SimpleCase>(projection.Expression.Unwrapped);
+        Assert.True(simple.Item1.Unwrapped.IsColumn);
+        Assert.Equal(2, simple.Item2.Items.Length);
+        Assert.All(simple.Item2.Items, branch => Assert.True(branch.Match.Unwrapped.IsLiteral));
+        Assert.False(typeof(S.Expr.SimpleCase).GetProperty(nameof(simple.Item1))!.CanWrite);
     }
 
     [Fact]
     public void Parse_SearchedCase_RemainsSearchedCase()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT CASE WHEN id = 1 THEN 'one' ELSE 'other' END FROM users",
             SqlAgentToolType.Postgres);
-        var expression = Assert.Single(Assert.IsType<SelectStatement>(parsed.Statement).Select).Expression;
+        var expression = Assert.Single(Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item.Head.Projection).Expression;
 
-        Assert.IsType<CaseExpr>(expression);
-        Assert.IsNotType<SimpleCaseExpr>(expression);
+        Assert.True(expression.Unwrapped.IsSearchedCase);
+        Assert.False(expression.Unwrapped.IsSimpleCase);
     }
 
     private static CompiledSqlCommand CompileQuery(string sql, params string[] tables) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres),
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext(
                 "policy-v1",

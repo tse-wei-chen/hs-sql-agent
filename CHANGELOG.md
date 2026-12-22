@@ -2,7 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
-## [3.3.1] - Unreleased
+## [4.0.0] - Unreleased
+
+### Breaking API migration
+
+- Upgrade the independent `HsSqlCore.Compiler` dependency to 0.4.0. Its public namespaces change from `HsSqlAgent.SqlCore` to `HsSqlCore.Compiler`; the CLR assembly name remains unchanged. Recompile consumers of Agent/provider APIs that expose these types and migrate removed mutable query and host DTO contracts using the [Core 0.4.0 migration guide](https://github.com/tse-wei-chen/hs-sql-core/blob/v0.4.0/src/HsSqlCore.Compiler/README.md).
+- Retire Agent's obsolete Core v3 ABI workflow, benchmark mode and duplicated baseline suite. Core owns its compiler API compatibility from the 0.4.0 document API baseline. Agent retains package-consumer, provider, authorization, runtime and security validation.
+- This is a major Agent release because existing provider CLR signatures change. The published 3.0.0 Agent baseline remains historical; advance the package ABI baseline to the published 4.0.0 packages after release, before accepting a subsequent 4.x version. Reissue pending approvals rather than reusing compiler evidence across the upgrade.
+
+### Admin session
 
 - Initialize built-in Admin identity, roles and permissions once per app load. Sign-in fills Pinia directly and subsequent page changes reuse it. The server continues to authorize each protected API request.
 

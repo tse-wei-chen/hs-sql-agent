@@ -1,11 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -53,7 +53,7 @@ public sealed class SqlCoreSchemaTypeDiagnosticSpanTests
         Assert.Equal(SqlDiagnosticStage.SemanticValidation, ex.Diagnostic.Stage);
         Assert.Equal(SqlDiagnosticCategory.Semantic, ex.Diagnostic.Category);
         var span = Assert.IsType<SqlDiagnosticSpan>(ex.Diagnostic.Span);
-        Assert.True(span.Length > 0, "Type diagnostic must have a positive SourceSpan.");
+        Assert.True(span.Length > 0, "Type diagnostic must have a positive S.Span.");
         Assert.InRange(span.Start, 0, sql.Length - 1);
         Assert.True(span.End <= sql.Length);
         Assert.Contains(expression, sql.Substring(span.Start, span.Length), StringComparison.OrdinalIgnoreCase);

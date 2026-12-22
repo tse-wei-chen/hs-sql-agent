@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,11 +8,11 @@ public sealed class CoreDmlReturningPredicateExpressionTests
     [Fact]
     public void Compile_PostgresTopLevelComparisonReturning_ParameterizesPredicateLiteral()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 9 RETURNING id = 9 AS matched",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -25,11 +26,11 @@ public sealed class CoreDmlReturningPredicateExpressionTests
     [Fact]
     public void Compile_PostgresTopLevelFiniteInReturning_ParameterizesAllItems()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 9 RETURNING id IN (1, 2, 3) AS small_id",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -42,11 +43,11 @@ public sealed class CoreDmlReturningPredicateExpressionTests
     [Fact]
     public void Compile_PostgresTopLevelLikeReturning_ParameterizesPatternLiteral()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 9 RETURNING name LIKE 'a%' AS matches_name",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));

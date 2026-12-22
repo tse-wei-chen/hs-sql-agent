@@ -2,17 +2,16 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Security.Cryptography;
 using System.Text;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Catalog;
-using HsSqlAgent.SqlCore.Script;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Catalog;
+using HsSqlCore.Compiler.Script;
+using HsSqlCore.Compiler.Models;
 using Microsoft.FSharp.Core;
 using System.Reflection;
 
-if (SqlCoreV3Baseline.TryRun(args)) return;
 if (SqlCoreCapabilityStackProbe.TryRun(args)) return;
 if (SqlCoreDepthProbe.TryRun(args)) return;
 
@@ -112,7 +111,7 @@ if (args.Contains("--catalog-lookup", StringComparer.Ordinal))
     var lookupOptions = BenchmarkOptions.Parse(
         args.Where(arg => arg != "--catalog-lookup").ToArray());
     var module = typeof(SqlCoreFacade).Assembly.GetType(
-        "HsSqlAgent.SqlCore.Rewrite.RewriteCatalogModel", throwOnError: true)!;
+        "HsSqlCore.Compiler.Rewrite.RewriteCatalogModel", throwOnError: true)!;
     var method = module.GetMethod("lookup",
         BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
     var lookup = method.CreateDelegate<

@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using Admin.Service.Models;
 using HsSqlAgent.Provider.Sqlite;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler.SqlParsing;
 using Microsoft.Data.Sqlite;
 using SqlAgent.Service.Core.Execution;
 using Xunit;

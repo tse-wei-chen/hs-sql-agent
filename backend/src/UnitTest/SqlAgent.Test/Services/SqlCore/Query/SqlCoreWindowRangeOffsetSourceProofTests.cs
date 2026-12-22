@@ -1,5 +1,5 @@
 using System.Data.Common;
-using HsSqlAgent.SqlCore;
+using HsSqlCore.Compiler;
 using Microsoft.Data.Sqlite;
 using Npgsql;
 using Xunit;
@@ -28,7 +28,7 @@ public sealed class SqlCoreWindowRangeOffsetSourceProofTests
     public void SqlServerSource_NumericRangeOffsetsAreRejectedAtSource(string frame)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(Query(frame), SqlAgentToolType.MsSqlServer));
+            SqlDocument.ParseQuery(Query(frame), SqlAgentToolType.MsSqlServer));
         Assert.Contains("window.range_offset", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -48,49 +48,16 @@ public sealed class SqlCoreWindowRangeOffsetSourceProofTests
     [InlineData("RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING")]
     public void SqlServerSource_ProvenRowsAndRangeShapesRemainAccepted(string frame)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(Query(frame), SqlAgentToolType.MsSqlServer);
-        Assert.NotNull(parsed.Statement);
+        var parsed = SqlDocument.ParseQuery(Query(frame), SqlAgentToolType.MsSqlServer);
+        Assert.NotNull(parsed.Syntax);
     }
 
     [Fact]
-    public void StructuredSqlServerSource_CannotBypassRangeOffsetProof()
+    public void ProfiledSqlServerSource_RejectsRangeOffsetBeforeDocumentCreation()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = TableName,
-            SelectColumns =
-            [
-                new FunctionSelectCondition
-                {
-                    FunctionName = "SUM",
-                    Arguments = [new FieldSelectCondition { FieldName = "amount" }],
-                    Window = new WindowDefinition
-                    {
-                        OrderBy = [new FieldOrderByCondition { FieldName = "grp", Direction = SortDirection.Asc }],
-                        Frame = new WindowFrameDefinition
-                        {
-                            Unit = WindowFrameUnit.Range,
-                            Start = new WindowFrameBound
-                            {
-                                Kind = WindowFrameBoundKind.Preceding,
-                                Offset = 1
-                            },
-                            End = new WindowFrameBound { Kind = WindowFrameBoundKind.CurrentRow }
-                        }
-                    }
-                }
-            ]
-        };
-
-        var statement = new ParsedStatement(
-            QueryDefinitionCoreMapper.Map(definition),
-            SqlAgentToolType.MsSqlServer);
-        var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
-                statement,
-                SqlAgentToolType.Postgres,
-                new SqlPlanValidationContext("g10-structured-range-source-proof"),
-                new SqlExecutionPlanPolicy()));
+        var profile = new SqlProviderCapabilityProfile(SqlAgentToolType.MsSqlServer, new Version(16, 0), 160);
+        var error = Assert.Throws<SqlParseException>(() =>
+            SqlDocument.ParseQuery(Query("RANGE BETWEEN 1 PRECEDING AND CURRENT ROW"), SqlAgentToolType.MsSqlServer, profile));
         Assert.Contains("window.range_offset", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 

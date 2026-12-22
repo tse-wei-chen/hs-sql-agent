@@ -1,1 +1,1 @@
-global using HsSqlAgent.SqlCore.Models;
+global using HsSqlCore.Compiler.Models;

@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,15 +8,10 @@ public class SqlAstBindingContractTests
     [Fact]
     public void Binding_QualifiedColumn_ResolvesAliasAndFacts()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "sales.orders",
-            Alias = "o",
-            SelectColumns = [new FieldSelectCondition { FieldName = "o.id" }]
-        };
+        const string sql = "SELECT o.id FROM sales.orders o";
 
-        var parsed = Parsed(definition);
-        var facts = HsSqlAgent.SqlCore.SqlCoreInspection.GetQueryFacts(parsed);
+        var parsed = Parsed(sql);
+        var facts = HsSqlCore.Compiler.SqlCoreInspection.GetQueryFacts(parsed);
 
         Assert.Contains("sales.orders", facts.ReferencedTables);
         Assert.Contains(facts.Aliases, alias =>
@@ -29,15 +25,10 @@ public class SqlAstBindingContractTests
     [Fact]
     public void Binding_UnknownQualifier_FailsClosed()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            Alias = "u",
-            SelectColumns = [new FieldSelectCondition { FieldName = "x.id" }]
-        };
+        const string sql = "SELECT x.id FROM users u";
 
         var error = Assert.Throws<InvalidOperationException>(() =>
-            HsSqlAgent.SqlCore.SqlCoreInspection.GetQueryFacts(Parsed(definition)));
+            HsSqlCore.Compiler.SqlCoreInspection.GetQueryFacts(Parsed(sql)));
 
         Assert.Contains(
             "unknown table/alias qualifier",
@@ -48,26 +39,9 @@ public class SqlAstBindingContractTests
     [Fact]
     public void Binding_CteReference_IsNotCountedAsPhysicalTable()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "recent",
-            Alias = "r",
-            CteConditions =
-            [
-                new CteCondition
-                {
-                    CteAliasName = "recent",
-                    Query = new QueryDefinition
-                    {
-                        TableName = "sales.orders",
-                        SelectColumns = [new FieldSelectCondition { FieldName = "id" }]
-                    }
-                }
-            ],
-            SelectColumns = [new FieldSelectCondition { FieldName = "r.id" }]
-        };
+        const string sql = "WITH recent AS (SELECT id FROM sales.orders) SELECT r.id FROM recent r";
 
-        var facts = HsSqlAgent.SqlCore.SqlCoreInspection.GetQueryFacts(Parsed(definition));
+        var facts = HsSqlCore.Compiler.SqlCoreInspection.GetQueryFacts(Parsed(sql));
 
         Assert.Contains("sales.orders", facts.ReferencedTables);
         Assert.DoesNotContain("recent", facts.ReferencedTables);
@@ -77,37 +51,10 @@ public class SqlAstBindingContractTests
     [Fact]
     public void Binding_CorrelatedSubquery_ResolvesOuterAlias()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            Alias = "u",
-            SelectColumns = [new FieldSelectCondition { FieldName = "u.id" }],
-            WhereColumnsAndValues =
-            [
-                new SubQueryWhereCondition
-                {
-                    Operator = "EXISTS",
-                    SubQuery = new QueryDefinition
-                    {
-                        TableName = "orders",
-                        Alias = "o",
-                        SelectColumns = [new FieldSelectCondition { FieldName = "o.id" }],
-                        WhereColumnsAndValues =
-                        [
-                            new ColumnCompareWhereCondition
-                            {
-                                LeftFieldName = "o.user_id",
-                                Operator = "=",
-                                RightFieldName = "u.id"
-                            }
-                        ]
-                    }
-                }
-            ]
-        };
+        const string sql = "SELECT u.id FROM users u WHERE EXISTS (SELECT o.id FROM orders o WHERE o.user_id = u.id)";
 
-        var parsed = Parsed(definition);
-        var facts = HsSqlAgent.SqlCore.SqlCoreInspection.GetQueryFacts(parsed);
+        var parsed = Parsed(sql);
+        var facts = HsSqlCore.Compiler.SqlCoreInspection.GetQueryFacts(parsed);
 
         Assert.Contains("users", facts.ReferencedTables);
         Assert.Contains("orders", facts.ReferencedTables);
@@ -122,37 +69,10 @@ public class SqlAstBindingContractTests
     [Fact]
     public void Binding_CorrelatedSubquery_LocalAliasShadowing_RemainsLocal()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            Alias = "u",
-            SelectColumns = [new FieldSelectCondition { FieldName = "u.id" }],
-            WhereColumnsAndValues =
-            [
-                new SubQueryWhereCondition
-                {
-                    Operator = "EXISTS",
-                    SubQuery = new QueryDefinition
-                    {
-                        TableName = "orders",
-                        Alias = "u",
-                        SelectColumns = [new FieldSelectCondition { FieldName = "u.id" }],
-                        WhereColumnsAndValues =
-                        [
-                            new ColumnCompareWhereCondition
-                            {
-                                LeftFieldName = "u.user_id",
-                                Operator = "=",
-                                RightFieldName = "u.id"
-                            }
-                        ]
-                    }
-                }
-            ]
-        };
+        const string sql = "SELECT u.id FROM users u WHERE EXISTS (SELECT u.id FROM orders u WHERE u.user_id = u.id)";
 
-        var parsed = Parsed(definition);
-        var facts = HsSqlAgent.SqlCore.SqlCoreInspection.GetQueryFacts(parsed);
+        var parsed = Parsed(sql);
+        var facts = HsSqlCore.Compiler.SqlCoreInspection.GetQueryFacts(parsed);
 
         Assert.Equal(2, facts.Aliases.Count(alias => alias.Alias == "u"));
         Assert.Equal(
@@ -166,13 +86,11 @@ public class SqlAstBindingContractTests
         _ = Compile(parsed);
     }
 
-    private static ParsedStatement Parsed(QueryDefinition definition) =>
-        new(
-            QueryDefinitionCoreMapper.Map(definition),
-            SqlAgentToolType.Postgres);
+    private static SqlDocument Parsed(string sql) =>
+        SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
 
-    private static CompiledSqlCommand Compile(ParsedStatement parsed) =>
-        CoreSqlCompiler.CreateDefault().Compile(
+    private static CompiledSqlCommand Compile(SqlDocument parsed) =>
+        SqlCoreFacade.CompileQuery(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("binding-contract-v2"),

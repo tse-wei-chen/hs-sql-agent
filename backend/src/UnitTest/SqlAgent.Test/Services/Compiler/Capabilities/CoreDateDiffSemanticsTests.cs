@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -101,8 +102,8 @@ public sealed class CoreDateDiffSemanticsTests
     [Fact]
     public void Compile_DeletePredicate_UsesSamePortableDaySemanticsAsQueryLowering()
     {
-        var command = CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(
+        var command = SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(
                 $"DELETE FROM events WHERE DATEDIFF(day, '{Start}', '{End}') = 1",
                 SqlAgentToolType.MsSqlServer),
             SqlAgentToolType.Sqlite,
@@ -119,8 +120,8 @@ public sealed class CoreDateDiffSemanticsTests
         string sql,
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy());

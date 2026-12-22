@@ -1,8 +1,8 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -50,7 +50,7 @@ public sealed class SqlCoreDecimalCastCapabilityProofTests
         SqlAgentToolType source, string type, string limit)
     {
         var diagnostic = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(Sql(type), source));
+            SqlDocument.ParseQuery(Sql(type), source));
         Assert.Equal("SQL_SOURCE_TYPE_REJECTED", diagnostic.Diagnostic?.Code);
         Assert.Equal(SqlDiagnosticStage.SourceValidation, diagnostic.Diagnostic?.Stage);
         Assert.Contains(limit, diagnostic.Message, StringComparison.OrdinalIgnoreCase);
@@ -102,13 +102,13 @@ public sealed class SqlCoreDecimalCastCapabilityProofTests
         const string type = "DECIMAL(20,4)";
         var sourceSql = Sql(type);
         var sourceError = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(sourceSql, SqlAgentToolType.Firebird));
+            SqlDocument.ParseQuery(sourceSql, SqlAgentToolType.Firebird));
         Assert.Contains("numeric.decimal_extended", sourceError.Message,
             StringComparison.OrdinalIgnoreCase);
 
         var oldProfile = FirebirdProfile(3);
         var oldSource = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(sourceSql, SqlAgentToolType.Firebird, oldProfile));
+            SqlDocument.ParseQuery(sourceSql, SqlAgentToolType.Firebird, oldProfile));
         Assert.Contains("numeric.decimal_extended", oldSource.Message,
             StringComparison.OrdinalIgnoreCase);
 
@@ -150,10 +150,10 @@ public sealed class SqlCoreDecimalCastCapabilityProofTests
         var result = SqlCoreFacade.ParseScript(sql, SqlAgentToolType.MsSqlServer,
             TestContext.Current.CancellationToken);
         Assert.Equal(2, result.Statements.Count);
-        Assert.Equal(HsSqlAgent.SqlCore.Script.SqlScriptParseStatus.Invalid,
+        Assert.Equal(HsSqlCore.Compiler.Script.SqlScriptParseStatus.Invalid,
             result.Statements[0].Status);
         Assert.Equal("SQL_SOURCE_TYPE_REJECTED", result.Statements[0].Diagnostic?.Code);
-        Assert.Equal(HsSqlAgent.SqlCore.Script.SqlScriptParseStatus.Parsed,
+        Assert.Equal(HsSqlCore.Compiler.Script.SqlScriptParseStatus.Parsed,
             result.Statements[1].Status);
     }
 

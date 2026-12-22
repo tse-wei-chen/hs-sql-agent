@@ -1,11 +1,11 @@
 using System.Reflection;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Microsoft.FSharp.Core;
 using Xunit;
 
@@ -21,7 +21,7 @@ public sealed class CoreCompilerStageQuotaTests
 {
     private static readonly Type BudgetModule =
         typeof(SqlCoreFacade).Assembly.GetType(
-            "HsSqlAgent.SqlCore.Rewrite.RewriteResourceBudget", throwOnError: true)!;
+            "HsSqlCore.Compiler.Rewrite.RewriteResourceBudget", throwOnError: true)!;
 
     private static MethodInfo Method(string name) =>
         BudgetModule.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
@@ -71,7 +71,7 @@ public sealed class CoreCompilerStageQuotaTests
     [InlineData("batch")]
     public void PublicEntryPoints_InheritExpiredCompilationDeadlineAndRecover(string route)
     {
-        var parsed = CoreSqlTextParser.ParseQuery("SELECT id FROM users", SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery("SELECT id FROM users", SqlAgentToolType.Postgres);
         var context = new SqlPlanValidationContext("public-deadline-v1");
         var error = Assert.ThrowsAny<Exception>(() => Compilation(() =>
         {
@@ -82,14 +82,14 @@ public sealed class CoreCompilerStageQuotaTests
             {
                 "string" => SqlCoreFacade.CompileQuery("SELECT id FROM users",
                     SqlAgentToolType.Postgres, SqlAgentToolType.Postgres, context, new SqlExecutionPlanPolicy()),
-                "parsed" => CoreSqlCompiler.CreateDefault().Compile(parsed,
+                "parsed" => SqlCoreFacade.CompileQuery(parsed,
                     SqlAgentToolType.Postgres, context, new SqlExecutionPlanPolicy()),
                 "inspection" => SqlCoreInspection.GetQueryFacts("SELECT id FROM users", SqlAgentToolType.Postgres),
                 "facts" => SqlCoreFacade.CompileQueryWithFacts("SELECT id FROM users",
                     SqlAgentToolType.Postgres, SqlAgentToolType.Postgres, context, new SqlExecutionPlanPolicy()),
                 "dml" => SqlCoreFacade.CompileDml("DELETE FROM users WHERE id = 1",
                     SqlAgentToolType.Postgres, SqlAgentToolType.Postgres, context),
-                "batch" => CoreDmlBatchTextParser.ParseDmlBatch("DELETE FROM users WHERE id = 1", SqlAgentToolType.Postgres),
+                "batch" => SqlMutationBatch.Parse("DELETE FROM users WHERE id = 1", SqlAgentToolType.Postgres),
                 _ => throw new ArgumentOutOfRangeException(nameof(route))
             };
         }));
@@ -276,7 +276,7 @@ public sealed class CoreCompilerStageQuotaTests
                         Invoke(Method("charge"), 5_333_316L);
                         return null;
                     });
-                return CoreDmlBatchTextParser.ParseDmlBatch(
+                return SqlMutationBatch.Parse(
                     input, SqlAgentToolType.Postgres);
             }));
 
@@ -285,7 +285,7 @@ public sealed class CoreCompilerStageQuotaTests
         Assert.Equal(SqlDiagnosticCategory.Resource, error.Diagnostic?.Category);
 
         // A second request must not inherit the failed batch's quota.
-        Assert.Equal(2, CoreDmlBatchTextParser.ParseDmlBatch(
+        Assert.Equal(2, SqlMutationBatch.Parse(
             "DELETE FROM users WHERE id = 1; DELETE FROM users WHERE id = 2",
             SqlAgentToolType.Postgres).Count);
     }

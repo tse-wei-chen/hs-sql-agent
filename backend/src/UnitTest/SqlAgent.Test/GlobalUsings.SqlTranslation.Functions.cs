@@ -1,1 +1,1 @@
-global using HsSqlAgent.SqlCore.SqlTranslation.Functions;
+global using HsSqlCore.Compiler.SqlTranslation.Functions;

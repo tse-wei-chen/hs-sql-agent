@@ -1,9 +1,10 @@
+using HsSqlAgent.Provider.Abstractions;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler.Models;
 using Microsoft.Data.SqlClient;
 using Testcontainers.MsSql;
 using Xunit;

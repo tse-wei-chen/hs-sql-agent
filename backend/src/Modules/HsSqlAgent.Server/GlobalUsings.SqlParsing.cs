@@ -1,1 +1,1 @@
-global using HsSqlAgent.SqlCore.SqlParsing;
+global using HsSqlCore.Compiler.SqlParsing;

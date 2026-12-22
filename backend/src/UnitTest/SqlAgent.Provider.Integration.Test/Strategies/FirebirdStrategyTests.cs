@@ -1,6 +1,7 @@
+using SqlAgent.Service.Factories;
 using System.Text.Json;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.SqlParsing;
 using SqlAgent.Service.Core.Execution;
 using DotNet.Testcontainers.Builders;
 using FirebirdSql.Data.FirebirdClient;
@@ -139,12 +140,12 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
     protected override string TableNotFoundErrorCode => "FB_SQL_-204";
     protected override string ColumnNotFoundErrorCode => "FB_SQL_-206";
 
-    // Structured projection aliases define the API result schema and preserve caller spelling.
-    private const string PropUname = "uname";
-    private const string PropAge = "age";
-    private const string PropUid = "uid";
-    private const string PropOrderCount = "order_count";
-    private const string PropUserType = "user_type";
+    // Unquoted SQL projection aliases follow Firebird identifier folding.
+    private const string PropUname = "UNAME";
+    private const string PropAge = "AGE";
+    private const string PropUid = "UID";
+    private const string PropOrderCount = "ORDER_COUNT";
+    private const string PropUserType = "USER_TYPE";
 
     [Fact]
     public async Task NativeSchemaDefinitionProof_FirebirdCheckAndTriggerActivationInvalidateSnapshot()
@@ -167,9 +168,9 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
             await command.ExecuteNonQueryAsync(token);
         }
 
-        async Task<HsSqlAgent.SqlCore.Core.Pipeline.SqlSchemaSnapshot> CaptureAsync()
+        async Task<HsSqlCore.Compiler.Core.Pipeline.SqlSchemaSnapshot> CaptureAsync()
         {
-            var parsed = CoreSqlTextParser.ParseDml(
+            var parsed = SqlDocument.ParseDml(
                 $"INSERT INTO {table} (ID, NAME) VALUES (1, 'Alice')",
                 SqlAgentToolType.Firebird);
             return await native.CaptureAsync(db, SqlAgentToolType.Firebird, parsed, token)
@@ -220,10 +221,7 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
     public override async Task ExecuteQueryAsync_ShouldReturnDbError_WhenTableNotFound()
     {
         var ex = await Assert.ThrowsAsync<ProviderExecutionException>(() => Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = "NON_EXISTENT"
-            },
+            SqlDocument.ParseQuery("SELECT * FROM NON_EXISTENT", Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(SqlAgentToolType.Firebird, ex.ProviderType);
@@ -236,11 +234,7 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
     public override async Task ExecuteQueryAsync_ShouldReturnDbError_WhenColumnNotFound()
     {
         var ex = await Assert.ThrowsAsync<ProviderExecutionException>(() => Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns = [new FieldSelectCondition { FieldName = "NON_EXISTENT_COL_HS" }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT NON_EXISTENT_COL_HS FROM {TestTableName}"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(SqlAgentToolType.Firebird, ex.ProviderType);
@@ -258,16 +252,6 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
         Assert.Contains(columns, c => c.Column == "NAME" && c.Type.Contains("VARCHAR", StringComparison.OrdinalIgnoreCase));
     }
 
-    protected override DmlDefinition CreateInsertDml() => new()
-    {
-        Operation = DmlOperation.Insert,
-        TableName = TestTableName,
-        Values = [
-            new NameValuePair { FieldName = "ID", Value = 4 },  // IDs 1,2,3 exist (Alice, Bob, Charlie)
-            new NameValuePair { FieldName = "NAME", Value = "David" },
-            new NameValuePair { FieldName = "AGE", Value = 40 }
-        ]
-    };
 
     [Fact]
     public void BuildConnectionString_ShouldGenerateValidFirebirdFormat()
@@ -292,103 +276,22 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
     public override async Task ExecuteQueryAsync_ShouldSupportOffsetWithoutLimit()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "NAME", Alias = "uname" }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "NAME", Direction = SortDirection.Asc }
-                ],
-                Limit = 10,
-                Offset = 1
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT NAME AS uname FROM {TestTableName} ORDER BY NAME LIMIT 10 OFFSET 1"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(json);
         Assert.NotNull(rows);
         Assert.Equal(2, rows.Count);
-        // Structured projection aliases preserve caller spelling.
+        // Unquoted SQL projection aliases fold to uppercase.
         Assert.Equal("Bob", rows[0].GetProperty(PropUname).GetString());
     }
 
     [Fact]
-    public override async Task ExecuteQueryAsync_ShouldSupportFullQueryDefinitionStructure()
+    public override async Task ExecuteQueryAsync_ShouldSupportFullQueryStructure()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                Alias = "u",
-                TableName = TestTableName,
-                Joins =
-                [
-                    new JoinCondition
-                    {
-                        Table = TestOrdersTableName,
-                        Alias = "o",
-                        Type = JoinType.Left,
-                        OnConditions =
-                        [
-                            new ColumnCompareWhereCondition
-                            {
-                                LeftFieldName = "u.ID",
-                                Operator = "=",
-                                RightFieldName = "o.USER_ID"
-                            }
-                        ]
-                    }
-                ],
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "u.ID", Alias = "uid" },
-                    new FieldSelectCondition { FieldName = "u.NAME", Alias = "uname" },
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "COUNT",
-                        Arguments = [new FieldSelectCondition { FieldName = "o.ID" }],
-                        Alias = "order_count"
-                    },
-                    new ConstantSelectCondition { Constant = "active_user", Alias = "user_type" }
-                ],
-                WhereColumnsAndValues =
-                [
-                    new GroupWhereCondition
-                    {
-                        Groups =
-                        [
-                            new BasicWhereCondition { FieldName = "o.AMOUNT", Operator = ">", Value = 0 },
-                            new BasicWhereCondition { FieldName = "o.ID", Operator = "isnull", Value = null, IsOr = true }
-                        ]
-                    }
-                ],
-                GroupByConditions =
-                [
-                    new FieldGroupByCondition { FieldName = "u.ID" },
-                    new FieldGroupByCondition { FieldName = "u.NAME" }
-                ],
-                HavingConditions =
-                [
-                    new FunctionHavingCondition
-                    {
-                        LeftFunction = new SqlFunctionCondition
-                        {
-                            FunctionName = "COUNT",
-                            Arguments = [new FieldSelectCondition { FieldName = "o.ID" }]
-                        },
-                        Operator = ">=",
-                        Value = 0
-                    }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "u.ID", Direction = SortDirection.Asc }
-                ],
-                Limit = 5
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT u.ID AS uid, u.NAME AS uname, COUNT(o.ID) AS order_count, 'active_user' AS user_type FROM {TestTableName} u LEFT JOIN {TestOrdersTableName} o ON u.ID = o.USER_ID WHERE o.AMOUNT > 0 OR o.ID IS NULL GROUP BY u.ID, u.NAME HAVING COUNT(o.ID) >= 0 ORDER BY u.ID LIMIT 5"), SqlAgentToolType.Postgres),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -410,38 +313,7 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
     public override async Task ExecuteQueryAsync_ShouldSupportExistsSubQueryWhereCondition()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "NAME", Alias = "uname" }
-                ],
-                WhereColumnsAndValues =
-                [
-                    new SubQueryWhereCondition
-                    {
-                        Operator = "EXISTS",
-                        SubQuery = new QueryDefinition
-                        {
-                            TableName = TestOrdersTableName,
-                            WhereColumnsAndValues =
-                            [
-                                new ColumnCompareWhereCondition
-                                {
-                                    LeftFieldName = TestOrdersUserIdColumn,
-                                    Operator = "=",
-                                    RightFieldName = $"{TestTableName}.ID"
-                                }
-                            ]
-                        }
-                    }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "NAME", Direction = SortDirection.Asc }
-                ]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT NAME AS uname FROM {TestTableName} WHERE EXISTS (SELECT * FROM {TestOrdersTableName} WHERE {TestOrdersUserIdColumn} = {TestTableName}.ID) ORDER BY NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -454,38 +326,7 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
     public override async Task ExecuteQueryAsync_ShouldSupportSubQueryWhereCondition()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "NAME", Alias = "uname" }
-                ],
-                WhereColumnsAndValues =
-                [
-                    new SubQueryWhereCondition
-                    {
-                        FieldName = "ID",
-                        Operator = "IN",
-                        SubQuery = new QueryDefinition
-                        {
-                            TableName = TestOrdersTableName,
-                            SelectColumns =
-                            [
-                                new FieldSelectCondition { FieldName = TestOrdersUserIdColumn }
-                            ],
-                            WhereColumnsAndValues =
-                            [
-                                new BasicWhereCondition { FieldName = "AMOUNT", Operator = ">", Value = 100 }
-                            ]
-                        }
-                    }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "NAME", Direction = SortDirection.Asc }
-                ]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT NAME AS uname FROM {TestTableName} WHERE ID IN (SELECT {TestOrdersUserIdColumn} FROM {TestOrdersTableName} WHERE AMOUNT > 100) ORDER BY NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -493,7 +334,7 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
         Assert.NotNull(rows);
         Assert.NotEmpty(rows);
         Assert.Single(rows);
-        // Structured projection aliases preserve caller spelling.
+        // Unquoted SQL projection aliases fold to uppercase.
         Assert.Equal("Alice", rows[0].GetProperty(PropUname).GetString());
     }
 
@@ -501,23 +342,7 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
     public override async Task ExecuteQueryAsync_ShouldSupportBetweenInHaving()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "NAME", Alias = "uname" },
-                    new FieldSelectCondition { FieldName = "AGE", Alias = "age" }
-                ],
-                WhereColumnsAndValues =
-                [
-                    new BasicWhereCondition { FieldName = "AGE", Operator = "between", Value = new object[] { 25, 35 } }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "NAME", Direction = SortDirection.Asc }
-                ]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT NAME AS uname, AGE AS age FROM {TestTableName} WHERE AGE BETWEEN 25 AND 35 ORDER BY NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -530,24 +355,7 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
     public override async Task ExecuteQueryAsync_ShouldSupportWhereNotIsOrIsNot()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "NAME", Alias = "uname" }
-                ],
-                WhereColumnsAndValues =
-                [
-                    new BasicWhereCondition { FieldName = "NAME", Operator = "=", Value = "Alice" },
-                    new BasicWhereCondition { FieldName = "NAME", Operator = "=", Value = "Bob", IsOr = true },
-                    new BasicWhereCondition { FieldName = "NAME", Operator = "LIKE", Value = "C%", IsNot = true }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "NAME", Direction = SortDirection.Asc }
-                ]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT NAME AS uname FROM {TestTableName} WHERE (NAME = 'Alice' OR NAME = 'Bob') AND NAME NOT LIKE 'C%' ORDER BY NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -555,7 +363,7 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
         Assert.NotNull(rows);
         Assert.NotEmpty(rows);
         Assert.Equal(2, rows.Count);
-        // Structured projection aliases preserve caller spelling.
+        // Unquoted SQL projection aliases fold to uppercase.
         Assert.Equal("Alice", rows[0].GetProperty(PropUname).GetString());
         Assert.Equal("Bob", rows[1].GetProperty(PropUname).GetString());
     }
@@ -564,49 +372,16 @@ public class FirebirdStrategyTests(FirebirdFixture fixture) : BaseStrategyTests<
     public override async Task ExecuteQueryAsync_ShouldSupportSubQuerySelectCondition()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                Alias = "u",
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "u.NAME", Alias = "uname" },
-                    new SubQuerySelectCondition
-                    {
-                        TableName = TestOrdersTableName,
-                        SelectColumns =
-                        [
-                            new FunctionSelectCondition
-                            {
-                                FunctionName = "COUNT",
-                                Arguments = [new FieldSelectCondition { FieldName = "ID" }]
-                            }
-                        ],
-                        WhereColumnsAndValues =
-                        [
-                            new ColumnCompareWhereCondition
-                            {
-                                LeftFieldName = TestOrdersUserIdColumn,
-                                Operator = "=",
-                                RightFieldName = "u.ID"
-                            }
-                        ],
-                        Alias = "order_count"
-                    }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "u.NAME", Direction = SortDirection.Asc }
-                ]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT u.NAME AS uname, (SELECT COUNT(ID) FROM {TestOrdersTableName} WHERE {TestOrdersUserIdColumn} = u.ID) AS \"order_count\" FROM {TestTableName} u ORDER BY u.NAME"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
         var rows = JsonSerializer.Deserialize<List<JsonElement>>(json);
         Assert.NotNull(rows);
         Assert.NotEmpty(rows);
-        // Structured projection aliases preserve caller spelling.
-        Assert.True(rows[0].TryGetProperty(PropOrderCount, out _));
+        // Quoted aliases preserve spelling; unquoted aliases fold to uppercase.
+        Assert.True(rows[0].TryGetProperty("order_count", out _));
+        Assert.True(rows[0].TryGetProperty(PropUname, out _));
     }
     [Fact]
     public async Task ExecuteRawQueryAsync_CteFirebirdNativeSyntax_Executes()

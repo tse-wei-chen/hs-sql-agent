@@ -1,4 +1,4 @@
-using HsSqlAgent.SqlCore;
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -9,11 +9,11 @@ public sealed class SqlCorePackageBoundaryTests
     public void CompilerSurface_IsOwnedByFSharpSqlCoreAssembly()
     {
         var coreAssembly = typeof(SqlCoreFacade).Assembly;
-        var contractsAssembly = typeof(CoreSqlTextParser).Assembly;
+        var contractsAssembly = typeof(SqlDocument).Assembly;
 
         Assert.Equal("HsSqlAgent.SqlCore", coreAssembly.GetName().Name);
-        Assert.Same(coreAssembly, typeof(CoreSqlCompiler).Assembly);
-        Assert.Same(coreAssembly, typeof(CoreDmlCompiler).Assembly);
+        Assert.Null(coreAssembly.GetType("HsSqlCore.Compiler.Core.Pipeline.CoreSqlCompiler"));
+        Assert.Null(coreAssembly.GetType("HsSqlCore.Compiler.Core.Pipeline.CoreDmlCompiler"));
 
         Assert.Same(coreAssembly, contractsAssembly);
         Assert.Same(coreAssembly, typeof(SqlCapabilityMatrix).Assembly);
@@ -39,7 +39,7 @@ public sealed class SqlCorePackageBoundaryTests
             "FirebirdSql.Data.FirebirdClient"
         };
 
-        foreach (var assembly in new[] { typeof(SqlCoreFacade).Assembly, typeof(CoreSqlTextParser).Assembly })
+        foreach (var assembly in new[] { typeof(SqlCoreFacade).Assembly, typeof(SqlDocument).Assembly })
         {
             var references = assembly
                 .GetReferencedAssemblies()

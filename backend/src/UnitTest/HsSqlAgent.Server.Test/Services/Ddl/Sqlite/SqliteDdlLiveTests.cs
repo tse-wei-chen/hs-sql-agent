@@ -1,9 +1,9 @@
 using HsSqlAgent.Provider.Abstractions;
 using HsSqlAgent.Server.Services;
 using HsSqlAgent.Server.Models;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Ddl;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Ddl;
+using HsSqlCore.Compiler.Enums;
 using Microsoft.Data.Sqlite;
 using Moq;
 using System.Data.Common;

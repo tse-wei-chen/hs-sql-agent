@@ -1,1 +1,1 @@
-global using HsSqlAgent.SqlCore.Core.Binding;
+global using HsSqlCore.Compiler.Core.Binding;

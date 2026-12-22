@@ -1,9 +1,8 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Ast;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Models;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Models;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -16,7 +15,7 @@ public sealed class OracleNativeCapabilityGrammarMatrixTests
 
     private sealed record OrderingShape(
         string Sql,
-        NullOrderingKind Expected);
+        S.NullOrdering Expected);
 
     private sealed record FetchShape(
         string Sql,
@@ -64,17 +63,17 @@ public sealed class OracleNativeCapabilityGrammarMatrixTests
             "default-null-order",
             new OrderingShape(
                 "",
-                NullOrderingKind.Default)),
+                S.NullOrdering.Default)),
         new(
             "nulls-first",
             new OrderingShape(
                 " NULLS FIRST",
-                NullOrderingKind.First)),
+                S.NullOrdering.NullsFirst)),
         new(
             "nulls-last",
             new OrderingShape(
                 " NULLS LAST",
-                NullOrderingKind.Last))
+                S.NullOrdering.NullsLast))
     ];
 
     private static readonly GrammarVariant<FetchShape>[] FetchShapes =
@@ -175,18 +174,18 @@ public sealed class OracleNativeCapabilityGrammarMatrixTests
         string name,
         string placement,
         string sql,
-        NullOrderingKind expectedNullOrdering,
+        S.NullOrdering expectedNullOrdering,
         int? expectedRowCount,
         decimal? expectedPercent,
         bool expectedWithTies,
         string expectedTablesCsv)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             sql,
             SqlAgentToolType.Oracle,
             Profile);
         var native = NativeSelect(
-            parsed.Statement,
+            parsed.Syntax,
             placement);
 
         var order = Assert.Single(native.OrderBy);
@@ -195,14 +194,14 @@ public sealed class OracleNativeCapabilityGrammarMatrixTests
 
         if (expectedRowCount.HasValue)
         {
-            Assert.Equal(expectedRowCount.Value, native.Limit);
-            Assert.False(native.FetchPercent.HasValue);
+            Assert.Equal(expectedRowCount.Value, native.Limit?.Value.Value);
+            Assert.False(native.FetchPercent is not null);
         }
         else
         {
-            Assert.False(native.Limit.HasValue);
-            Assert.True(native.FetchPercent.HasValue, name);
-            Assert.Equal(expectedPercent!.Value, native.FetchPercent.Value);
+            Assert.False(native.Limit is not null);
+            Assert.True(native.FetchPercent is not null, name);
+            Assert.Equal(expectedPercent!.Value, native.FetchPercent?.Value.Value);
         }
 
         var expectedTables = expectedTablesCsv.Split(
@@ -237,10 +236,10 @@ public sealed class OracleNativeCapabilityGrammarMatrixTests
         if (placement == "cte-body")
             Assert.Contains("WITH", command.Sql, StringComparison.OrdinalIgnoreCase);
 
-        if (expectedNullOrdering == NullOrderingKind.First)
+        if (expectedNullOrdering == S.NullOrdering.NullsFirst)
             Assert.Contains("NULLS FIRST", command.Sql, StringComparison.OrdinalIgnoreCase);
 
-        if (expectedNullOrdering == NullOrderingKind.Last)
+        if (expectedNullOrdering == S.NullOrdering.NullsLast)
             Assert.Contains("NULLS LAST", command.Sql, StringComparison.OrdinalIgnoreCase);
 
         if (expectedWithTies)
@@ -269,15 +268,15 @@ public sealed class OracleNativeCapabilityGrammarMatrixTests
         }
     }
 
-    private static SelectStatement NativeSelect(
-        SqlStatement statement,
+    private static S.Query NativeSelect(
+        S.Statement statement,
         string placement)
     {
-        var root = Assert.IsType<SelectStatement>(statement);
+        var root = Assert.IsType<S.Statement.QueryStatement>(statement).Item;
         if (placement == "root")
             return root;
 
-        var cte = Assert.Single(root.Ctes);
-        return Assert.IsType<SelectStatement>(cte.Query);
+        var cte = Assert.Single(root.Head.Ctes);
+        return cte.Query;
     }
 }

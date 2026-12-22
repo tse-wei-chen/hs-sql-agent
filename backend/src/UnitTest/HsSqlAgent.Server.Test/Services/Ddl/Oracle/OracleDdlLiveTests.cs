@@ -1,7 +1,7 @@
 using System.Data.Common;
 using HsSqlAgent.Provider.Abstractions;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Moq;
 using Oracle.ManagedDataAccess.Client;
 using Xunit;
@@ -276,14 +276,14 @@ public sealed class OracleDdlLiveTests
         // Emit only the stage/error type; never SQL, DB identity, or credentials.
         try
         {
-            var profile = new HsSqlAgent.SqlCore.Models.SqlProviderCapabilityProfile(
+            var profile = new HsSqlCore.Compiler.Models.SqlProviderCapabilityProfile(
                 SqlAgentToolType.Oracle, new Version(23, 26));
-            var options = new HsSqlAgent.SqlCore.Ddl.DdlCompilationOptions(
+            var options = new HsSqlCore.Compiler.Ddl.DdlCompilationOptions(
                 SqlAgentToolType.Oracle, SqlAgentToolType.Oracle, profile, profile);
-            HsSqlAgent.SqlCore.SqlCoreFacade.CompileDdl(
+            HsSqlCore.Compiler.SqlCoreFacade.CompileDdl(
                 "CREATE TABLE G5_PROBE(ID INTEGER NOT NULL)", options);
             results.Add("compile:ok");
-            HsSqlAgent.SqlCore.SqlCoreFacade.PreviewDdl(
+            HsSqlCore.Compiler.SqlCoreFacade.PreviewDdl(
                 "CREATE TABLE G5_PROBE(ID INTEGER NOT NULL)", options);
             results.Add("static-preview:ok");
         }

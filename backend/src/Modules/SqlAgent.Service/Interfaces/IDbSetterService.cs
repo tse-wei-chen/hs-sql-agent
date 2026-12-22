@@ -1,3 +1,4 @@
+using SqlAgent.Service.Factories;
 namespace SqlAgent.Service.Interfaces;
 
 public interface IDbSetterService

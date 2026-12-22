@@ -1,7 +1,7 @@
 using System.Globalization;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Enums;
 using Microsoft.Data.SqlClient;
 using Xunit;
 

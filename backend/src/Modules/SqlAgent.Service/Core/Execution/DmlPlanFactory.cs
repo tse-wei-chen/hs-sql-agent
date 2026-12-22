@@ -1,4 +1,4 @@
-using HsSqlAgent.SqlCore;
+using HsSqlCore.Compiler;
 using HsSqlAgent.Provider.Abstractions;
 using System.Collections.Immutable;
 using System.Data.Common;
@@ -13,23 +13,17 @@ namespace SqlAgent.Service.Core.Execution;
 /// pre-existing target row set exists to fingerprint.
 /// </summary>
 public sealed class DmlPlanFactory(
-    IProviderMetadataReader metadataReader,
-    CoreDmlCompiler? dmlCompiler = null,
-    CoreSqlCompiler? queryCompiler = null)
+    IProviderMetadataReader metadataReader)
 {
     private readonly DmlRowIdentityResolver _rowIdentityResolver = new(metadataReader);
     private readonly IProviderConnectionDmlPlanningMetadataReader? _dmlPlanningMetadataReader =
         metadataReader as IProviderConnectionDmlPlanningMetadataReader;
     private readonly HsSqlAgent.Provider.Abstractions.IProviderDmlResultRowMetadataReader? _dmlResultRowMetadataReader =
         metadataReader as HsSqlAgent.Provider.Abstractions.IProviderDmlResultRowMetadataReader;
-    // Explicit legacy compilers remain an opt-in compatibility seam for tests/custom hosts.
-    // The default production path is the F# typestate facade.
-    private readonly CoreDmlCompiler? _dmlCompiler = dmlCompiler;
-    private readonly CoreSqlCompiler? _queryCompiler = queryCompiler;
 
     public Task<ValidatedDmlPlan> CreateAsync(
         string connectionString,
-        ParsedStatement parsedMutation,
+        SqlDocument parsedMutation,
         SqlAgentToolType targetProvider,
         SqlPlanValidationContext validationContext,
         DmlCompilationPolicy? compilationPolicy = null,
@@ -54,7 +48,7 @@ public sealed class DmlPlanFactory(
     public Task<ValidatedDmlPlan> CreateWithMetadataConnectionAsync(
         DbConnection metadataConnection,
         string connectionString,
-        ParsedStatement parsedMutation,
+        SqlDocument parsedMutation,
         SqlAgentToolType targetProvider,
         SqlPlanValidationContext validationContext,
         DmlCompilationPolicy? compilationPolicy = null,
@@ -82,7 +76,7 @@ public sealed class DmlPlanFactory(
     private async Task<ValidatedDmlPlan> CreateCoreAsync(
         DbConnection? metadataConnection,
         string connectionString,
-        ParsedStatement parsedMutation,
+        SqlDocument parsedMutation,
         SqlAgentToolType targetProvider,
         SqlPlanValidationContext validationContext,
         DmlCompilationPolicy? compilationPolicy,
@@ -98,13 +92,13 @@ public sealed class DmlPlanFactory(
         if (maxAffectedRows < 0)
             throw new ArgumentOutOfRangeException(nameof(maxAffectedRows));
 
-        if (parsedMutation.Statement is MergeStatement merge)
+        if (parsedMutation.Syntax is S.Statement.MergeStatement { Item: var merge })
             return await CreateSqlServerMergeMatchedPlanAsync(
                 metadataConnection, connectionString, parsedMutation, merge,
                 targetProvider, validationContext, compilationPolicy, assurance,
                 maxAffectedRows, approvalTtl, cancellationToken, targetProfile);
 
-        if (parsedMutation.Statement is InsertStatement insert)
+        if (parsedMutation.Syntax is S.Statement.InsertStatement { Item: var insert })
         {
             return await CreateInsertValuesPlanAsync(
                 metadataConnection,
@@ -120,20 +114,20 @@ public sealed class DmlPlanFactory(
                 targetProfile);
         }
 
-        var (operation, target, predicate) = MutationShape(parsedMutation.Statement);
-        var requestedTarget = IdentifierText(target.Name);
+        var (operation, target) = MutationShape(parsedMutation.Syntax);
+        var requestedTarget = IdentifierText(target);
         if (string.IsNullOrWhiteSpace(requestedTarget))
             throw new InvalidOperationException("DML target table must not be empty.");
 
         DatabaseDmlPlanningMetadata? planningMetadata = null;
         DmlRowIdentityResolution identity;
         var triggerOperation = targetProvider == SqlAgentToolType.MsSqlServer
-            && ReturnsRows(parsedMutation.Statement)
+            && ReturnsRows(parsedMutation.Syntax)
                 ? operation
                 : (DmlOperation?)null;
-        if (ShouldUsePlanningSnapshot(metadataConnection, target.Name, triggerOperation.HasValue))
+        if (ShouldUsePlanningSnapshot(metadataConnection, target, triggerOperation.HasValue))
         {
-            var requested = RequestedTargetParts(target.Name);
+            var requested = RequestedTargetParts(target);
             var matches = await _dmlPlanningMetadataReader!.GetDmlPlanningMetadataAsync(
                 metadataConnection!,
                 requested.Schema,
@@ -159,12 +153,9 @@ public sealed class DmlPlanFactory(
                     assurance,
                     cancellationToken);
         }
-        var resolvedTarget = new NamedTableSource(
-            ExecutionTargetIdentifier(targetProvider, identity.Schema, identity.Table),
-            target.Alias,
-            target.Span);
-        var resolvedStatement = ReplaceTarget(parsedMutation.Statement, resolvedTarget);
-        var resolvedMutation = CloneParsedWithStatement(parsedMutation, resolvedStatement);
+        var resolvedMutation = parsedMutation.WithMutationTarget(
+            ExecutionTarget(targetProvider, identity.Schema, identity.Table));
+        var resolvedStatement = resolvedMutation.Syntax;
         var effectiveValidationContext = await PrepareResultRowValidationContextAsync(
             metadataConnection,
             connectionString,
@@ -180,13 +171,10 @@ public sealed class DmlPlanFactory(
 
         // Only a live, already-verified metadata connection can mint this
         // proof; the F# compiler independently checks the entire CTE shape.
-        if (_dmlCompiler is null && _queryCompiler is null)
-        {
-            effectiveValidationContext = SqlServerCteLiveProofDiscovery.AttachIfProven(
-                metadataConnection, resolvedMutation, resolvedStatement,
-                targetProvider, effectiveValidationContext, targetProfile,
-                assurance, maxAffectedRows, cancellationToken);
-        }
+        effectiveValidationContext = SqlServerCteLiveProofDiscovery.AttachIfProven(
+            metadataConnection, resolvedMutation, resolvedStatement,
+            targetProvider, effectiveValidationContext, targetProfile,
+            assurance, maxAffectedRows, cancellationToken);
 
         var mutationCommand = CompileMutation(
             resolvedMutation,
@@ -196,48 +184,16 @@ public sealed class DmlPlanFactory(
             targetProfile);
 
         var identityColumns = identity.Columns;
-        var auxiliarySources = MutationSources(resolvedStatement);
-        if (!auxiliarySources.IsDefaultOrEmpty && identityColumns.IsDefaultOrEmpty)
+        if (identityColumns.IsDefaultOrEmpty && resolvedStatement is
+            S.Statement.UpdateStatement { Item.From.IsEmpty: false } or
+            S.Statement.DeleteStatement { Item.Using.IsEmpty: false })
         {
             throw new InvalidOperationException(
                 "Joined UPDATE/DELETE approval requires resolved target row identity so duplicate auxiliary matches can be collapsed to the affected target-row set.");
         }
-
-        var selectItems = identityColumns.IsDefaultOrEmpty
-            ? ImmutableArray.Create(new SelectItem(
-                new LiteralExpr(1, SourceSpan.Unknown),
-                "__match",
-                SourceSpan.Unknown))
-            : identityColumns
-                .Select(column => new SelectItem(
-                    new ColumnExpr(TargetIdentityIdentifier(resolvedTarget, column), SourceSpan.Unknown),
-                    null,
-                    SourceSpan.Unknown))
-                .ToImmutableArray();
-        var matchJoins = auxiliarySources
-            .Select(source => new JoinSource(
-                "CROSS",
-                source,
-                null!,
-                SourceSpan.Unknown))
-            .ToImmutableArray();
-
-        var matchStatement = new SelectStatement(
-            MutationCtes(resolvedStatement),
-            !auxiliarySources.IsDefaultOrEmpty,
-            selectItems,
-            resolvedTarget,
-            matchJoins,
-            predicate,
-            ImmutableArray<SqlExpr>.Empty,
-            null,
-            ImmutableArray<OrderByItem>.Empty,
-            maxAffectedRows > 0
-                ? maxAffectedRows == int.MaxValue ? int.MaxValue : maxAffectedRows + 1
-                : null,
-            null,
-            SourceSpan.Unknown);
-        var parsedMatch = new ParsedStatement(matchStatement, parsedMutation.SourceDialect);
+        var parsedMatch = resolvedMutation.SelectMutationRows(
+            identityColumns.IsDefaultOrEmpty ? [] : identityColumns.ToArray(),
+            maxAffectedRows <= 0 ? null : maxAffectedRows == int.MaxValue ? int.MaxValue : maxAffectedRows + 1);
 
         var matchCommand = CompileMatchQuery(
             parsedMatch,
@@ -272,8 +228,8 @@ public sealed class DmlPlanFactory(
     private async Task<ValidatedDmlPlan> CreateSqlServerMergeMatchedPlanAsync(
         DbConnection? metadataConnection,
         string connectionString,
-        ParsedStatement parsedMutation,
-        MergeStatement merge,
+        SqlDocument parsedMutation,
+        S.Merge merge,
         SqlAgentToolType targetProvider,
         SqlPlanValidationContext validationContext,
         DmlCompilationPolicy? compilationPolicy,
@@ -290,11 +246,10 @@ public sealed class DmlPlanFactory(
         var shape = SqlServerMergeMatchedDeleteSafety.RequireShape(
             merge, parsedMutation.SourceDialect, targetProvider, maxAffectedRows);
         SqlServerMergeMatchedDeleteSafety.RequireExactSourceLiterals(
-            merge, shape, parsedMutation.RawSql);
+            merge, shape, parsedMutation.SourceText);
         if (assurance != DmlRowIdentityAssurance.Strict
             || metadataConnection is null
             || metadataConnection.State != System.Data.ConnectionState.Open
-            || _dmlCompiler is not null || _queryCompiler is not null
             || _dmlPlanningMetadataReader is not HsSqlAgent.Provider.SqlServer.MsSqlServerProvider)
             throw new NotSupportedException(
                 "SQL Server MERGE Host approval requires the built-in live provider, strict row identity and verified metadata connection.");
@@ -378,14 +333,9 @@ public sealed class DmlPlanFactory(
                     "and update payload columns, without aliases, identity or implicit conversions.");
         }
 
-        var targetName = ExecutionTargetIdentifier(
-            SqlAgentToolType.MsSqlServer, shape.Schema, shape.Table);
-        var resolvedMerge = new MergeStatement(
-            new NamedTableSource(targetName, merge.Target.Alias, merge.Target.Span),
-            merge.SourceAlias, merge.SourceColumns, merge.SourceValues,
-            merge.MatchPredicate, merge.Matched, merge.NotMatched, merge.Span);
+        var resolvedMerge = parsedMutation.WithMutationTarget(shape.Schema, shape.Table);
         var command = SqlCoreFacade.CompileDml(
-            CloneParsedWithStatement(parsedMutation, resolvedMerge),
+            resolvedMerge,
             SqlAgentToolType.MsSqlServer, validationContext,
             compilationPolicy, targetProfile,
             conflictTargetAssurance: live.ToConflictTargetAssurance());
@@ -400,25 +350,8 @@ public sealed class DmlPlanFactory(
         var matchColumns = new[] { shape.KeyColumn }
             .Concat(shape.UpdatedColumns.Select(cell => cell.Column))
             .ToImmutableArray();
-        var key = MetadataIdentifier(shape.KeyColumn);
-        var predicate = new BinaryExpr(
-            new ColumnExpr(key, SourceSpan.Unknown), "=",
-            new LiteralExpr(shape.KeyValue, SourceSpan.Unknown),
-            SourceSpan.Unknown);
-        var selectItems = matchColumns.Select(column =>
-            new SelectItem(
-                new ColumnExpr(MetadataIdentifier(column), SourceSpan.Unknown),
-                null, SourceSpan.Unknown)).ToImmutableArray();
-        var matchSelect = new SelectStatement(
-            ImmutableArray<CteDefinition>.Empty, false,
-            selectItems,
-            new NamedTableSource(targetName, null, SourceSpan.Unknown),
-            ImmutableArray<JoinSource>.Empty, predicate,
-            ImmutableArray<SqlExpr>.Empty, null,
-            ImmutableArray<OrderByItem>.Empty,
-            2, null, SourceSpan.Unknown);
         var match = CompileMatchQuery(
-            CloneParsedWithStatement(parsedMutation, matchSelect),
+            resolvedMerge.SelectByIntegerKey(matchColumns.ToArray(), shape.KeyColumn, shape.KeyValue, 2),
             SqlAgentToolType.MsSqlServer, validationContext, targetProfile);
         var fingerprint = DmlFingerprintService.ComputePlanFingerprint(
             command, validationContext.PolicyVersion);
@@ -476,8 +409,8 @@ public sealed class DmlPlanFactory(
     private async Task<ValidatedDmlPlan> CreateInsertValuesPlanAsync(
         DbConnection? metadataConnection,
         string connectionString,
-        ParsedStatement parsedMutation,
-        InsertStatement insert,
+        SqlDocument parsedMutation,
+        S.Insert insert,
         SqlAgentToolType targetProvider,
         SqlPlanValidationContext validationContext,
         DmlCompilationPolicy? compilationPolicy,
@@ -488,20 +421,21 @@ public sealed class DmlPlanFactory(
     {
         // Closed structural admission comes before any metadata read or SQL compilation.
         // DO NOTHING never inherits the insert-only optimistic payload approval.
-        var conflictUpdate = insert.Conflict?.Action == InsertConflictActionKind.UpdateProposedValues;
-        var conflictShape = insert.Conflict is null
+        var facts = SqlCoreInspection.GetMutationFacts(parsedMutation);
+        var conflictUpdate = insert.Conflict?.Value.Action.IsUpdateProposedValues == true;
+        var conflictShape = !facts.HasConflict
             ? null
             : NativeSingleRowConflictSafety.RequireShape(
                 insert, parsedMutation.SourceDialect, targetProvider, maxAffectedRows,
                 update: conflictUpdate);
         if (conflictUpdate)
             NativeSingleRowConflictSafety.RequireExactIntegerSourceTokens(
-                insert, conflictShape!, parsedMutation.RawSql);
-        (SqlStatement Query, ImmutableArray<string> OutputColumns, string PhysicalSource)? sourceSelection = null;
-        if (insert.Source is InsertQuerySource)
+                insert, conflictShape!, parsedMutation.SourceText);
+        (S.Query Query, ImmutableArray<string> OutputColumns, string PhysicalSource)? sourceSelection = null;
+        if (facts.InsertSource == SqlInsertSourceKind.Query)
             sourceSelection = NativeInsertSelectSafety.RequireShape(
                 insert, parsedMutation.SourceDialect, targetProvider, maxAffectedRows);
-        else if (insert.Source is not InsertValuesSource)
+        else if (facts.InsertSource != SqlInsertSourceKind.Values)
             throw new NotSupportedException("Unsupported INSERT source: missing source-row approval proof.");
 
         // Independent source READ grant: enforce BEFORE any physical metadata
@@ -516,7 +450,7 @@ public sealed class DmlPlanFactory(
             throw new UnauthorizedAccessException(
                 "INSERT SELECT physical source table is not in the authorized table scope.");
 
-        var requestedTarget = IdentifierText(insert.Target.Name);
+        var requestedTarget = IdentifierText(insert.Target);
         if (string.IsNullOrWhiteSpace(requestedTarget))
             throw new InvalidOperationException("DML target table must not be empty.");
 
@@ -525,12 +459,12 @@ public sealed class DmlPlanFactory(
         DatabaseDmlPlanningMetadata? planningMetadata = null;
         DmlPhysicalTargetResolution targetResolution;
         var triggerOperation = targetProvider == SqlAgentToolType.MsSqlServer
-            && ReturnsRows(parsedMutation.Statement)
+            && ReturnsRows(parsedMutation.Syntax)
                 ? DmlOperation.Insert
                 : (DmlOperation?)null;
-        if (ShouldUsePlanningSnapshot(metadataConnection, insert.Target.Name, triggerOperation.HasValue))
+        if (ShouldUsePlanningSnapshot(metadataConnection, insert.Target, triggerOperation.HasValue))
         {
-            var requested = RequestedTargetParts(insert.Target.Name);
+            var requested = RequestedTargetParts(insert.Target);
             var matches = await _dmlPlanningMetadataReader!.GetDmlPlanningMetadataAsync(
                 metadataConnection!,
                 requested.Schema,
@@ -556,16 +490,12 @@ public sealed class DmlPlanFactory(
                     requestedTarget,
                     cancellationToken);
         }
-        var resolvedTarget = new NamedTableSource(
-            ExecutionTargetIdentifier(targetProvider, targetResolution.Schema, targetResolution.Table),
-            insert.Target.Alias,
-            insert.Target.Span);
-        var resolvedInsert = (InsertStatement)ReplaceTarget(insert, resolvedTarget);
-        var resolvedMutation = CloneParsedWithStatement(parsedMutation, resolvedInsert);
+        var resolvedMutation = parsedMutation.WithMutationTarget(
+            ExecutionTarget(targetProvider, targetResolution.Schema, targetResolution.Table));
         var effectiveValidationContext = await PrepareResultRowValidationContextAsync(
             metadataConnection,
             connectionString,
-            resolvedInsert,
+            resolvedMutation.Syntax,
             targetProvider,
             validationContext,
             DmlOperation.Insert,
@@ -617,10 +547,8 @@ public sealed class DmlPlanFactory(
                 throw new InvalidOperationException(
                     "Native INSERT SELECT requires independently attested physical source and target schema snapshots.");
 
-            var select = NativeInsertSelectSafety.PreviewQuery(
-                selection.Query, selection.OutputColumns);
             var match = CompileMatchQuery(
-                CloneParsedWithStatement(parsedMutation, select), targetProvider,
+                parsedMutation.SelectInsertSource(selection.OutputColumns.ToArray()), targetProvider,
                 validationContext, targetProfile, maxAffectedRows + 1);
             var sourcePlanFingerprint = DmlFingerprintService.ComputePlanFingerprint(
                 mutationCommand, validationContext.PolicyVersion);
@@ -650,9 +578,9 @@ public sealed class DmlPlanFactory(
             };
         }
 
-        var values = (InsertValuesSource)insert.Source;
+        var values = insert.Rows;
         var previewRows = BuildInsertPreviewRows(
-            resolvedInsert, values, allowExactSignedIntegers: conflictUpdate);
+            insert, values, allowExactSignedIntegers: conflictUpdate);
         if (conflictShape is { } skip)
         {
             var snapshot = validationContext.SchemaSnapshot;
@@ -841,28 +769,11 @@ public sealed class DmlPlanFactory(
                             "trigger side effects are outside the one-row affected-count proof.");
                 }
 
-            var column = SqlIdentifier.Unquoted(skip.UniqueKeyColumn, SourceSpan.Unknown);
-            var keyExpr = new ColumnExpr(column, SourceSpan.Unknown);
-            var predicate = new BinaryExpr(
-                keyExpr, "=", new LiteralExpr(skip.UniqueKeyValue, SourceSpan.Unknown),
-                SourceSpan.Unknown);
-            var selections = ImmutableArray.CreateBuilder<SelectItem>(
-                1 + (conflictUpdate ? skip.UpdatedColumns.Length : 0));
-            selections.Add(new SelectItem(keyExpr, null, SourceSpan.Unknown));
-            if (conflictUpdate)
-                foreach (var updatedColumn in skip.UpdatedColumns)
-                    selections.Add(new SelectItem(new ColumnExpr(
-                        SqlIdentifier.Unquoted(updatedColumn, SourceSpan.Unknown),
-                        SourceSpan.Unknown), null, SourceSpan.Unknown));
-            var select = new SelectStatement(
-                ImmutableArray<CteDefinition>.Empty, false,
-                selections.MoveToImmutable(),
-                resolvedTarget, ImmutableArray<JoinSource>.Empty, predicate,
-                ImmutableArray<SqlExpr>.Empty, null,
-                ImmutableArray<OrderByItem>.Empty,
-                1, null, SourceSpan.Unknown);
+            string[] previewColumns = conflictUpdate
+                ? [skip.UniqueKeyColumn, .. skip.UpdatedColumns]
+                : [skip.UniqueKeyColumn];
             var match = CompileMatchQuery(
-                new ParsedStatement(select, parsedMutation.SourceDialect),
+                resolvedMutation.SelectByIntegerKey(previewColumns, skip.UniqueKeyColumn, skip.UniqueKeyValue, 1),
                 targetProvider, validationContext, targetProfile);
             var skipFingerprint = DmlFingerprintService.ComputePlanFingerprint(
                 mutationCommand, validationContext.PolicyVersion);
@@ -926,7 +837,7 @@ public sealed class DmlPlanFactory(
     private async Task<SqlPlanValidationContext> PrepareResultRowValidationContextAsync(
         DbConnection? metadataConnection,
         string connectionString,
-        SqlStatement resolvedStatement,
+        S.Statement resolvedStatement,
         SqlAgentToolType targetProvider,
         SqlPlanValidationContext validationContext,
         DmlOperation operation,
@@ -990,14 +901,14 @@ public sealed class DmlPlanFactory(
 
     private bool ShouldUsePlanningSnapshot(
         DbConnection? metadataConnection,
-        SqlIdentifier target,
+        S.Identifier target,
         bool triggerMetadataRequired) =>
         metadataConnection is not null
         && _dmlPlanningMetadataReader is not null
         && (target.Parts.Length == 1
             || (target.Parts.Length == 2 && triggerMetadataRequired));
 
-    private static (string? Schema, string Table) RequestedTargetParts(SqlIdentifier target) =>
+    private static (string? Schema, string Table) RequestedTargetParts(S.Identifier target) =>
         target.Parts.Length switch
         {
             1 => (null, target.Parts[0].Value),
@@ -1043,59 +954,21 @@ public sealed class DmlPlanFactory(
             $"Strict DML row-identity assurance requires a primary key on '{metadata.Schema}.{metadata.Table}'.");
     }
 
-    private static bool ReturnsRows(SqlStatement statement) => statement switch
+    private static bool ReturnsRows(S.Statement statement) => statement switch
     {
-        InsertStatement insert => !insert.Returning.IsDefaultOrEmpty,
-        UpdateStatement update => !update.Returning.IsDefaultOrEmpty,
-        DeleteStatement delete => !delete.Returning.IsDefaultOrEmpty,
+        S.Statement.InsertStatement insert => !insert.Item.Returning.IsEmpty,
+        S.Statement.UpdateStatement update => !update.Item.Returning.IsEmpty,
+        S.Statement.DeleteStatement delete => !delete.Item.Returning.IsEmpty,
         _ => false
     };
 
-    private static ImmutableArray<CteDefinition> MutationCtes(SqlStatement statement) => statement switch
-    {
-        UpdateStatement update => update.Ctes,
-        DeleteStatement delete => delete.Ctes,
-        _ => ImmutableArray<CteDefinition>.Empty
-    };
-
-    private static ImmutableArray<TableSource> MutationSources(SqlStatement statement) => statement switch
-    {
-        UpdateStatement update when !update.FromSources.IsDefaultOrEmpty => update.FromSources,
-        UpdateStatement update => update.From.Cast<TableSource>().ToImmutableArray(),
-        DeleteStatement delete when !delete.UsingSources.IsDefaultOrEmpty => delete.UsingSources,
-        DeleteStatement delete => delete.Using.Cast<TableSource>().ToImmutableArray(),
-        _ => ImmutableArray<TableSource>.Empty
-    };
-
-    private static SqlIdentifier TargetIdentityIdentifier(
-        NamedTableSource target,
-        string column)
-    {
-        var qualifier = target.Alias ?? target.Name.Parts[^1];
-        return new SqlIdentifier(
-            ImmutableArray.Create(
-                qualifier,
-                new IdentifierPart(column, true, SourceSpan.Unknown)),
-            SourceSpan.Unknown);
-    }
-
     private CompiledSqlCommand CompileMutation(
-        ParsedStatement parsed,
+        SqlDocument parsed,
         SqlAgentToolType targetProvider,
         SqlPlanValidationContext validationContext,
         DmlCompilationPolicy? compilationPolicy,
         SqlProviderCapabilityProfile? targetProfile)
     {
-        if (_dmlCompiler is not null)
-        {
-            return _dmlCompiler.Compile(
-                parsed,
-                targetProvider,
-                validationContext,
-                compilationPolicy,
-                targetProfile);
-        }
-
         return SqlCoreFacade.CompileDml(
             parsed,
             targetProvider,
@@ -1106,7 +979,7 @@ public sealed class DmlPlanFactory(
     }
 
     private CompiledSqlCommand CompileMatchQuery(
-        ParsedStatement parsed,
+        SqlDocument parsed,
         SqlAgentToolType targetProvider,
         SqlPlanValidationContext validationContext,
         SqlProviderCapabilityProfile? targetProfile,
@@ -1115,16 +988,6 @@ public sealed class DmlPlanFactory(
         var queryPolicy = queryMaxRows.HasValue
             ? new SqlExecutionPlanPolicy(queryMaxRows.Value)
             : new SqlExecutionPlanPolicy();
-        if (_queryCompiler is not null)
-        {
-            return _queryCompiler.Compile(
-                parsed,
-                targetProvider,
-                validationContext,
-                queryPolicy,
-                targetProfile);
-        }
-
         return SqlCoreFacade.CompileQuery(
             parsed,
             targetProvider,
@@ -1134,19 +997,19 @@ public sealed class DmlPlanFactory(
     }
 
     private static ImmutableArray<ImmutableDictionary<string, object?>> BuildInsertPreviewRows(
-        InsertStatement insert,
-        InsertValuesSource values,
+        S.Insert insert,
+        Microsoft.FSharp.Collections.FSharpList<Microsoft.FSharp.Collections.FSharpList<S.Expr>> values,
         bool allowExactSignedIntegers = false)
     {
-        if (insert.Columns.IsDefaultOrEmpty)
+        if (insert.Columns.IsEmpty)
             throw new InvalidOperationException("INSERT requires at least one target column.");
-        if (values.Rows.IsDefaultOrEmpty)
+        if (values.IsEmpty)
             throw new InvalidOperationException("INSERT VALUES requires at least one row.");
 
-        var rows = ImmutableArray.CreateBuilder<ImmutableDictionary<string, object?>>(values.Rows.Length);
-        for (var rowIndex = 0; rowIndex < values.Rows.Length; rowIndex++)
+        var rows = ImmutableArray.CreateBuilder<ImmutableDictionary<string, object?>>(values.Length);
+        for (var rowIndex = 0; rowIndex < values.Length; rowIndex++)
         {
-            var row = values.Rows[rowIndex];
+            var row = values[rowIndex];
             if (row.Length != insert.Columns.Length)
             {
                 throw new InvalidOperationException(
@@ -1157,8 +1020,8 @@ public sealed class DmlPlanFactory(
             for (var columnIndex = 0; columnIndex < insert.Columns.Length; columnIndex++)
             {
                 object? literalValue;
-                if (row[columnIndex] is LiteralExpr literal)
-                    literalValue = NormalizeInsertPreviewValue(literal.Value);
+                if (row[columnIndex].Unwrapped is S.Expr.Literal literal)
+                    literalValue = PreviewValue(literal.Item);
                 else if (allowExactSignedIntegers
                     && NativeSingleRowConflictSafety.ExactIntegerLiteral(row[columnIndex])
                         is long exactSignedInteger)
@@ -1167,7 +1030,7 @@ public sealed class DmlPlanFactory(
                     throw new InvalidOperationException(
                         $"INSERT VALUES preview requires canonical scalar literals, not {row[columnIndex].GetType().Name}.");
 
-                builder.Add(IdentifierText(insert.Columns[columnIndex]), literalValue);
+                builder.Add(insert.Columns[columnIndex].Value, literalValue);
             }
             rows.Add(builder.ToImmutable());
         }
@@ -1175,114 +1038,37 @@ public sealed class DmlPlanFactory(
         return rows.ToImmutable();
     }
 
-    private static object? NormalizeInsertPreviewValue(object? value)
+    private static object? PreviewValue(S.ScalarValue value) => value switch
     {
-        if (value is not JsonElement json) return value;
-        return json.ValueKind switch
-        {
-            JsonValueKind.Null or JsonValueKind.Undefined => null,
-            JsonValueKind.String => json.GetString(),
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            JsonValueKind.Number when json.TryGetInt64(out var integer) => integer,
-            JsonValueKind.Number when json.TryGetDecimal(out var number) => number,
-            JsonValueKind.Number => json.GetDouble(),
-            _ => throw new InvalidOperationException(
-                $"INSERT preview literal JSON kind '{json.ValueKind}' is not a scalar SQL value.")
-        };
-    }
+        S.ScalarValue.Boolean v => v.Item,
+        S.ScalarValue.Integer v when v.Item is >= int.MinValue and <= int.MaxValue => (int)v.Item,
+        S.ScalarValue.Integer v => (decimal)v.Item,
+        S.ScalarValue.Decimal v => v.Item,
+        S.ScalarValue.Floating v => v.Item,
+        S.ScalarValue.Text v => v.Item,
+        S.ScalarValue.Date v => v.Item,
+        S.ScalarValue.Time v => v.Item,
+        S.ScalarValue.LocalDateTime v => v.Item,
+        S.ScalarValue.OffsetDateTime v => v.Item,
+        S.ScalarValue.Duration v => v.Item,
+        S.ScalarValue.Bytes v => v.Item.ToArray(),
+        _ when value.IsNull => null,
+        _ => throw new InvalidOperationException("Unsupported INSERT preview literal.")
+    };
 
-    private static (DmlOperation Operation, NamedTableSource Target, SqlExpr? Predicate) MutationShape(
-        SqlStatement statement) => statement switch
-        {
-            UpdateStatement update => (DmlOperation.Update, update.Target, update.Predicate),
-            DeleteStatement delete => (DmlOperation.Delete, delete.Target, delete.Predicate),
-            _ => throw new InvalidOperationException(
-                $"Statement '{statement.GetType().Name}' is not a supported row-set DML mutation.")
-        };
-
-    private static ParsedStatement CloneParsedWithStatement(
-        ParsedStatement source,
-        SqlStatement statement) =>
-        new(
-            statement,
-            source.SourceDialect,
-            source.EnforceSourceDialectSyntax,
-            source.SourceProfile);
-
-    private static SqlStatement ReplaceTarget(
-        SqlStatement statement,
-        NamedTableSource resolvedTarget)
+    private static (DmlOperation Operation, S.Identifier Target) MutationShape(
+        S.Statement statement) => statement switch
     {
-        switch (statement)
-        {
-            case UpdateStatement update:
-                {
-                    var clone = new UpdateStatement(
-                        resolvedTarget,
-                        update.Assignments,
-                        update.Predicate,
-                        update.Span)
-                    {
-                        From = update.From,
-                        FromSources = update.FromSources,
-                        Ctes = update.Ctes,
-                        Returning = update.Returning
-                    };
-                    return clone;
-                }
-            case DeleteStatement delete:
-                {
-                    var clone = new DeleteStatement(
-                        resolvedTarget,
-                        delete.Predicate,
-                        delete.Span)
-                    {
-                        Using = delete.Using,
-                        UsingSources = delete.UsingSources,
-                        Ctes = delete.Ctes,
-                        Returning = delete.Returning
-                    };
-                    return clone;
-                }
-            case InsertStatement insert:
-                {
-                    var clone = new InsertStatement(
-                        resolvedTarget,
-                        insert.Columns,
-                        insert.Source,
-                        insert.Span)
-                    {
-                        Conflict = insert.Conflict,
-                        Returning = insert.Returning
-                    };
-                    return clone;
-                }
-            default:
-                throw new InvalidOperationException(
-                    $"Statement '{statement.GetType().Name}' is not a supported DML mutation.");
-        }
-    }
+        S.Statement.UpdateStatement update => (DmlOperation.Update, update.Item.Target),
+        S.Statement.DeleteStatement delete => (DmlOperation.Delete, delete.Item.Target),
+        _ => throw new InvalidOperationException("Expected UPDATE or DELETE.")
+    };
 
-    // Firebird has no SQL schema namespace. 'Default' is a metadata-only
-    // pseudo-schema, not an executable SQL qualifier. Retain that identity
-    // for audit/authorization but render only the physical relation name.
-    private static SqlIdentifier ExecutionTargetIdentifier(
-        SqlAgentToolType provider, string schema, string table) =>
-        provider == SqlAgentToolType.Firebird
-            && string.Equals(schema, "Default", StringComparison.OrdinalIgnoreCase)
-                ? MetadataIdentifier(table)
-                : MetadataIdentifier(schema, table);
+    // Firebird's Default pseudo-schema is metadata only.
+    private static string[] ExecutionTarget(SqlAgentToolType provider, string schema, string table) =>
+        provider == SqlAgentToolType.Firebird && string.Equals(schema, "Default", StringComparison.OrdinalIgnoreCase)
+            ? [table] : [schema, table];
 
-    private static SqlIdentifier MetadataIdentifier(params string[] parts) =>
-        new(
-            parts.Select(part => new IdentifierPart(
-                    part,
-                    true,
-                    SourceSpan.Unknown))
-                .ToImmutableArray(),
-            SourceSpan.Unknown);
-
-    private static string IdentifierText(SqlIdentifier identifier) =>
+    private static string IdentifierText(S.Identifier identifier) =>
         string.Join('.', identifier.Parts.Select(part => part.Value));
 }

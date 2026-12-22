@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using System.Collections.Immutable;
 using Xunit;
 
@@ -8,33 +9,33 @@ public sealed class CoreDmlConflictUpsertTests
     [Fact]
     public void Parse_PostgresConflictUpdate_ModelsExplicitTargetAndProposedAssignments()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (id, name, email) VALUES (1, 'Alice', 'a@example.com') " +
             "ON CONFLICT (id) DO UPDATE SET name = excluded.name, email = excluded.email",
             SqlAgentToolType.Postgres);
-        var insert = Assert.IsType<InsertStatement>(parsed.Statement);
-        var conflict = Assert.IsType<InsertConflictClause>(insert.Conflict);
+        var insert = Assert.IsType<S.Statement.InsertStatement>(parsed.Syntax).Item;
+        var conflict = Assert.IsType<S.InsertConflict>(insert.Conflict.Value);
 
-        Assert.Equal(InsertConflictActionKind.UpdateProposedValues, conflict.Action);
-        Assert.Equal(["id"], conflict.TargetColumns.Select(IdentifierText).ToArray());
-        Assert.Equal(["name", "email"], conflict.Assignments.Select(x => IdentifierText(x.Column)).ToArray());
-        Assert.Equal(["name", "email"], conflict.Assignments.Select(x => IdentifierText(Assert.IsType<SqlIdentifier>(x.ProposedColumn))).ToArray());
+        Assert.True(conflict.Action.IsUpdateProposedValues);
+        Assert.Equal(["id"], conflict.TargetColumns.Value.Items.Select(IdentifierText).ToArray());
+        Assert.Equal(["name", "email"], Assert.IsType<S.InsertConflictAction.UpdateProposedValues>(conflict.Action).Item.Items.Select(x => IdentifierText(x.Target)).ToArray());
+        Assert.Equal(["name", "email"], Assert.IsType<S.InsertConflictAction.UpdateProposedValues>(conflict.Action).Item.Items.Select(x => IdentifierText(Assert.IsType<S.ConflictValue.ConflictProposedColumn>(x.Value).Item)).ToArray());
     }
 
     [Fact]
     public void Parse_PostgresConflictUpdate_ModelsDeterministicArithmeticValue()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO inventory (id, quantity) VALUES (1, 3) " +
             "ON CONFLICT (id) DO UPDATE SET quantity = quantity + excluded.quantity * 2",
             SqlAgentToolType.Postgres);
-        var insert = Assert.IsType<InsertStatement>(parsed.Statement);
-        var conflict = Assert.IsType<InsertConflictClause>(insert.Conflict);
-        var assignment = Assert.Single(conflict.Assignments);
+        var insert = Assert.IsType<S.Statement.InsertStatement>(parsed.Syntax).Item;
+        var conflict = Assert.IsType<S.InsertConflict>(insert.Conflict.Value);
+        var assignment = Assert.Single(Assert.IsType<S.InsertConflictAction.UpdateProposedValues>(conflict.Action).Item.Items);
 
-        Assert.Equal("quantity", IdentifierText(assignment.Column));
-        Assert.Null(assignment.ProposedColumn);
-        Assert.IsType<BinaryExpr>(assignment.Value);
+        Assert.Equal("quantity", IdentifierText(assignment.Target));
+        Assert.False(assignment.Value.IsConflictProposedColumn);
+        Assert.IsType<S.ConflictValue.ConflictBinary>(assignment.Value);
     }
 
     [Fact]
@@ -139,7 +140,7 @@ public sealed class CoreDmlConflictUpsertTests
     [Fact]
     public void Compile_RichConflictUpdate_CrossProvider_RemainsFailClosed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO inventory (id, quantity) VALUES (1, 3) " +
             "ON CONFLICT (id) DO UPDATE SET quantity = quantity + excluded.quantity",
             SqlAgentToolType.Postgres);
@@ -148,11 +149,11 @@ public sealed class CoreDmlConflictUpsertTests
             ServerVersion: new Version(3, 24));
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Sqlite,
                 new SqlPlanValidationContext("policy-v1"),
-                targetProfile: sqlite));
+                targetProfile: sqlite, policy: null, conflictTargetAssurance: null));
 
         Assert.Contains("native-only", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("conflict-update", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -162,7 +163,7 @@ public sealed class CoreDmlConflictUpsertTests
     public void Parse_ConflictUpdateFunction_RemainsFailClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "INSERT INTO users (id, name) VALUES (1, 'Alice') " +
                 "ON CONFLICT (id) DO UPDATE SET name = LOWER(excluded.name)",
                 SqlAgentToolType.Postgres));
@@ -208,25 +209,25 @@ public sealed class CoreDmlConflictUpsertTests
                            "ON CONFLICT (id) DO UPDATE SET name = excluded.name";
 
         var sourceError = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Sqlite));
+            SqlDocument.ParseDml(sql, SqlAgentToolType.Sqlite));
         Assert.Contains("3.24", sourceError.Message, StringComparison.OrdinalIgnoreCase);
 
         var profile = new SqlProviderCapabilityProfile(
             SqlAgentToolType.Sqlite,
             ServerVersion: new Version(3, 24));
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Sqlite, profile);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Sqlite, profile);
         var targetError = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Sqlite,
                 new SqlPlanValidationContext("policy-v1")));
         Assert.Contains("3.24", targetError.Message, StringComparison.OrdinalIgnoreCase);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Sqlite,
             new SqlPlanValidationContext("policy-v1"),
-            targetProfile: profile);
+            targetProfile: profile, policy: null, conflictTargetAssurance: null);
         Assert.Contains("ON CONFLICT", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("excluded", command.Sql, StringComparison.OrdinalIgnoreCase);
     }
@@ -235,7 +236,7 @@ public sealed class CoreDmlConflictUpsertTests
     public void Parse_MySqlNativeOnDuplicateKey_FailsClosedWithExplicitReason()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "INSERT INTO users (id, name) VALUES (1, 'Alice') " +
                 "ON DUPLICATE KEY UPDATE name = name",
                 SqlAgentToolType.MySQL));
@@ -252,13 +253,13 @@ public sealed class CoreDmlConflictUpsertTests
         SqlAgentToolType targetProvider,
         string expectedMessage)
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (id, name) VALUES (1, 'Alice') " +
             "ON CONFLICT (id) DO UPDATE SET name = excluded.name",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 targetProvider,
                 new SqlPlanValidationContext("policy-v1")));
@@ -270,7 +271,7 @@ public sealed class CoreDmlConflictUpsertTests
     public void Parse_ConflictUpdateArbitraryExpression_FailsClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "INSERT INTO users (id, name) VALUES (1, 'Alice') " +
                 "ON CONFLICT (id) DO UPDATE SET name = excluded.name || '!'",
                 SqlAgentToolType.Postgres));
@@ -281,12 +282,12 @@ public sealed class CoreDmlConflictUpsertTests
     [Fact]
     public void Compile_ConflictTargetMustBeExplicitInsertColumn()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (name) VALUES ('Alice') ON CONFLICT (id) DO NOTHING",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1")));
@@ -297,13 +298,13 @@ public sealed class CoreDmlConflictUpsertTests
     [Fact]
     public void Compile_ProposedUpdateSourceMustBeExplicitInsertColumn()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (id) VALUES (1) " +
             "ON CONFLICT (id) DO UPDATE SET name = excluded.name",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1")));
@@ -315,13 +316,13 @@ public sealed class CoreDmlConflictUpsertTests
     [Fact]
     public void Compile_MultiRowConflictUpdate_RemainsFailClosedWithoutUniqueIndexMetadata()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (id, name) VALUES (1, 'Alice'), (2, 'Bob') " +
             "ON CONFLICT (id) DO UPDATE SET name = excluded.name",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1")));
@@ -347,20 +348,12 @@ public sealed class CoreDmlConflictUpsertTests
     [Fact]
     public void Compile_PostgresInsertSelectConflictDoNothing_IsSupported()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
-            "INSERT INTO users (id, name) SELECT id, name FROM staged_users",
+        var parsed = SqlDocument.ParseDml(
+            "INSERT INTO users (id, name) SELECT id, name FROM staged_users ON CONFLICT (id) DO NOTHING",
             SqlAgentToolType.Postgres);
-        var insert = Assert.IsType<InsertStatement>(parsed.Statement);
-        var conflict = new InsertConflictClause(
-            ImmutableArray.Create(Id("id")),
-            InsertConflictActionKind.DoNothing,
-            ImmutableArray<InsertConflictAssignment>.Empty,
-            SourceSpan.Unknown);
-        insert.Conflict = conflict;
-        parsed.Statement = insert;
         var structured = parsed;
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             structured,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -373,21 +366,13 @@ public sealed class CoreDmlConflictUpsertTests
     [Fact]
     public void Compile_PostgresInsertSelectConflictUpdate_RemainsFailClosedWithoutCardinalityAssurance()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
-            "INSERT INTO users (id, name) SELECT id, name FROM staged_users",
+        var parsed = SqlDocument.ParseDml(
+            "INSERT INTO users (id, name) SELECT id, name FROM staged_users ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name",
             SqlAgentToolType.Postgres);
-        var insert = Assert.IsType<InsertStatement>(parsed.Statement);
-        var conflict = new InsertConflictClause(
-            ImmutableArray.Create(Id("id")),
-            InsertConflictActionKind.UpdateProposedValues,
-            ImmutableArray.Create(new InsertConflictAssignment(Id("name"), Id("name"), SourceSpan.Unknown)),
-            SourceSpan.Unknown);
-        insert.Conflict = conflict;
-        parsed.Statement = insert;
         var structured = parsed;
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 structured,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1")));
@@ -403,16 +388,16 @@ public sealed class CoreDmlConflictUpsertTests
         SqlProviderCapabilityProfile? sourceProfile = null,
         SqlProviderCapabilityProfile? targetProfile = null)
     {
-        var parsed = CoreSqlTextParser.ParseDml(sql, sourceDialect, sourceProfile);
-        return CoreDmlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseDml(sql, sourceDialect, sourceProfile);
+        return SqlCoreFacade.CompileDml(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),
-            targetProfile: targetProfile);
+            targetProfile: targetProfile, policy: null, conflictTargetAssurance: null);
     }
 
-    private static SqlIdentifier Id(string value) => SqlIdentifier.Unquoted(value, SourceSpan.Unknown);
 
-    private static string IdentifierText(SqlIdentifier identifier) =>
+
+    private static string IdentifierText(S.Identifier identifier) =>
         string.Join('.', identifier.Parts.Select(part => part.Value));
 }

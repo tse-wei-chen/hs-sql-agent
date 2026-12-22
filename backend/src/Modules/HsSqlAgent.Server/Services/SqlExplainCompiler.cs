@@ -2,12 +2,12 @@ using System.Collections;
 using Admin.Service.Models;
 using HsSqlAgent.Provider.Abstractions;
 using HsSqlAgent.Server.Models;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Binding;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Models;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Binding;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Models;
+using HsSqlCore.Compiler.SqlParsing;
 
 namespace HsSqlAgent.Server.Services;
 
@@ -115,7 +115,7 @@ internal sealed class SqlExplainCompiler(ISqlCompileEvidenceObserver? compileEvi
         try
         {
             var sourceProfile = sourceDialect == provider.Type ? targetProfile : null;
-            var parsedBatch = CoreDmlBatchTextParser.ParseDmlBatch(
+            var parsedBatch = SqlMutationBatch.Parse(
                 request.Sql,
                 sourceDialect,
                 sourceProfile);
@@ -132,7 +132,7 @@ internal sealed class SqlExplainCompiler(ISqlCompileEvidenceObserver? compileEvi
             for (var index = 0; index < parsedBatch.Count; index++)
             {
                 var parsed = parsedBatch.Statements[index];
-                TypedDmlRuntime.EnsureSupportedStatement(parsed.Statement);
+                TypedDmlRuntime.EnsureSupportedStatement(parsed.Syntax);
                 CompiledSqlCommand command;
                 try
                 {

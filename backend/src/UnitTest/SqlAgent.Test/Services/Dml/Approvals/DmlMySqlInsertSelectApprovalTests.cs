@@ -1,6 +1,6 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.SqlParsing;
 using MySql.Data.MySqlClient;
 using SqlAgent.Service.Core.Execution;
 using Xunit;
@@ -159,11 +159,11 @@ public sealed class DmlMySqlInsertSelectApprovalTests
     [Fact]
     public void NativeInnoDb_FiveEqualityTerms_RejectsAtHostShapeGate()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO app.target (name) SELECT name FROM app.source " +
             "WHERE id = 1 AND name = 'Carol' AND id = 1 AND name = 'Carol' AND id = 1",
             SqlAgentToolType.MySQL);
-        var insert = Assert.IsType<HsSqlAgent.SqlCore.Core.Ast.InsertStatement>(parsed.Statement);
+        var insert = Assert.IsType<S.Statement.InsertStatement>(parsed.Syntax).Item;
         var rejection = Assert.Throws<NotSupportedException>(
             () => NativeInsertSelectSafety.RequireShape(
                 insert, SqlAgentToolType.MySQL, SqlAgentToolType.MySQL, maxAffectedRows: 2));
@@ -555,7 +555,7 @@ public sealed class DmlMySqlInsertSelectApprovalTests
         string connString, string schema, string target, string source, string sql,
         bool grantSource = true)
     {
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MySQL);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MySQL);
         await using var conn = provider.Connections.Create(connString);
         await conn.OpenAsync(TestContext.Current.CancellationToken);
         var snapshot = await native.CaptureAsync(

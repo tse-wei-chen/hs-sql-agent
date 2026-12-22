@@ -1,3 +1,4 @@
+using SqlAgent.Service.Factories;
 using System.Reflection;
 using System.Text.Json;
 using Admin.Service.Data.Entites;
@@ -7,8 +8,8 @@ using Common.Interfaces;
 using Common.Models;
 using HsSqlAgent.Server.Controllers;
 using HsSqlAgent.Server.Models;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Models;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Moq;

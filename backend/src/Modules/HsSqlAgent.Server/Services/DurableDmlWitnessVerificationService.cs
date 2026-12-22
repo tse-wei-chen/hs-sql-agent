@@ -1,9 +1,10 @@
+using HsSqlAgent.Provider.Abstractions;
 using System.Security.Cryptography;
 using System.Text;
 using Admin.Service.Data;
 using Admin.Service.Models;
 using Common.Interfaces;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SqlAgent.Service.Core.Execution;

@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Core.Ast;
+using HsSqlCore.Compiler.Enums;
 
 namespace SqlAgent.Service.Core.Execution;
 
@@ -22,25 +21,20 @@ internal static class NativeSingleRowConflictSafety
         ImmutableArray<string> UpdatedColumns = default,
         ImmutableArray<ProposedValue> ProposedValues = default);
 
-    // The F# -> CLR AST sometimes expresses a signed integer as UnaryExpr.
-    // Admit unary +/- ONLY around a single exact integral literal. Never
-    // evaluate arithmetic, floating point, implicit conversions or functions.
-    internal static long? ExactIntegerLiteral(SqlExpr expression)
+    internal static long? ExactIntegerLiteral(S.Expr expression)
     {
-        static decimal? DecimalLiteral(SqlExpr value) => value switch
+        static decimal? Number(S.Expr value) => value.Unwrapped switch
         {
-            LiteralExpr { Value: int n } => n,
-            LiteralExpr { Value: long n } => n,
-            LiteralExpr { Value: decimal n } => n,
+            S.Expr.Literal { Item: S.ScalarValue.Integer n } => n.Item,
+            S.Expr.Literal { Item: S.ScalarValue.Decimal n } => n.Item,
             _ => null
         };
-        decimal? candidate = expression switch
+
+        decimal? candidate = expression.Unwrapped switch
         {
-            UnaryExpr { Operator: "-", Operand: var operand }
-                when DecimalLiteral(operand) is decimal magnitude => -magnitude,
-            UnaryExpr { Operator: "+", Operand: var operand }
-                when DecimalLiteral(operand) is decimal magnitude => magnitude,
-            _ => DecimalLiteral(expression)
+            S.Expr.Unary { Item1.IsNegate: true } unary => -Number(unary.Item2),
+            S.Expr.Unary { Item1.IsPositive: true } unary => Number(unary.Item2),
+            _ => Number(expression)
         };
         return candidate is decimal n
             && n == decimal.Truncate(n)
@@ -48,25 +42,25 @@ internal static class NativeSingleRowConflictSafety
             ? (long)n : null;
     }
 
-    internal static bool IsBoundedShape(InsertStatement insert) =>
+    internal static bool IsBoundedShape(S.Insert insert) =>
         IsBoundedShape(insert, SqlAgentToolType.Sqlite)
         || IsBoundedShape(insert, SqlAgentToolType.Postgres)
         || IsBoundedUpdateShape(insert);
 
-    internal static bool IsBoundedUpdateShape(InsertStatement insert)
+    internal static bool IsBoundedUpdateShape(S.Insert insert)
     {
         try { RequireShape(insert, SqlAgentToolType.Postgres, SqlAgentToolType.Postgres, 1, update: true); return true; }
         catch (NotSupportedException) { return false; }
     }
 
-    private static bool IsBoundedShape(InsertStatement insert, SqlAgentToolType dialect)
+    private static bool IsBoundedShape(S.Insert insert, SqlAgentToolType dialect)
     {
         try { RequireShape(insert, dialect, dialect, 1); return true; }
         catch (NotSupportedException) { return false; }
     }
 
     internal static Shape RequireShape(
-        InsertStatement insert,
+        S.Insert insert,
         SqlAgentToolType source,
         SqlAgentToolType target,
         int maxAffectedRows,
@@ -78,23 +72,22 @@ internal static class NativeSingleRowConflictSafety
         if (maxAffectedRows != 1)
             throw new NotSupportedException(
                 "Native conflict skip requires a strict one-row affected-row cap.");
-        if (insert.Conflict is not { } conflict
+        var conflict = insert.Conflict?.Value;
+        var assignments = (conflict?.Action as S.InsertConflictAction.UpdateProposedValues)?.Item.Items;
+        var rows = insert.Rows;
+        if (conflict is null
             || (update
                 ? target != SqlAgentToolType.Postgres
-                    || conflict.Action != InsertConflictActionKind.UpdateProposedValues
-                    || conflict.Assignments.Length is < 1 or > 4
-                    || insert.Columns.Length != conflict.Assignments.Length + 1
-                : conflict.Action != InsertConflictActionKind.DoNothing
-                    || !conflict.Assignments.IsDefaultOrEmpty)
-            || conflict.TargetColumns.Length != 1
-            || insert.Source is not InsertValuesSource values
-            || values.Rows.Length != 1
-            || (target == SqlAgentToolType.Sqlite && !insert.Returning.IsDefaultOrEmpty)
-            || insert.Target.Alias is not null)
+                    || assignments is null || assignments.Length is < 1 or > 4
+                    || insert.Columns.Length != assignments.Length + 1
+                : !conflict.Action.IsDoNothing)
+            || conflict.TargetColumns?.Value.Items.Length != 1
+            || rows.Length != 1
+            || (target == SqlAgentToolType.Sqlite && !insert.Returning.IsEmpty))
             throw new NotSupportedException(
                 "Native conflict approval requires one explicit UNIQUE key and one VALUES row; SQLite DO NOTHING forbids RETURNING, while PostgreSQL permits only independently proven direct-column result projections.");
 
-        var targetIdentifier = conflict.TargetColumns[0];
+        var targetIdentifier = conflict.TargetColumns.Value.Items[0];
         if (targetIdentifier.Parts.Length != 1)
             throw new NotSupportedException(
                 "Native conflict target must be an unqualified UNIQUE key column.");
@@ -102,21 +95,17 @@ internal static class NativeSingleRowConflictSafety
         var comparison = target == SqlAgentToolType.Postgres
             ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         var matches = insert.Columns.Select((col, index) => (col, index))
-            .Where(item => item.col.Parts.Length == 1
-                && string.Equals(item.col.Parts[0].Value, key, comparison))
+            .Where(item => string.Equals(item.col.Value, key, comparison))
             .ToArray();
-        if (matches.Length != 1 || insert.Columns.Any(col => col.Parts.Length != 1)
-            || values.Rows[0].Length != insert.Columns.Length)
+        if (matches.Length != 1
+            || rows[0].Length != insert.Columns.Length)
             throw new NotSupportedException(
                 "Native conflict key must occur exactly once in a complete explicit INSERT column list.");
 
-        // The closed F# -> CLR adapter exposes exact small integers as Int32,
-        // and larger integers as Decimal. Never coerce floats, strings or NULL.
-        var exactInteger = values.Rows[0][matches[0].index] switch
+        long? exactInteger = rows[0][matches[0].index].Unwrapped switch
         {
-            LiteralExpr { Value: int number } => (long?)number,
-            LiteralExpr { Value: long number } => number,
-            LiteralExpr { Value: decimal number }
+            S.Expr.Literal { Item: S.ScalarValue.Integer n } => n.Item,
+            S.Expr.Literal { Item: S.ScalarValue.Decimal { Item: var number } }
                 when number == decimal.Truncate(number)
                   && number >= long.MinValue && number <= long.MaxValue =>
                 (long)number,
@@ -130,12 +119,12 @@ internal static class NativeSingleRowConflictSafety
             // Conflict-skip attests one physical key, not other INSERT fields,
             // so the only safe returned projection is that exact key. A skip
             // returns zero actual rows; no preview data is disclosed instead.
-            if (!insert.Returning.IsDefaultOrEmpty
+            if (!insert.Returning.IsEmpty
                 && (target != SqlAgentToolType.Postgres
                     || insert.Returning.Length != 1
-                    || insert.Returning[0] is not DmlReturningColumnItem
-                    { Identifier.Parts.Length: 1 } returnedKey
-                    || !string.Equals(returnedKey.Identifier.Parts[0].Value,
+                    || insert.Returning[0] is not S.ReturningItem.ReturningColumn
+                    { Item1.Parts.Length: 1, Item2: null } returnedKey
+                    || !string.Equals(returnedKey.Item1.Parts[0].Value,
                         key, StringComparison.Ordinal)))
                 throw new NotSupportedException(
                     "Native PostgreSQL DO NOTHING RETURNING permits only its single, exact, unqualified physical UNIQUE key.");
@@ -148,16 +137,15 @@ internal static class NativeSingleRowConflictSafety
         var seen = new HashSet<string>(StringComparer.Ordinal) { key };
         // Fingerprint field lookup folds case, unlike PostgreSQL quoted names.
         var fingerprintNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { key };
-        var updated = ImmutableArray.CreateBuilder<string>(conflict.Assignments.Length);
-        var proposedValues = ImmutableArray.CreateBuilder<ProposedValue>(conflict.Assignments.Length);
-        foreach (var assignment in conflict.Assignments)
+        var updated = ImmutableArray.CreateBuilder<string>(assignments!.Length);
+        var proposedValues = ImmutableArray.CreateBuilder<ProposedValue>(assignments!.Length);
+        foreach (var assignment in assignments!)
         {
-            if (assignment.Column.Parts.Length != 1
-                || assignment.ProposedColumn is not { Parts.Length: 1 } proposed
-                || assignment.Value is not null)
+            if (assignment.Target.Parts.Length != 1
+                || assignment.Value is not S.ConflictValue.ConflictProposedColumn { Item: { Parts.Length: 1 } proposed })
                 throw new NotSupportedException(
                     "Native PostgreSQL conflict update requires only SET column = EXCLUDED.column assignments.");
-            var name = assignment.Column.Parts[0].Value;
+            var name = assignment.Target.Parts[0].Value;
             if (!string.Equals(name, proposed.Parts[0].Value, StringComparison.Ordinal)
                 || !seen.Add(name)
                 || !fingerprintNames.Add(name))
@@ -165,8 +153,7 @@ internal static class NativeSingleRowConflictSafety
                     "PostgreSQL conflict UPDATE rejects case-folded row-fingerprint column ambiguity.");
             var ordinal = -1;
             for (var index = 0; index < insert.Columns.Length; index++)
-                if (insert.Columns[index].Parts.Length == 1
-                    && string.Equals(insert.Columns[index].Parts[0].Value, name, StringComparison.Ordinal))
+                if (string.Equals(insert.Columns[index].Value, name, StringComparison.Ordinal))
                 {
                     if (ordinal >= 0)
                         throw new NotSupportedException("Duplicate PostgreSQL INSERT column cannot be approved.");
@@ -175,11 +162,11 @@ internal static class NativeSingleRowConflictSafety
             if (ordinal < 0)
                 throw new NotSupportedException(
                     "Native PostgreSQL conflict update requires an explicit literal value for each updated column.");
-            var expression = values.Rows[0][ordinal];
-            var kind = expression switch
+            var expression = rows[0][ordinal];
+            var kind = expression.Unwrapped switch
             {
-                LiteralExpr { Value: string } => ProposedKind.Text,
-                LiteralExpr { Value: null } => ProposedKind.SqlNull,
+                S.Expr.Literal { Item: S.ScalarValue.Text } => ProposedKind.Text,
+                S.Expr.Literal { Item.IsNull: true } => ProposedKind.SqlNull,
                 _ when ExactIntegerLiteral(expression) is not null => ProposedKind.ExactInteger,
                 _ => throw new NotSupportedException(
                     "Native PostgreSQL conflict update requires exact TEXT, signed INT64 or SQL NULL literals; no casts or expressions.")
@@ -189,7 +176,7 @@ internal static class NativeSingleRowConflictSafety
                 kind == ProposedKind.ExactInteger ? ExactIntegerLiteral(expression)!.Value : 0));
         }
         if (seen.Count != insert.Columns.Length
-            || insert.Columns.Any(col => !seen.Contains(col.Parts[0].Value)))
+            || insert.Columns.Any(col => !seen.Contains(col.Value)))
             throw new NotSupportedException(
                 "Native PostgreSQL conflict update must update all and only explicitly inserted non-key columns.");
 
@@ -197,7 +184,7 @@ internal static class NativeSingleRowConflictSafety
         // covered by the sealed physical before/after plan. Never permit an
         // expression, wildcard, system field, alias or ambiguous identifier
         // to expand the native approval's row or effect scope.
-        if (!insert.Returning.IsDefaultOrEmpty)
+        if (!insert.Returning.IsEmpty)
         {
             if (insert.Returning.Length > insert.Columns.Length
                 || insert.Returning.Length > 5)
@@ -206,9 +193,9 @@ internal static class NativeSingleRowConflictSafety
             var returningNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in insert.Returning)
             {
-                if (item is not DmlReturningColumnItem { Identifier.Parts.Length: 1 } direct
-                    || !seen.Contains(direct.Identifier.Parts[0].Value)
-                    || !returningNames.Add(direct.Identifier.Parts[0].Value))
+                if (item is not S.ReturningItem.ReturningColumn { Item1.Parts.Length: 1, Item2: null } direct
+                    || !seen.Contains(direct.Item1.Parts[0].Value)
+                    || !returningNames.Add(direct.Item1.Parts[0].Value))
                     throw new NotSupportedException(
                         "Native PostgreSQL conflict UPDATE RETURNING requires distinct unqualified direct approved columns.");
             }
@@ -236,13 +223,13 @@ internal static class NativeSingleRowConflictSafety
     /// to be a plain decimal integer, verified against the closed AST value.
     /// </summary>
     internal static void RequireExactIntegerSourceTokens(
-        InsertStatement insert, Shape shape, string? rawSql)
+        S.Insert insert, Shape shape, string? rawSql)
     {
         if (shape.ProposedValues.IsDefaultOrEmpty
             || !shape.ProposedValues.Any(value => value.Kind == ProposedKind.ExactInteger))
             return;
         if (string.IsNullOrEmpty(rawSql)
-            || insert.Source is not InsertValuesSource { Rows.Length: 1 } values)
+            || insert.Rows is not { Length: 1 } rows)
             throw new NotSupportedException(
                 "PostgreSQL typed UPDATE requires original SQL for integer-source proof.");
 
@@ -252,8 +239,7 @@ internal static class NativeSingleRowConflictSafety
                 continue;
             var ordinal = -1;
             for (var i = 0; i < insert.Columns.Length; i++)
-                if (insert.Columns[i].Parts.Length == 1
-                    && string.Equals(insert.Columns[i].Parts[0].Value,
+                if (string.Equals(insert.Columns[i].Value,
                         proof.Column, StringComparison.Ordinal))
                 {
                     if (ordinal >= 0)
@@ -262,8 +248,8 @@ internal static class NativeSingleRowConflictSafety
                 }
             if (ordinal < 0)
                 throw new NotSupportedException("Missing integer-source column.");
-            var expression = values.Rows[0][ordinal];
-            var span = expression.Span;
+            var expression = rows[0][ordinal];
+            var span = expression.SourceSpan;
             if (span.Start < 0 || span.End <= span.Start || span.End > rawSql.Length)
                 throw new NotSupportedException(
                     "PostgreSQL typed UPDATE needs valid F# integer source spans.");

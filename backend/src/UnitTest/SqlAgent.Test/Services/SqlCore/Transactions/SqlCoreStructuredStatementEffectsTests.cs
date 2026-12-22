@@ -2,10 +2,10 @@ using System;
 using System.Diagnostics;
 using System.Collections.Generic;
 using System.Linq;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Catalog;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Script;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Catalog;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Script;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -124,7 +124,7 @@ public sealed class SqlCoreStructuredStatementEffectsTests
     [InlineData(SqlAgentToolType.Sqlite)]
     [InlineData(SqlAgentToolType.Oracle)]
     [InlineData(SqlAgentToolType.Firebird)]
-    public void ScriptAnalysis_UsesParsedStatementWithoutRedundantCatalogParse(SqlAgentToolType dialect)
+    public void ScriptAnalysis_UsesSqlDocumentWithoutRedundantCatalogParse(SqlAgentToolType dialect)
     {
         // The existing Source parser runs once for each visible Query/Mutation;
         // strict Catalog proof and Effects must reuse its typed statement.

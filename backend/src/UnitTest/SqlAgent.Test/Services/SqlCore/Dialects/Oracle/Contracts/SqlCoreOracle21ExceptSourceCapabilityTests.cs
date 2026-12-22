@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -27,8 +27,8 @@ public sealed class SqlCoreOracle21ExceptSourceCapabilityTests
         SqlAgentToolType source, SqlAgentToolType target,
         SqlProviderCapabilityProfile? sourceProfile = null,
         SqlProviderCapabilityProfile? targetProfile = null) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, source, sourceProfile),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, source, sourceProfile),
             target,
             new SqlPlanValidationContext("oracle-except-21c-v1"),
             new SqlExecutionPlanPolicy(), targetProfile);
@@ -68,7 +68,7 @@ public sealed class SqlCoreOracle21ExceptSourceCapabilityTests
         })
         {
             var error = Assert.ThrowsAny<Exception>(() =>
-                CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Oracle,
+                SqlDocument.ParseQuery(sql, SqlAgentToolType.Oracle,
                     major is null ? null : Oracle(major.Value)));
             Assert.Contains("21", error.Message, StringComparison.OrdinalIgnoreCase);
         }
@@ -93,7 +93,7 @@ public sealed class SqlCoreOracle21ExceptSourceCapabilityTests
             SqlAgentToolType.Oracle, SqlAgentToolType.Oracle, p);
         Assert.Contains(" MINUS ", plain.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.ThrowsAny<Exception>(() =>
-            CoreSqlTextParser.ParseQuery("SELECT 1 EXCEPT ALL SELECT 2",
+            SqlDocument.ParseQuery("SELECT 1 EXCEPT ALL SELECT 2",
                 SqlAgentToolType.Oracle, p));
     }
 
@@ -122,6 +122,6 @@ public sealed class SqlCoreOracle21ExceptSourceCapabilityTests
     [InlineData(SqlAgentToolType.Firebird)]
     public void OtherSourcesKeepTheirExistingExceptGrammar(SqlAgentToolType provider)
     {
-        Assert.NotNull(CoreSqlTextParser.ParseQuery("SELECT 1 EXCEPT SELECT 2", provider));
+        Assert.NotNull(SqlDocument.ParseQuery("SELECT 1 EXCEPT SELECT 2", provider));
     }
 }

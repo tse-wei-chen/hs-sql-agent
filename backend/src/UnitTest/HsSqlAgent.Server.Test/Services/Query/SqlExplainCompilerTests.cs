@@ -2,8 +2,8 @@ using Admin.Service.Models;
 using HsSqlAgent.Provider.Abstractions;
 using HsSqlAgent.Server.Models;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Models;
 using Moq;
 using Xunit;
 
@@ -170,7 +170,7 @@ public sealed class SqlExplainCompilerTests
     {
         const string secret = "fixture-opaque-observer-secret";
         var observer = new Mock<ISqlCompileEvidenceObserver>();
-        observer.Setup(x => x.Observe(It.IsAny<HsSqlAgent.SqlCore.Core.Compilation.SqlCompileEvidence?>()))
+        observer.Setup(x => x.Observe(It.IsAny<HsSqlCore.Compiler.Core.Compilation.SqlCompileEvidence?>()))
             .Throws(new InvalidOperationException(secret));
         var result = new SqlExplainCompiler(observer.Object).Explain(
             CreateProvider(SqlAgentToolType.Postgres).Object,

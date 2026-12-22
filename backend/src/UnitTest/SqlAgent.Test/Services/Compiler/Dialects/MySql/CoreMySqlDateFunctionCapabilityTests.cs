@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -64,8 +65,8 @@ public sealed class CoreMySqlDateFunctionCapabilityTests
         string sql,
         SqlAgentToolType source,
         SqlAgentToolType target) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, source),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, source),
             target,
             new SqlPlanValidationContext("mysql-date-function-v1"),
             new SqlExecutionPlanPolicy());

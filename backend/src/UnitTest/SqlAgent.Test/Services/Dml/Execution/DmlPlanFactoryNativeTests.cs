@@ -10,7 +10,7 @@ public class DmlPlanFactoryNativeTests
     public async Task CreateAsync_UsesSameCorePredicateForMutationAndMatchPlan()
     {
         var metadata = CreateUsersMetadata(primaryKey: true);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET status = 'disabled' WHERE id = 7 AND owner_id = other_id",
             SqlAgentToolType.Postgres);
 
@@ -43,7 +43,7 @@ public class DmlPlanFactoryNativeTests
     public async Task CreateAsync_JoinedUpdate_PreservesAliasAndDerivedSourceInDistinctMatchPlan()
     {
         var metadata = CreateUsersMetadata(primaryKey: true);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users AS u SET status = p.status FROM (SELECT user_id, status FROM profiles) AS p WHERE u.id = p.user_id",
             SqlAgentToolType.Postgres);
 
@@ -79,7 +79,7 @@ public class DmlPlanFactoryNativeTests
         var sql = ctes + (update
             ? "UPDATE users SET status = 'disabled' FROM picked WHERE users.id = picked.id"
             : "DELETE FROM users FROM picked WHERE users.id = picked.id");
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             sql, SqlAgentToolType.MsSqlServer, profile);
 
         var plan = await new DmlPlanFactory(metadata.Object).CreateAsync(
@@ -119,7 +119,7 @@ public class DmlPlanFactoryNativeTests
             SqlAgentToolType.MsSqlServer, new Version(16, 0));
         var sql = "WITH picked AS (SELECT id FROM private_source) " +
             "UPDATE users SET status = 'disabled' FROM picked WHERE users.id = picked.id";
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             sql, SqlAgentToolType.MsSqlServer, profile);
         await Assert.ThrowsAsync<SqlCompilationException>(() =>
             new DmlPlanFactory(metadata.Object).CreateAsync(
@@ -136,7 +136,7 @@ public class DmlPlanFactoryNativeTests
     public async Task CreateAsync_JoinedDelete_CountOnlyIdentity_RemainsFailClosed()
     {
         var metadata = CreateUsersMetadata(primaryKey: false);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users USING profiles WHERE users.id = profiles.user_id",
             SqlAgentToolType.Postgres);
 
@@ -157,7 +157,7 @@ public class DmlPlanFactoryNativeTests
     public async Task CreateAsync_InsertValues_BindsExactPayloadWithoutPrimaryKeyMatchPlan()
     {
         var metadata = CreateUsersMetadata(primaryKey: false);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (id, status) VALUES (7, 'active'), (8, 'pending')",
             SqlAgentToolType.Postgres);
 
@@ -190,7 +190,7 @@ public class DmlPlanFactoryNativeTests
     public async Task CreateAsync_InsertValues_RejectsPayloadAboveMaximumBeforeApproval()
     {
         var metadata = CreateUsersMetadata(primaryKey: false);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO users (id, status) VALUES (7, 'active'), (8, 'pending')",
             SqlAgentToolType.Postgres);
 

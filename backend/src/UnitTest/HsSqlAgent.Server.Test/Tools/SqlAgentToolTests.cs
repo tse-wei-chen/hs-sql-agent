@@ -1,4 +1,4 @@
-using HsSqlAgent.SqlCore;
+using HsSqlCore.Compiler;
 using System.ComponentModel;
 using System.Reflection;
 using HsSqlAgent.Server.Services;
@@ -51,17 +51,17 @@ public class SqlAgentToolTests
     [Fact]
     public void TypedDmlSupportGuard_AllowsInsertValuesButRejectsInsertSelect()
     {
-        var insertValues = CoreSqlTextParser.ParseDml(
+        var insertValues = SqlDocument.ParseDml(
             "INSERT INTO public.users (id, name) VALUES (1, 'Alice')",
             SqlAgentToolType.Postgres);
-        var insertSelect = CoreSqlTextParser.ParseDml(
+        var insertSelect = SqlDocument.ParseDml(
             "INSERT INTO public.users (name) SELECT name FROM public.pending_users",
             SqlAgentToolType.Postgres);
 
-        Assert.True(TypedDmlRuntime.SupportsStatement(insertValues.Statement));
-        Assert.False(TypedDmlRuntime.SupportsStatement(insertSelect.Statement));
+        Assert.True(TypedDmlRuntime.SupportsStatement(insertValues.Syntax));
+        Assert.False(TypedDmlRuntime.SupportsStatement(insertSelect.Syntax));
         var error = Assert.Throws<NotSupportedException>(() =>
-            TypedDmlRuntime.EnsureSupportedStatement(insertSelect.Statement));
+            TypedDmlRuntime.EnsureSupportedStatement(insertSelect.Syntax));
         Assert.Contains("INSERT ... SELECT", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("fail-closed", error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -69,7 +69,7 @@ public class SqlAgentToolTests
     [Fact]
     public void InspectionFacts_ShouldInspectNestedWindowSubqueries()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT LAG(order_date) OVER (" +
             "PARTITION BY COALESCE((SELECT id FROM secret_partition_table), 0) " +
             "ORDER BY COALESCE((SELECT id FROM secret_order_table), 0)) FROM orders",
@@ -86,7 +86,7 @@ public class SqlAgentToolTests
     [Fact]
     public void InspectionFacts_ShouldNotTreatTableAliasAsPhysicalTableExemption()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT secret.id FROM secret AS secret",
             SqlAgentToolType.Postgres);
 

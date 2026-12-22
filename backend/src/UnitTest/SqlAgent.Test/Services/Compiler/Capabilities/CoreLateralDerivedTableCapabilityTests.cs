@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -17,20 +18,18 @@ public sealed class CoreLateralDerivedTableCapabilityTests
     [Fact]
     public void Parse_PostgresLateralDerivedTable_IsPreservedStructurally()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             CorrelatedSql,
             SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var join = Assert.Single(select.Joins);
-        var derived = Assert.IsType<DerivedTableSource>(join.Source);
-
-        Assert.True(derived.IsLateral);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var join = Assert.Single(select.Head.Joins);
+        Assert.IsType<S.TableSource.LateralDerivedTable>(join.Source);
     }
 
     [Fact]
     public void Compile_PostgresLateral_CanReferencePrecedingFromItem()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             CorrelatedSql,
             SqlAgentToolType.Postgres);
 
@@ -43,7 +42,7 @@ public sealed class CoreLateralDerivedTableCapabilityTests
     [Fact]
     public void Compile_OrdinaryDerivedTable_CannotReferencePrecedingFromItem()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             NonLateralCorrelatedSql,
             SqlAgentToolType.Postgres);
 
@@ -63,7 +62,7 @@ public sealed class CoreLateralDerivedTableCapabilityTests
             "LEFT JOIN LATERAL (SELECT u.id AS id) q ON TRUE";
 
         var command = Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres),
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres),
             SqlAgentToolType.Postgres);
 
         Assert.Contains("LEFT JOIN LATERAL", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -74,7 +73,7 @@ public sealed class CoreLateralDerivedTableCapabilityTests
     public void Parse_RightJoinLateral_RemainsFailClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT a.id FROM alpha a " +
                 "RIGHT JOIN LATERAL (SELECT a.id AS id) q ON TRUE",
                 SqlAgentToolType.Postgres));
@@ -86,7 +85,7 @@ public sealed class CoreLateralDerivedTableCapabilityTests
     public void Parse_Postgres92Lateral_FailsAtSourceVersionBoundary()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 CorrelatedSql,
                 SqlAgentToolType.Postgres,
                 Profile(SqlAgentToolType.Postgres, 9, 2)));
@@ -100,7 +99,7 @@ public sealed class CoreLateralDerivedTableCapabilityTests
     public void Compile_Postgres93Lateral_EmitsNativeSyntax()
     {
         var profile = Profile(SqlAgentToolType.Postgres, 9, 3);
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             CorrelatedSql,
             SqlAgentToolType.Postgres,
             profile);
@@ -116,7 +115,7 @@ public sealed class CoreLateralDerivedTableCapabilityTests
     [Fact]
     public void Compile_Postgres92TargetLateral_FailsBeforeRender()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             CorrelatedSql,
             SqlAgentToolType.Postgres);
 
@@ -135,7 +134,7 @@ public sealed class CoreLateralDerivedTableCapabilityTests
     public void Parse_MySqlLateral_FailsAtSourceBoundary()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT q.id FROM LATERAL (SELECT id FROM users) q",
                 SqlAgentToolType.MySQL));
 
@@ -146,7 +145,7 @@ public sealed class CoreLateralDerivedTableCapabilityTests
     [Fact]
     public void Compile_PostgresLateralToMySql_FailsAtTargetProof()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT q.id FROM LATERAL (SELECT id FROM users) q",
             SqlAgentToolType.Postgres);
 
@@ -185,10 +184,10 @@ public sealed class CoreLateralDerivedTableCapabilityTests
             item => item.Id == "select.lateral_derived");
 
     private static CompiledSqlCommand Compile(
-        ParsedStatement parsed,
+        SqlDocument parsed,
         SqlAgentToolType targetProvider,
         SqlProviderCapabilityProfile? targetProfile = null) =>
-        CoreSqlCompiler.CreateDefault().Compile(
+        SqlCoreFacade.CompileQuery(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("lateral-derived-v1"),

@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -66,8 +67,8 @@ public sealed class CoreNativePaginationRangeTests
     }
 
     private static CompiledSqlCommand CompileFirebirdSource(string sql) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Firebird),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Firebird),
             SqlAgentToolType.Firebird,
             new SqlPlanValidationContext("native-pagination-range-v1"),
             new SqlExecutionPlanPolicy());
@@ -75,8 +76,8 @@ public sealed class CoreNativePaginationRangeTests
     private static CompiledSqlCommand Compile(
         string sql,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres),
             targetProvider,
             new SqlPlanValidationContext("native-pagination-range-v1"),
             new SqlExecutionPlanPolicy());

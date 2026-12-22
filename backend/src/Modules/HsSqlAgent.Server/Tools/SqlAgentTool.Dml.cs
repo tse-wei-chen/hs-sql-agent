@@ -5,8 +5,8 @@ using Admin.Service.Models;
 using HsSqlAgent.Approvals;
 using HsSqlAgent.Server.Models;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.SqlParsing;
 using ModelContextProtocol.Server;
 
 namespace HsSqlAgent.Server.Tools;
@@ -31,7 +31,7 @@ public partial class SqlAgentTool
     {
         var stopwatch = Stopwatch.StartNew();
         long approvalWaitDurationMs = 0;
-        ParsedDmlBatch? parsedBatch = null;
+        SqlMutationBatch? parsedBatch = null;
         int? affectedRowCount = null;
         string? providerName = null;
         try
@@ -72,7 +72,7 @@ public partial class SqlAgentTool
             parsedBatch = await _typedDmlRuntime.ParseDmlBatchWithVerifiedRuntimeProfileUnderLeaseAsync(
                 provider, sqlConfig.ConnectionString, sql, dbType, _sqlConcurrencyLimiter, cancellationToken);
             foreach (var statement in parsedBatch.Statements)
-                TypedDmlRuntime.EnsureSupportedStatement(statement.Statement);
+                TypedDmlRuntime.EnsureSupportedStatement(statement.Syntax);
 
             var approvalContext = DmlApprovalExecutionContextResolver.FromMcp(_httpContextAccessor.HttpContext, dbType);
             var flow = new TypedDmlTransactionApprovalFlow(
@@ -311,7 +311,7 @@ public partial class SqlAgentTool
     }
 
     private async Task WriteDmlAuditAsync(
-        ParsedDmlBatch parsedBatch,
+        SqlMutationBatch parsedBatch,
         string result,
         string approvalStatus,
         Stopwatch stopwatch,
@@ -356,14 +356,14 @@ public partial class SqlAgentTool
         _ => null
     };
 
-    private static string DescribeDmlBatch(ParsedDmlBatch parsedBatch) =>
+    private static string DescribeDmlBatch(SqlMutationBatch parsedBatch) =>
         JsonSerializer.Serialize(new
         {
             StatementCount = parsedBatch.Count,
             Statements = DmlAuditStatement.DescribeBatch(parsedBatch)
         });
 
-    private static DmlBatchDescriptor DescribeBatch(ParsedDmlBatch parsedBatch)
+    private static DmlBatchDescriptor DescribeBatch(SqlMutationBatch parsedBatch)
     {
         if (parsedBatch.Count == 1)
         {

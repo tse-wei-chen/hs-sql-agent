@@ -4,7 +4,7 @@ using HsSqlAgent.Approvals;
 using HsSqlAgent.Provider.Sqlite;
 using HsSqlAgent.Server.Services;
 using HsSqlAgent.Server.Tools;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler.SqlParsing;
 using Microsoft.Data.Sqlite;
 using Moq;
 using SqlAgent.Service.Interfaces;
@@ -58,7 +58,7 @@ public sealed class DmlLeaseRevocationPrecommitTests
         var state = new Mock<ISecurityPolicyRuntimeState>();
         state.Setup(x => x.GetCurrent()).Returns(new SecurityPolicyModel { DmlMaxAffectedRows = 10 });
         var approval = new Mock<IDmlApprovalProvider>(MockBehavior.Strict);
-        var parsedBatch = CoreDmlBatchTextParser.ParseDmlBatch(Insert, SqlAgentToolType.Postgres);
+        var parsedBatch = SqlMutationBatch.Parse(Insert, SqlAgentToolType.Postgres);
 
         if (batch)
         {
@@ -110,7 +110,7 @@ public sealed class DmlLeaseRevocationPrecommitTests
                 .Returns(new SecurityPolicyModel { DmlMaxAffectedRows = 2 });
             var approver = new ApprovingProvider();
             var runtime = new TypedDmlRuntime();
-            var parsed = CoreDmlBatchTextParser.ParseDmlBatch(
+            var parsed = SqlMutationBatch.Parse(
                 "INSERT INTO main.users (id, name) VALUES (7, 'Alice')",
                 SqlAgentToolType.Sqlite);
             var provider = new SqliteProvider();

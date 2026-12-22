@@ -1,6 +1,6 @@
 using System.Reflection;
 using HsSqlAgent.Server.Models;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using SqlAgent.Service.Core.Execution;
 using Xunit;
 

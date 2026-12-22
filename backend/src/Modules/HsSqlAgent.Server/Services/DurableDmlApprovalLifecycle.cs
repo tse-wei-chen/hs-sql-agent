@@ -9,8 +9,8 @@ using Common.Interfaces;
 using HsSqlAgent.Approvals;
 using HsSqlAgent.Provider.Abstractions;
 using HsSqlAgent.Server.Tools;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Enums;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -499,7 +499,7 @@ internal sealed class DurableDmlApprovalLifecycle(
             concurrencyLimiter,
             cancellationToken);
         foreach (var statement in parsedBatch.Statements)
-            TypedDmlRuntime.EnsureSupportedStatement(statement.Statement);
+            TypedDmlRuntime.EnsureSupportedStatement(statement.Syntax);
 
         var approvalContext = new DmlApprovalExecutionContext(
             state.RequesterIdentity,
