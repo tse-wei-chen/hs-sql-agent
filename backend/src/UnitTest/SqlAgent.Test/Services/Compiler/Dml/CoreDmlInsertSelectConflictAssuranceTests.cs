@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using System.Collections.Immutable;
 using Xunit;
 
@@ -12,11 +13,11 @@ public sealed class CoreDmlInsertSelectConflictAssuranceTests
         var assurance = new DmlConflictTargetAssurance(ImmutableArray<string>.Empty)
             .WithSourceRowsUniqueByInsertColumns(["id"]);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"),
-            conflictTargetAssurance: assurance);
+            conflictTargetAssurance: assurance, policy: null, targetProfile: null);
 
         Assert.Contains("SELECT", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("ON CONFLICT (\"id\") DO UPDATE", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -32,33 +33,23 @@ public sealed class CoreDmlInsertSelectConflictAssuranceTests
             .WithSourceRowsUniqueByInsertColumns(["name"]);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1"),
-                conflictTargetAssurance: assurance));
+                conflictTargetAssurance: assurance, policy: null, targetProfile: null));
 
         Assert.Contains("match", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("conflict target", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static ParsedStatement BuildInsertSelectConflictUpdate()
+    private static SqlDocument BuildInsertSelectConflictUpdate()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
-            "INSERT INTO users (id, name) SELECT id, name FROM staged_users",
+        var parsed = SqlDocument.ParseDml(
+            "INSERT INTO users (id, name) SELECT id, name FROM staged_users ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name",
             SqlAgentToolType.Postgres);
-        var insert = Assert.IsType<InsertStatement>(parsed.Statement);
-        var conflict = new InsertConflictClause(
-            ImmutableArray.Create(Id("id")),
-            InsertConflictActionKind.UpdateProposedValues,
-            ImmutableArray.Create(
-                new InsertConflictAssignment(Id("name"), Id("name"), SourceSpan.Unknown)),
-            SourceSpan.Unknown);
-        insert.Conflict = conflict;
-        parsed.Statement = insert;
         return parsed;
     }
 
-    private static SqlIdentifier Id(string value) =>
-        SqlIdentifier.Unquoted(value, SourceSpan.Unknown);
+
 }

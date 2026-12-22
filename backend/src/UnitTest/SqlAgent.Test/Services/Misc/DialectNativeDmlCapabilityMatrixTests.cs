@@ -1,7 +1,8 @@
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Models;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Models;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -443,7 +444,7 @@ public sealed class DialectNativeDmlCapabilityMatrixTests
             : new SqlProviderCapabilityProfile(
                 targetDialect,
                 ServerVersion: targetVersion);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             sql,
             sourceDialect,
             sourceProfile);
@@ -460,12 +461,12 @@ public sealed class DialectNativeDmlCapabilityMatrixTests
                     Operation(expectedKind)));
         }
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             targetDialect,
             validationContext,
             targetProfile: targetProfile,
-            conflictTargetAssurance: assurance);
+            conflictTargetAssurance: assurance, policy: null);
 
         Assert.Equal(expectedKind, command.Kind);
         Assert.Equal(returnsRows, command.ReturnsRows);

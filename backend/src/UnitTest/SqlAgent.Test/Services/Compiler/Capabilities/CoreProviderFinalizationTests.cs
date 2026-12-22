@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,50 +8,21 @@ public class CoreProviderFinalizationTests
     [Fact]
     public void SubQueryAlias_IsVisibleThroughBaseSelectConditionContract()
     {
-        SelectCondition condition = new SubQuerySelectCondition
-        {
-            TableName = "orders",
-            Alias = "order_count"
-        };
-
-        Assert.Equal("order_count", condition.Alias);
+        var parsed = SqlDocument.ParseQuery(
+            "SELECT (SELECT COUNT(id) FROM orders) AS order_count FROM users",
+            SqlAgentToolType.Postgres);
+        var query = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var condition = Assert.Single(query.Head.Projection);
+        Assert.True(condition.Expression.Unwrapped.IsScalarSubquery);
+        Assert.Equal("order_count", condition.Alias.Value.Value);
     }
 
     [Fact]
     public void ScalarSubqueryProjection_EmitsOuterAlias()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            Alias = "u",
-            SelectColumns =
-            [
-                new SubQuerySelectCondition
-                {
-                    TableName = "orders",
-                    SelectColumns =
-                    [
-                        new FunctionSelectCondition
-                        {
-                            FunctionName = "COUNT",
-                            Arguments = [new FieldSelectCondition { FieldName = "id" }]
-                        }
-                    ],
-                    WhereColumnsAndValues =
-                    [
-                        new ColumnCompareWhereCondition
-                        {
-                            LeftFieldName = "user_id",
-                            Operator = "=",
-                            RightFieldName = "u.id"
-                        }
-                    ],
-                    Alias = "order_count"
-                }
-            ]
-        };
+        const string sql = "SELECT (SELECT COUNT(id) FROM orders WHERE user_id = u.id) AS order_count FROM users u";
 
-        var command = Compile(definition, SqlAgentToolType.Postgres);
+        var command = Compile(sql, SqlAgentToolType.Postgres);
 
         Assert.Contains("AS \"order_count\"", command.Sql, StringComparison.OrdinalIgnoreCase);
     }
@@ -58,14 +30,9 @@ public class CoreProviderFinalizationTests
     [Fact]
     public void Postgres_UnquotedIdentifiersFoldToLowercaseBeforeQuoting()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            Alias = "u",
-            SelectColumns = [new FieldSelectCondition { FieldName = "u.Name" }]
-        };
+        const string sql = "SELECT u.Name FROM users u";
 
-        var command = Compile(definition, SqlAgentToolType.Postgres);
+        var command = Compile(sql, SqlAgentToolType.Postgres);
 
         Assert.Contains("\"u\".\"name\"", command.Sql, StringComparison.Ordinal);
         Assert.DoesNotContain("\"u\".\"Name\"", command.Sql, StringComparison.Ordinal);
@@ -74,24 +41,9 @@ public class CoreProviderFinalizationTests
     [Fact]
     public void Firebird_NumericLiteralOnlyExpressionsHaveExplicitParameterTypes()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "orders",
-            SelectColumns =
-            [
-                new FunctionSelectCondition
-                {
-                    FunctionName = "ROUND",
-                    Arguments =
-                    [
-                        new ConstantSelectCondition { Constant = 1.25m },
-                        new ConstantSelectCondition { Constant = 2 }
-                    ]
-                }
-            ]
-        };
+        const string sql = "SELECT ROUND(1.25, 2) FROM orders";
 
-        var command = Compile(definition, SqlAgentToolType.Firebird);
+        var command = Compile(sql, SqlAgentToolType.Firebird);
 
         Assert.Contains("CAST(@p0 AS DECIMAL", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("CAST(@p1 AS INTEGER)", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -99,9 +51,9 @@ public class CoreProviderFinalizationTests
         Assert.IsType<int>(command.Parameters[1].Value);
     }
 
-    private static CompiledSqlCommand Compile(QueryDefinition definition, SqlAgentToolType provider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            new ParsedStatement(QueryDefinitionCoreMapper.Map(definition), provider),
+    private static CompiledSqlCommand Compile(string sql, SqlAgentToolType provider) =>
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, provider),
             provider,
             new SqlPlanValidationContext("provider-finalization-test"),
             new SqlExecutionPlanPolicy());

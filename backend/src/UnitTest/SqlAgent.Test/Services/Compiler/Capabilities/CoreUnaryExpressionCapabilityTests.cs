@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -13,29 +14,29 @@ public sealed class CoreUnaryExpressionCapabilityTests
     [InlineData(SqlAgentToolType.Firebird)]
     public void Parse_UnaryMinusColumn_IsStructured(SqlAgentToolType provider)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT -amount FROM orders",
             provider);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var unary = Assert.IsType<UnaryExpr>(
-            Assert.Single(select.Select).Expression);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var unary = Assert.IsType<S.Expr.Unary>(
+            Assert.Single(select.Head.Projection).Expression.Unwrapped);
 
-        Assert.Equal("-", unary.Operator);
-        Assert.IsType<ColumnExpr>(unary.Operand);
+        Assert.Equal(S.UnaryOperator.Negate, unary.Item1);
+        Assert.IsType<S.Expr.Column>(unary.Item2.Unwrapped);
     }
 
     [Fact]
     public void Parse_UnaryPlusArithmeticExpression_IsStructured()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT +(amount * 2) FROM orders",
             SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var unary = Assert.IsType<UnaryExpr>(
-            Assert.Single(select.Select).Expression);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var unary = Assert.IsType<S.Expr.Unary>(
+            Assert.Single(select.Head.Projection).Expression.Unwrapped);
 
-        Assert.Equal("+", unary.Operator);
-        Assert.IsType<BinaryExpr>(unary.Operand);
+        Assert.Equal(S.UnaryOperator.Positive, unary.Item1);
+        Assert.IsType<S.Expr.Binary>(unary.Item2.Unwrapped);
     }
 
     [Fact]
@@ -77,12 +78,12 @@ public sealed class CoreUnaryExpressionCapabilityTests
     [Fact]
     public void Parse_SignedNumericLiteral_PreservesExistingLiteralShape()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT -12.5",
             SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
 
-        Assert.IsType<LiteralExpr>(Assert.Single(select.Select).Expression);
+        Assert.IsType<S.Expr.Literal>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
     }
 
     [Fact]
@@ -103,8 +104,8 @@ public sealed class CoreUnaryExpressionCapabilityTests
         SqlAgentToolType source,
         SqlAgentToolType target)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, source);
-        return CoreSqlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseQuery(sql, source);
+        return SqlCoreFacade.CompileQuery(
             parsed,
             target,
             new SqlPlanValidationContext("unary-expression-v1"),

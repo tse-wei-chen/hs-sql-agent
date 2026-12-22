@@ -7,8 +7,8 @@ using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
 using HsSqlAgent.Provider.Abstractions;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.SqlParsing;
 
 namespace SqlAgent.Service.Core.Execution;
 
@@ -44,7 +44,7 @@ public sealed class NativeDmlSchemaSnapshotService :
     public async Task<SqlSchemaSnapshot?> CaptureAsync(
         DbConnection connection,
         SqlAgentToolType targetProvider,
-        ParsedStatement parsedMutation,
+        SqlDocument parsedMutation,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(connection);
@@ -53,31 +53,29 @@ public sealed class NativeDmlSchemaSnapshotService :
             throw new InvalidOperationException(
                 "Native DML schema proofs require identical source and target providers.");
 
-        var sourceTable = parsedMutation.Statement is InsertStatement { Source: InsertQuerySource } sourceInsert
+        var sourceTable = parsedMutation.Syntax is S.Statement.InsertStatement { Item: { Input: S.InsertInput.QuerySource } sourceInsert }
             && targetProvider is SqlAgentToolType.Sqlite or SqlAgentToolType.Postgres or SqlAgentToolType.MySQL or SqlAgentToolType.MsSqlServer
             ? NativeInsertSelectSafety.RequireShape(
                 sourceInsert, targetProvider, targetProvider, int.MaxValue - 1).PhysicalSource
             : null;
 
-        var target = parsedMutation.Statement switch
+        var target = parsedMutation.Syntax switch
         {
-            InsertStatement { Source: InsertValuesSource } insert => insert.Target,
-            MergeStatement merge when targetProvider == SqlAgentToolType.MsSqlServer
+            S.Statement.InsertStatement { Item: { Input: S.InsertInput.Values } insert } => insert.Target,
+            S.Statement.MergeStatement { Item: var merge } when targetProvider == SqlAgentToolType.MsSqlServer
                 && SqlServerMergeMatchedDeleteSafety.IsBoundedShape(merge) => merge.Target,
             // The bounded INSERT SELECT attests each physical main source
             // independently; arbitrary sources never enter this path.
-            InsertStatement { Source: InsertQuerySource } insert
+            S.Statement.InsertStatement { Item: { Input: S.InsertInput.QuerySource } insert }
                 when targetProvider is SqlAgentToolType.Sqlite or SqlAgentToolType.Postgres or SqlAgentToolType.MySQL or SqlAgentToolType.MsSqlServer =>
                 VerifyBoundedInsertSource(insert, targetProvider),
-            UpdateStatement update when update.From.IsDefaultOrEmpty
-                && update.FromSources.IsDefaultOrEmpty => update.Target,
-            DeleteStatement delete when delete.Using.IsDefaultOrEmpty
-                && delete.UsingSources.IsDefaultOrEmpty => delete.Target,
+            S.Statement.UpdateStatement { Item: { From.IsEmpty: true } update } => update.Target,
+            S.Statement.DeleteStatement { Item: { Using.IsEmpty: true } delete } => delete.Target,
             _ => throw new InvalidOperationException(
                 "Native DML schema proof currently supports single-target INSERT VALUES, UPDATE, and DELETE only.")
         };
 
-        var parts = target.Name.Parts;
+        var parts = target.Parts;
         if (parts.Length is < 1 or > 2)
             throw new InvalidOperationException("Native DML schema target must be table or schema.table.");
         var schema = parts.Length == 2 ? parts[0].Value : null;
@@ -137,7 +135,7 @@ public sealed class NativeDmlSchemaSnapshotService :
             return sourceProof is null ? null : CombineNativeSourceTarget(targetProof, sourceProof);
         }
         if (targetProvider == SqlAgentToolType.Postgres
-            && (sourceTable is not null || parsedMutation.Statement is InsertStatement { Conflict: not null }))
+            && (sourceTable is not null || parsedMutation.Syntax is S.Statement.InsertStatement { Item.Conflict: not null }))
         {
             var physicalTarget = await PostgresInsertSelectCatalogProof.ExtendAsync(
                 connection, null, snapshot, matches[0].Schema, matches[0].Table, cancellationToken);
@@ -186,7 +184,7 @@ public sealed class NativeDmlSchemaSnapshotService :
             return sourceProof is null ? null : CombineNativeSourceTarget(targetProof, sourceProof);
         }
         if (targetProvider == SqlAgentToolType.MsSqlServer
-            && parsedMutation.Statement is MergeStatement)
+            && parsedMutation.Syntax is S.Statement.MergeStatement)
             return await SqlServerInsertSelectCatalogProof.ExtendAsync(
                 connection, null, snapshot, matches[0].Schema, matches[0].Table, cancellationToken);
         if (targetProvider is SqlAgentToolType.Oracle or SqlAgentToolType.Firebird)
@@ -196,8 +194,8 @@ public sealed class NativeDmlSchemaSnapshotService :
         return snapshot;
     }
 
-    private static NamedTableSource VerifyBoundedInsertSource(
-        InsertStatement insert, SqlAgentToolType provider)
+    private static S.Identifier VerifyBoundedInsertSource(
+        S.Insert insert, SqlAgentToolType provider)
     {
         NativeInsertSelectSafety.RequireShape(
             insert, provider, provider, maxAffectedRows: int.MaxValue - 1);

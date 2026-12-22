@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -59,8 +60,8 @@ public sealed class CoreDmlQuotedIdentifierLoweringTests
     }
 
     private static CompiledSqlCommand Compile(string sql, SqlAgentToolType provider) =>
-        CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(sql, provider),
+        SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(sql, provider),
             provider,
             new SqlPlanValidationContext("policy-v1"));
 }

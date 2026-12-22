@@ -66,7 +66,7 @@ public sealed class DmlPolicySyntaxBoundaryMatrixTests
         string diagnosticCode)
     {
         var fixture = SyntaxBoundaryTestSupport.DmlRowSetProvider(dialect);
-        var parsed = CoreSqlTextParser.ParseDml(sql, dialect);
+        var parsed = SqlDocument.ParseDml(sql, dialect);
         var policy = SyntaxBoundaryTestSupport.Policy();
         IReadOnlySet<string> allowedTables =
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)

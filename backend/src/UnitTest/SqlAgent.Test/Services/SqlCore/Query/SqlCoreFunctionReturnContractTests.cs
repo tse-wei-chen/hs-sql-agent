@@ -1,9 +1,9 @@
 using System;
 using System.Linq;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Catalog;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Script;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Catalog;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Script;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -165,7 +165,7 @@ public sealed class SqlCoreFunctionReturnContractTests
     [InlineData(SqlAgentToolType.Sqlite)]
     public void OtherDialectsNeverInheritPostgreSqlSqlFunctionGrammar(SqlAgentToolType provider)
     {
-        Assert.Throws<HsSqlAgent.SqlCore.SqlParsing.SqlParseException>(() =>
+        Assert.Throws<HsSqlCore.Compiler.SqlParsing.SqlParseException>(() =>
             Analyze("CREATE FUNCTION app.answer() RETURNS integer LANGUAGE SQL AS $b$SELECT 1;$b$;", provider));
     }
 

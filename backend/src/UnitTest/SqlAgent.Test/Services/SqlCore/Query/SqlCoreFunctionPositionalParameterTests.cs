@@ -1,9 +1,9 @@
 using System;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Catalog;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Script;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Catalog;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Script;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -102,7 +102,7 @@ public sealed class SqlCoreFunctionPositionalParameterTests
     public void OrdinaryQueryParserStillRejectsPostgreSqlPositionalSyntax()
     {
         Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery("SELECT $1", SqlAgentToolType.Postgres));
+            SqlDocument.ParseQuery("SELECT $1", SqlAgentToolType.Postgres));
     }
 
     [Fact]

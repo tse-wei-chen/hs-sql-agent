@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -20,7 +21,7 @@ public sealed class CoreOracleNativePaginationTests
     [Fact]
     public void Compile_OffsetWithoutOrderBy_UsesOffsetWithoutSyntheticOrder()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM users OFFSET 5 ROWS",
             SqlAgentToolType.Oracle);
         var command = Compile(parsed);
@@ -35,7 +36,7 @@ public sealed class CoreOracleNativePaginationTests
     [Fact]
     public void Compile_OffsetFetchWithoutOrderBy_UsesNativeRowLimitingClause()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM users OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY",
             SqlAgentToolType.Oracle);
         var command = Compile(parsed);
@@ -49,10 +50,10 @@ public sealed class CoreOracleNativePaginationTests
     }
 
     private static CompiledSqlCommand Compile(string sql) =>
-        Compile(CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres));
+        Compile(SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres));
 
-    private static CompiledSqlCommand Compile(ParsedStatement parsed) =>
-        CoreSqlCompiler.CreateDefault().Compile(
+    private static CompiledSqlCommand Compile(SqlDocument parsed) =>
+        SqlCoreFacade.CompileQuery(
             parsed,
             SqlAgentToolType.Oracle,
             new SqlPlanValidationContext("oracle-native-pagination-v1"),

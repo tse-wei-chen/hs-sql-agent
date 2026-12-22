@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -202,7 +203,7 @@ public class CoreSemanticDriftGuardTests
     public void Parse_MySqlDoubleQuote_FailsBecauseAnsiQuotesModeIsUnknown()
     {
         var ex = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery("SELECT \"name\" FROM users", SqlAgentToolType.MySQL));
+            SqlDocument.ParseQuery("SELECT \"name\" FROM users", SqlAgentToolType.MySQL));
 
         Assert.Contains("ANSI_QUOTES", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -211,7 +212,7 @@ public class CoreSemanticDriftGuardTests
     public void Parse_PostgresBacktickIdentifier_FailsAtDialectBoundary()
     {
         var ex = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery("SELECT `name` FROM users", SqlAgentToolType.Postgres));
+            SqlDocument.ParseQuery("SELECT `name` FROM users", SqlAgentToolType.Postgres));
 
         Assert.Contains("Backtick-quoted identifiers", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -220,7 +221,7 @@ public class CoreSemanticDriftGuardTests
     public void Parse_PostgresBracketIdentifier_FailsAtDialectBoundary()
     {
         var ex = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery("SELECT [name] FROM users", SqlAgentToolType.Postgres));
+            SqlDocument.ParseQuery("SELECT [name] FROM users", SqlAgentToolType.Postgres));
 
         Assert.Contains("Bracket-quoted identifiers", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -250,19 +251,19 @@ public class CoreSemanticDriftGuardTests
     [Fact]
     public void Parse_OracleBareSysdate_IsStructuredInsteadOfBecomingColumnReference()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT SYSDATE FROM dual",
             SqlAgentToolType.Oracle);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
 
-        Assert.IsType<FunctionCallExpr>(Assert.Single(select.Select).Expression);
+        Assert.IsType<S.Expr.FunctionCall>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
     }
 
     [Fact]
     public void Parse_OracleSysdateCall_RemainsRejectedBecauseOracleSyntaxIsBare()
     {
         var ex = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT SYSDATE() FROM dual",
                 SqlAgentToolType.Oracle));
 
@@ -302,8 +303,8 @@ public class CoreSemanticDriftGuardTests
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, sourceDialect);
-        return CoreSqlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseQuery(sql, sourceDialect);
+        return SqlCoreFacade.CompileQuery(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),

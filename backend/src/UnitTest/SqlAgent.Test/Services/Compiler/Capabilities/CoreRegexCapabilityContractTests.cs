@@ -1,4 +1,4 @@
-using HsSqlAgent.SqlCore;
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -154,8 +154,8 @@ public sealed class CoreRegexCapabilityContractTests
     private static CompiledSqlCommand Compile(
         SqlAgentToolType targetProvider,
         SqlProviderCapabilityProfile? targetProfile = null) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(
                 "SELECT id FROM users WHERE REGEXP_LIKE(name, '^A')",
                 SqlAgentToolType.Oracle),
             targetProvider,

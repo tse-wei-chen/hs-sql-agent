@@ -1,8 +1,8 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -66,7 +66,7 @@ public sealed class SqlCorePostgresExactNumericLiteralTests
             TestContext.Current.CancellationToken);
         Assert.Equal(2, parsed.Statements.Count);
         Assert.All(parsed.Statements, item =>
-            Assert.Equal(HsSqlAgent.SqlCore.Script.SqlScriptParseStatus.Parsed, item.Status));
+            Assert.Equal(HsSqlCore.Compiler.Script.SqlScriptParseStatus.Parsed, item.Status));
         var analyzed = SqlCoreFacade.AnalyzeScript(sql, SqlAgentToolType.Postgres,
             TestContext.Current.CancellationToken);
         Assert.Equal(2, analyzed.Statements.Count);

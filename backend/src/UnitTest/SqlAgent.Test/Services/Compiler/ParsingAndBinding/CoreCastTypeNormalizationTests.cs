@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -145,8 +146,8 @@ public class CoreCastTypeNormalizationTests
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, sourceDialect);
-        return CoreSqlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseQuery(sql, sourceDialect);
+        return SqlCoreFacade.CompileQuery(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),

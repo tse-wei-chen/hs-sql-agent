@@ -72,7 +72,7 @@ public sealed class DmlRowSetSyntaxBoundaryMatrixTests
         }
 
         var fixture = SyntaxBoundaryTestSupport.DmlRowSetProvider(dialect);
-        var parsed = CoreSqlTextParser.ParseDml(sql, dialect);
+        var parsed = SqlDocument.ParseDml(sql, dialect);
         var policy = SyntaxBoundaryTestSupport.Policy();
         policy.DmlMaxAffectedRows = 0;
         IReadOnlySet<string> allowedTables =

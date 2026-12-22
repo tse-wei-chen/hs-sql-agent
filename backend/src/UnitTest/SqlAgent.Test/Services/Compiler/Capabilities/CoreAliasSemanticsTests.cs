@@ -5,25 +5,13 @@ namespace SqlAgent.Test.Services;
 public class CoreAliasSemanticsTests
 {
     [Fact]
-    public void StructuredDtoAliases_AreUnquotedButProjectionSpellingIsExplicit()
+    public void ParsedAliases_RecordOriginalSpellingBeforeDialectFolding()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            Alias = "UserScope",
-            SelectColumns =
-            [
-                new FieldSelectCondition
-                {
-                    FieldName = "id",
-                    Alias = "DisplayName"
-                }
-            ]
-        };
+        const string sql = "SELECT id AS DisplayName FROM users UserScope";
 
-        var select = Assert.IsType<SelectStatement>(QueryDefinitionCoreMapper.Map(definition));
-        var sourceAlias = Assert.IsType<NamedTableSource>(select.From).Alias;
-        var projectionAlias = Assert.Single(select.Select).Alias;
+        var select = Assert.IsType<S.Statement.QueryStatement>(SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres).Syntax).Item.Head;
+        var sourceAlias = Assert.IsType<S.TableSource.NamedTable>(select.From.Value).Item2?.Value;
+        var projectionAlias = Assert.Single(select.Projection).Alias?.Value;
 
         Assert.NotNull(sourceAlias);
         Assert.Equal("UserScope", sourceAlias.Value);
@@ -33,6 +21,6 @@ public class CoreAliasSemanticsTests
         Assert.NotNull(projectionAlias);
         Assert.Equal("DisplayName", projectionAlias.Value);
         Assert.False(projectionAlias.WasQuoted);
-        Assert.True(projectionAlias.PreserveSpelling);
+        Assert.False(projectionAlias.PreserveSpelling);
     }
 }

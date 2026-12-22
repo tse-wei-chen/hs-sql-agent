@@ -1,1 +1,1 @@
-global using HsSqlAgent.SqlCore.Core.Pipeline;
+global using HsSqlCore.Compiler.Core.Pipeline;

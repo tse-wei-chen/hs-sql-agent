@@ -1,5 +1,5 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
 using Xunit;
 
 namespace SqlAgent.Test.Services;

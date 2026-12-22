@@ -1,5 +1,5 @@
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Binding;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Binding;
 
 namespace HsSqlAgent.Server.Models;
 

@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,11 +8,11 @@ public class CoreSqlPlanValidatorTests
     [Fact]
     public void Compile_Whitelist_AllowsReferencedTable()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM sales.orders",
             SqlAgentToolType.Postgres);
 
-        var command = CoreSqlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileQuery(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext(
@@ -27,12 +28,12 @@ public class CoreSqlPlanValidatorTests
     [Fact]
     public void Compile_Whitelist_RejectsPhysicalTableOutsideWhitelist()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM sales.orders",
             SqlAgentToolType.Postgres);
 
         var ex = Assert.Throws<UnauthorizedAccessException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext(
@@ -52,11 +53,11 @@ public class CoreSqlPlanValidatorTests
     [InlineData(SqlAgentToolType.Firebird)]
     public void Compile_CteColumnAliases_LowerThroughProjectionAliases(SqlAgentToolType provider)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "WITH recent(id) AS (SELECT order_id FROM orders) SELECT id FROM recent",
             provider);
 
-        var command = CoreSqlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileQuery(
             parsed,
             provider,
             new SqlPlanValidationContext("policy-v1"),
@@ -74,10 +75,10 @@ public class CoreSqlPlanValidatorTests
         string sql,
         string expectedMessage)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
 
         var ex = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1"),

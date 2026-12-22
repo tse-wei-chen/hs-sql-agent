@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -36,16 +37,16 @@ public sealed class CoreProviderCapabilityProfileTests
     [Fact]
     public void CompileDml_SqlServerRegexAtCompatibility170_UsesSameProfileStage()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET flag = 1 WHERE REGEXP_LIKE(name, '^A')",
             SqlAgentToolType.Oracle);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MsSqlServer,
             new SqlPlanValidationContext("policy-v1"),
-            new DmlCompilationPolicy(),
-            SqlServerProfile(170));
+            policy: new DmlCompilationPolicy(),
+            targetProfile: SqlServerProfile(170), conflictTargetAssurance: null);
 
         Assert.Contains("REGEXP_LIKE", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("CORE_REGEX_MATCH", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -55,13 +56,13 @@ public sealed class CoreProviderCapabilityProfileTests
     [Fact]
     public void Compile_TargetProfileProviderMismatch_FailsBeforeCompilation()
     {
-        var parsed = CoreSqlTextParser.ParseQuery("SELECT 1", SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery("SELECT 1", SqlAgentToolType.Postgres);
         var profile = new SqlProviderCapabilityProfile(
             SqlAgentToolType.MySQL,
             ServerVersion: new Version(8, 4));
 
-        var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+        var error = Assert.Throws<ArgumentException>(() =>
+            SqlCoreFacade.CompileQuery(
                 parsed,
                 SqlAgentToolType.MsSqlServer,
                 new SqlPlanValidationContext("policy-v1"),
@@ -69,19 +70,21 @@ public sealed class CoreProviderCapabilityProfileTests
                 profile));
 
         Assert.Contains("declares provider MySQL", error.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("targets MsSqlServer", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("declares MsSqlServer", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("targetProfile", error.ParamName);
     }
 
     [Fact]
     public void Compile_TargetProfileNegativeCompatibility_PreservesCompilationBoundary()
     {
-        var error = Assert.Throws<SqlCompilationException>(() =>
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() =>
             CompileQuery(SqlServerProfile(-1)));
 
         Assert.Contains(
             "Provider compatibility level must be non-negative",
             error.Message,
             StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("targetProfile", error.ParamName);
     }
 
     [Theory]
@@ -89,14 +92,13 @@ public sealed class CoreProviderCapabilityProfileTests
     [InlineData(false)]
     public void Facade_ParsedProfileMismatchWinsOverNegativeCompatibility(bool source)
     {
-        var parsed = CoreSqlTextParser.ParseQuery("SELECT 1", SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery("SELECT 1", SqlAgentToolType.Postgres);
         var invalid = new SqlProviderCapabilityProfile(SqlAgentToolType.MySQL, CompatibilityLevel: -1);
-        if (source)
-            parsed.SourceProfile = invalid;
+
 
         var error = Assert.Throws<ArgumentException>(() =>
-            HsSqlAgent.SqlCore.SqlCoreFacade.CompileQuery(
-                parsed, SqlAgentToolType.Postgres,
+            HsSqlCore.Compiler.SqlCoreFacade.CompileQuery(
+                source ? SqlDocument.ParseQuery("SELECT 1", SqlAgentToolType.Postgres, invalid) : parsed, SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1"), new SqlExecutionPlanPolicy(),
                 source ? null : invalid));
         Assert.Equal(source ? "sourceProfile" : "targetProfile", error.ParamName);
@@ -106,12 +108,8 @@ public sealed class CoreProviderCapabilityProfileTests
     [Fact]
     public void Facade_ParsedNegativeCompatibilityPreservesArgumentBoundary()
     {
-        var parsed = CoreSqlTextParser.ParseDml("DELETE FROM users WHERE id = 1", SqlAgentToolType.Postgres);
-        parsed.SourceProfile = new SqlProviderCapabilityProfile(SqlAgentToolType.Postgres, CompatibilityLevel: -1);
-
-        var error = Assert.Throws<ArgumentOutOfRangeException>(() =>
-            HsSqlAgent.SqlCore.SqlCoreFacade.CompileDml(
-                parsed, SqlAgentToolType.Postgres, new SqlPlanValidationContext("policy-v1")));
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => SqlDocument.ParseDml(
+            "DELETE FROM users WHERE id = 1", SqlAgentToolType.Postgres, new SqlProviderCapabilityProfile(SqlAgentToolType.Postgres, CompatibilityLevel: -1)));
         Assert.Equal("sourceProfile", error.ParamName);
     }
 
@@ -178,11 +176,11 @@ public sealed class CoreProviderCapabilityProfileTests
 
     private static CompiledSqlCommand CompileQuery(SqlProviderCapabilityProfile? profile)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM users WHERE REGEXP_LIKE(name, '^A')",
             SqlAgentToolType.Oracle);
 
-        return CoreSqlCompiler.CreateDefault().Compile(
+        return SqlCoreFacade.CompileQuery(
             parsed,
             SqlAgentToolType.MsSqlServer,
             new SqlPlanValidationContext("policy-v1"),

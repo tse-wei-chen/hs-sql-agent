@@ -1,5 +1,5 @@
 using System.Data.Common;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using HsSqlAgent.Provider.Abstractions;
 using Microsoft.Data.Sqlite;
 using Xunit;

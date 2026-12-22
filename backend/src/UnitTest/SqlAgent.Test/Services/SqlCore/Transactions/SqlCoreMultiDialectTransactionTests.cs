@@ -1,9 +1,9 @@
 using System;
 using System.Linq;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Catalog;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Script;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Catalog;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Script;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -19,6 +19,7 @@ public sealed class SqlCoreMultiDialectTransactionTests
     [InlineData(SqlAgentToolType.MySQL, "START TRANSACTION; COMMIT;")]
     [InlineData(SqlAgentToolType.MySQL, "BEGIN; ROLLBACK;")]
     [InlineData(SqlAgentToolType.Sqlite, "BEGIN; COMMIT;")]
+    [InlineData(SqlAgentToolType.Sqlite, "BEGIN IMMEDIATE; COMMIT;")]
     [InlineData(SqlAgentToolType.Sqlite, "BEGIN TRANSACTION; ROLLBACK;")]
     [InlineData(SqlAgentToolType.MsSqlServer, "BEGIN TRAN; COMMIT TRAN;")]
     [InlineData(SqlAgentToolType.MsSqlServer, "BEGIN TRANSACTION; ROLLBACK TRANSACTION;")]
@@ -169,7 +170,7 @@ public sealed class SqlCoreMultiDialectTransactionTests
     [Theory]
     [InlineData(SqlAgentToolType.Postgres, "SAVEPOINT \"quoted\"")]
     [InlineData(SqlAgentToolType.Postgres, "BEGIN READ ONLY")]
-    [InlineData(SqlAgentToolType.Sqlite, "BEGIN IMMEDIATE")]
+    [InlineData(SqlAgentToolType.Sqlite, "BEGIN IMMEDIATE EXCLUSIVE")]
     [InlineData(SqlAgentToolType.Sqlite, "SAVEPOINT \"quoted\"")]
     [InlineData(SqlAgentToolType.MySQL, "START TRANSACTION READ ONLY")]
     [InlineData(SqlAgentToolType.MySQL, "COMMIT AND CHAIN")]

@@ -7,31 +7,9 @@ public class QueryFactsBinderTests
     [Fact]
     public void Bind_CollectsPhysicalTablesAcrossCteJoinAndSubquery()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "recent",
-            Alias = "r",
-            CteConditions =
-            [
-                new CteCondition
-                {
-                    CteAliasName = "recent",
-                    Query = new QueryDefinition { TableName = "sales.orders" }
-                }
-            ],
-            Joins =
-            [
-                new JoinCondition { Table = "crm.customers", Alias = "c", Type = JoinType.Cross },
-                new JoinCondition
-                {
-                    Alias = "x",
-                    Type = JoinType.Cross,
-                    SubQuery = new QueryDefinition { TableName = "audit.events" }
-                }
-            ]
-        };
+        const string sql = "WITH recent AS (SELECT * FROM sales.orders) SELECT * FROM recent r CROSS JOIN crm.customers c CROSS JOIN (SELECT * FROM audit.events) x";
 
-        var facts = BindFacts(definition);
+        var facts = BindFacts(sql);
 
         Assert.Equal(3, facts.ReferencedTables.Count);
         Assert.Contains("sales.orders", facts.ReferencedTables);
@@ -47,20 +25,9 @@ public class QueryFactsBinderTests
     [Fact]
     public void Bind_CollectsWhereSubqueryPhysicalTable()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            WhereColumnsAndValues =
-            [
-                new SubQueryWhereCondition
-                {
-                    Operator = "EXISTS",
-                    SubQuery = new QueryDefinition { TableName = "permissions" }
-                }
-            ]
-        };
+        const string sql = "SELECT * FROM users WHERE EXISTS (SELECT * FROM permissions)";
 
-        var facts = BindFacts(definition);
+        var facts = BindFacts(sql);
 
         Assert.Contains("users", facts.ReferencedTables);
         Assert.Contains("permissions", facts.ReferencedTables);
@@ -70,14 +37,9 @@ public class QueryFactsBinderTests
     [Fact]
     public void Bind_DuplicateAliasInSameScope_FailsClosed()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            Alias = "x",
-            Joins = [new JoinCondition { Table = "orders", Alias = "x", Type = JoinType.Cross }]
-        };
+        const string sql = "SELECT * FROM users x CROSS JOIN orders x";
 
-        var ex = Assert.Throws<InvalidOperationException>(() => BindFacts(definition));
+        var ex = Assert.Throws<InvalidOperationException>(() => BindFacts(sql));
 
         Assert.Contains("Duplicate table alias", ex.Message);
     }
@@ -85,31 +47,17 @@ public class QueryFactsBinderTests
     [Fact]
     public void Bind_SameAliasInNestedScope_IsAllowed()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            Alias = "x",
-            WhereColumnsAndValues =
-            [
-                new SubQueryWhereCondition
-                {
-                    Operator = "EXISTS",
-                    SubQuery = new QueryDefinition { TableName = "orders", Alias = "x" }
-                }
-            ]
-        };
+        const string sql = "SELECT * FROM users x WHERE EXISTS (SELECT * FROM orders x)";
 
-        var facts = BindFacts(definition);
+        var facts = BindFacts(sql);
 
         Assert.Equal(2, facts.Aliases.Count(a => a.Alias == "x"));
         Assert.Equal(2, facts.Aliases.Where(a => a.Alias == "x").Select(a => a.ScopeId).Distinct().Count());
     }
 
-    private static QueryFacts BindFacts(QueryDefinition definition)
+    private static QueryFacts BindFacts(string sql)
     {
-        var parsed = new ParsedStatement(
-            QueryDefinitionCoreMapper.Map(definition),
-            SqlAgentToolType.Postgres);
-        return HsSqlAgent.SqlCore.SqlCoreInspection.GetQueryFacts(parsed);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
+        return HsSqlCore.Compiler.SqlCoreInspection.GetQueryFacts(parsed);
     }
 }

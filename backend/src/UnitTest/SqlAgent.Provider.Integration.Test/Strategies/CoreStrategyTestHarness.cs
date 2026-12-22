@@ -1,4 +1,5 @@
-using HsSqlAgent.SqlCore;
+using HsSqlAgent.Provider.Abstractions;
+using HsSqlCore.Compiler;
 using System.Data.Common;
 using System.Text.Json;
 using SqlAgent.Service.Core.Execution;
@@ -14,7 +15,6 @@ public sealed class CoreStrategyTestHarness<TStrategy>
     where TStrategy : ISqlStrategy
 {
     private readonly TStrategy _provider;
-    private readonly CoreSqlCompiler _compiler = CoreSqlCompiler.CreateDefault();
     private readonly CompiledSqlCommandExecutor _executor = new();
 
     public CoreStrategyTestHarness(TStrategy provider)
@@ -49,13 +49,13 @@ public sealed class CoreStrategyTestHarness<TStrategy>
         _provider.GetColumnsAsync(connectionString, schemaName, tableName, cancellationToken);
 
     public Task<string> ExecuteQueryAsync(
-        QueryDefinition definition,
+        SqlDocument definition,
         string? connectionString = null,
         CancellationToken cancellationToken = default) =>
         ExecuteQueryAsync(
             definition,
             connectionString,
-            new SqlExecutionPolicy { QueryTimeoutSeconds = 30 },
+            new SqlExecutionPlanPolicy(0),
             cancellationToken);
 
     public async Task<string> ExecuteRawQueryAsync(
@@ -115,21 +115,16 @@ public sealed class CoreStrategyTestHarness<TStrategy>
     }
 
     public async Task<string> ExecuteQueryAsync(
-        QueryDefinition definition,
+        SqlDocument definition,
         string? connectionString,
-        SqlExecutionPolicy policy,
+        SqlExecutionPlanPolicy policy,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(definition);
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
-        // Structured DTOs remain a test-input convenience only. Map them explicitly before the
-        // compiler boundary so provider integration tests exercise the same typed contract as
-        // production raw-SQL paths.
-        var parsed = new ParsedStatement(
-            QueryDefinitionCoreMapper.Map(definition),
-            definition.SourceDialect ?? DbType);
+        var parsed = definition;
 
         await using var connection = _provider.Connections.Create(connectionString);
         try
@@ -142,11 +137,11 @@ public sealed class CoreStrategyTestHarness<TStrategy>
         }
 
         var verifiedProfile = RuntimeServerProfileVerifier.Capture(DbType, connection);
-        var command = _compiler.Compile(
+        var command = SqlCoreFacade.CompileQuery(
             parsed,
             DbType,
             new SqlPlanValidationContext("provider-integration-test"),
-            new SqlExecutionPlanPolicy(policy.QueryMaxRows),
+            policy,
             verifiedProfile.TargetProfile);
 
         try
@@ -154,7 +149,7 @@ public sealed class CoreStrategyTestHarness<TStrategy>
             var execution = await _executor.ExecuteQueryAsync(
                 command,
                 connection,
-                policy.QueryTimeoutSeconds,
+                30,
                 cancellationToken);
             return JsonSerializer.Serialize(execution.Rows);
         }

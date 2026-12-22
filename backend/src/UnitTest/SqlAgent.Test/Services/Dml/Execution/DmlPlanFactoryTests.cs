@@ -15,7 +15,7 @@ public class DmlPlanFactoryTests
             new DatabaseColumnMetadata("public", "users", "id", "integer", true, 1),
             new DatabaseColumnMetadata("public", "users", "status", "text", false)
         ]);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE public.users SET status = 'disabled' WHERE id = 7",
             SqlAgentToolType.Postgres);
 
@@ -61,7 +61,7 @@ public class DmlPlanFactoryTests
             new DatabaseColumnMetadata("public", "users", "id", "integer", true, 1),
             new DatabaseColumnMetadata("public", "users", "status", "text", false)
         ]);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE public.users SET status = 'disabled' WHERE id = 7",
             SqlAgentToolType.Postgres);
         var plan = await new DmlPlanFactory(metadata).CreateAsync(
@@ -102,7 +102,7 @@ public class DmlPlanFactoryTests
             ["audit"] = ["events"],
             ["public"] = ["users"]
         });
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET status = 'disabled' WHERE id = 7",
             SqlAgentToolType.Postgres);
 
@@ -135,7 +135,7 @@ public class DmlPlanFactoryTests
         {
             ["dbo"] = ["users"]
         });
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET status = 'disabled' OUTPUT INSERTED.id WHERE id = 7",
             SqlAgentToolType.MsSqlServer);
 
@@ -166,7 +166,7 @@ public class DmlPlanFactoryTests
             ["dbo"] = ["users"]
         },
         hasEnabledDmlTrigger: true);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET status = 'disabled' OUTPUT INSERTED.id WHERE id = 7",
             SqlAgentToolType.MsSqlServer);
 
@@ -188,7 +188,7 @@ public class DmlPlanFactoryTests
     public async Task CreateAsync_InsertValues_ResolvesTargetWithoutLoadingRowIdentityColumns()
     {
         var metadata = new StubMetadataReader([]);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO public.users (id, status) VALUES (1, 'active')",
             SqlAgentToolType.Postgres);
 
@@ -218,7 +218,7 @@ public class DmlPlanFactoryTests
         {
             ["dbo"] = ["users"]
         });
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET status = 'disabled' OUTPUT INSERTED.id WHERE id = 7",
             SqlAgentToolType.MsSqlServer);
         var metadataConnection = new Mock<DbConnection>().Object;
@@ -255,7 +255,7 @@ public class DmlPlanFactoryTests
         {
             ["public"] = ["users"]
         });
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET status = 'disabled' WHERE id = 7",
             SqlAgentToolType.Postgres);
         var metadataConnection = new Mock<DbConnection>().Object;
@@ -291,7 +291,7 @@ public class DmlPlanFactoryTests
             ["dbo"] = ["users"]
         },
         hasCompleteTriggerMetadata: false);
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET status = 'disabled' OUTPUT INSERTED.id WHERE id = 7",
             SqlAgentToolType.MsSqlServer);
         var metadataConnection = new Mock<DbConnection>().Object;
@@ -314,7 +314,7 @@ public class DmlPlanFactoryTests
     [Fact]
     public async Task CreateAsync_Strict_RejectsMissingPrimaryKey()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM public.events WHERE status = 'old'",
             SqlAgentToolType.Postgres);
 

@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -331,13 +332,13 @@ public class CoreSourceDialectValidationTests
     public void Compile_Dml_UsesTheSameSourceDialectBoundary()
     {
         var ex = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
-                CoreSqlTextParser.ParseDml(
+            SqlCoreFacade.CompileDml(
+                SqlDocument.ParseDml(
                     "DELETE FROM orders WHERE DATE_FORMAT(created_at, '%Y') = '2026'",
                     SqlAgentToolType.MsSqlServer),
                 SqlAgentToolType.MySQL,
                 new SqlPlanValidationContext("policy-v1"),
-                new DmlCompilationPolicy()));
+                policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null));
 
         Assert.Contains("DATE_FORMAT", ex.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("source dialect MsSqlServer", ex.Message, StringComparison.OrdinalIgnoreCase);
@@ -347,13 +348,13 @@ public class CoreSourceDialectValidationTests
     public void Compile_DmlRejectsPostgresStyleIntervalForMySqlSource()
     {
         var ex = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
-                CoreSqlTextParser.ParseDml(
+            SqlCoreFacade.CompileDml(
+                SqlDocument.ParseDml(
                     "UPDATE orders SET expires_at = created_at + INTERVAL '1 day' WHERE id = 9",
                     SqlAgentToolType.MySQL),
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1"),
-                new DmlCompilationPolicy()));
+                policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null));
 
         Assert.Contains("INTERVAL", ex.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("source dialect MySQL", ex.Message, StringComparison.OrdinalIgnoreCase);
@@ -363,7 +364,7 @@ public class CoreSourceDialectValidationTests
     public void ParseDml_InsertSelectLimit_UsesTheSameRawSourceBoundary()
     {
         var ex = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "INSERT INTO archived_users (id) SELECT id FROM users LIMIT 5",
                 SqlAgentToolType.Oracle));
 
@@ -375,7 +376,7 @@ public class CoreSourceDialectValidationTests
     public void ParseDml_InsertSelectBareOffset_PropagatesSourceDialect()
     {
         var ex = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "INSERT INTO archived_users (id) SELECT id FROM users OFFSET 5",
                 SqlAgentToolType.MySQL));
 
@@ -442,8 +443,8 @@ public class CoreSourceDialectValidationTests
         string sql,
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy());

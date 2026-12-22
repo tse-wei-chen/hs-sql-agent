@@ -1,7 +1,7 @@
 using Admin.Service.Models;
 using HsSqlAgent.Provider.Sqlite;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler.SqlParsing;
 using Microsoft.Data.Sqlite;
 using SqlAgent.Service.Core.Execution;
 using Xunit;
@@ -152,7 +152,7 @@ public sealed class TypedDmlSqliteAtomicInsertSelectLiveTests
                 "INSERT INTO main.users(name) VALUES('Eve')"
         };
         var dialect = shape == "non-sqlite" ? SqlAgentToolType.Postgres : SqlAgentToolType.Sqlite;
-        var batch = CoreDmlBatchTextParser.ParseDmlBatch(sql, dialect);
+        var batch = SqlMutationBatch.Parse(sql, dialect);
         var provider = new SqliteProvider();
         var runtime = new TypedDmlRuntime(); // Intentionally no native snapshot/verifier.
         var denial = await Assert.ThrowsAsync<NotSupportedException>(() =>

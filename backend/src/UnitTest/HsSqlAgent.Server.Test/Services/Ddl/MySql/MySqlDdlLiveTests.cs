@@ -1,7 +1,7 @@
 using System.Data.Common;
 using HsSqlAgent.Provider.Abstractions;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Moq;
 using MySql.Data.MySqlClient;
 using Xunit;

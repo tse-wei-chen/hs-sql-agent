@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -10,13 +11,13 @@ public sealed class CoreSqliteStringAggregateOrderingTests
     [Fact]
     public void Parse_SqliteGroupConcatOrdering_RecordsInlineSourceSyntax()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT GROUP_CONCAT(name ORDER BY created_at) FROM users",
             SqlAgentToolType.Sqlite);
-        var function = Assert.IsType<FunctionCallExpr>(
-            Assert.Single(Assert.IsType<SelectStatement>(parsed.Statement).Select).Expression);
+        var function = Assert.IsType<S.Expr.FunctionCall>(
+            Assert.Single(Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item.Head.Projection).Expression.Unwrapped).Item;
 
-        Assert.Equal(AggregateOrderSyntaxKind.Inline, function.AggregateOrderSyntax);
+        Assert.Equal(S.AggregateOrderSyntax.InlineAggregateOrder, function.AggregateOrderSyntax);
         Assert.Single(function.AggregateOrderBy);
     }
 
@@ -98,15 +99,11 @@ public sealed class CoreSqliteStringAggregateOrderingTests
     [Fact]
     public void Compile_StructuredOrdering_RequiresOnlySqliteTargetVersion()
     {
-        var parsedSource = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT STRING_AGG(name, ',' ORDER BY created_at) FROM users",
             SqlAgentToolType.Postgres);
-        var parsed = new ParsedStatement(
-            parsedSource.Statement,
-            SqlAgentToolType.MySQL,
-            false);
 
-        var command = CoreSqlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileQuery(
             parsed,
             SqlAgentToolType.Sqlite,
             new SqlPlanValidationContext("policy-v1"),
@@ -147,8 +144,8 @@ public sealed class CoreSqliteStringAggregateOrderingTests
     {
         var sourceProfile = sourceVersion is null ? null : SourceProfile(sourceVersion);
         var targetProfile = targetVersion is null ? null : TargetProfile(targetVersion);
-        return CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Sqlite, sourceProfile),
+        return SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Sqlite, sourceProfile),
             SqlAgentToolType.Sqlite,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy(),

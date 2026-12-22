@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -10,17 +11,17 @@ public sealed class CoreOracleStringAggregateOrderingTests
     [Fact]
     public void Parse_OracleWithinGroupOrdering_IsStructuredAndTagged()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT LISTAGG(name, ',') WITHIN GROUP (ORDER BY created_at DESC, name ASC NULLS LAST) FROM users",
             SqlAgentToolType.Oracle);
-        var function = Assert.IsType<FunctionCallExpr>(
-            Assert.Single(Assert.IsType<SelectStatement>(parsed.Statement).Select).Expression);
+        var function = Assert.IsType<S.Expr.FunctionCall>(
+            Assert.Single(Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item.Head.Projection).Expression.Unwrapped).Item;
 
         Assert.Equal(2, function.Arguments.Length);
         Assert.Equal(2, function.AggregateOrderBy.Length);
-        Assert.Equal(AggregateOrderSyntaxKind.WithinGroup, function.AggregateOrderSyntax);
+        Assert.Equal(S.AggregateOrderSyntax.WithinGroupAggregateOrder, function.AggregateOrderSyntax);
         Assert.True(function.AggregateOrderBy[0].Descending);
-        Assert.Equal(NullOrderingKind.Last, function.AggregateOrderBy[1].NullOrdering);
+        Assert.Equal(S.NullOrdering.NullsLast, function.AggregateOrderBy[1].NullOrdering);
     }
 
     [Fact]
@@ -40,8 +41,8 @@ public sealed class CoreOracleStringAggregateOrderingTests
     [Fact]
     public void Compile_OracleOneArgumentListAgg_NormalizesToNoDelimiterAcrossProviders()
     {
-        var command = CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(
+        var command = SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(
                 "SELECT LISTAGG(name) WITHIN GROUP (ORDER BY created_at) FROM users",
                 SqlAgentToolType.Oracle,
                 SourceProfile(SupportedVersion)),
@@ -131,15 +132,11 @@ public sealed class CoreOracleStringAggregateOrderingTests
     [Fact]
     public void Compile_StructuredOrdering_RequiresOnlyOracleTargetVersion()
     {
-        var parsedSource = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT STRING_AGG(name, ',' ORDER BY created_at) FROM users",
             SqlAgentToolType.Postgres);
-        var parsed = new ParsedStatement(
-            parsedSource.Statement,
-            SqlAgentToolType.MySQL,
-            false);
 
-        var command = CoreSqlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileQuery(
             parsed,
             SqlAgentToolType.Oracle,
             new SqlPlanValidationContext("policy-v1"),
@@ -177,8 +174,8 @@ public sealed class CoreOracleStringAggregateOrderingTests
         string sql,
         SqlProviderCapabilityProfile sourceProfile,
         SqlProviderCapabilityProfile targetProfile) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Oracle, sourceProfile),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Oracle, sourceProfile),
             SqlAgentToolType.Oracle,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy(),

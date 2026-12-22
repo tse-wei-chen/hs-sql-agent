@@ -1,7 +1,7 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -156,9 +156,9 @@ public sealed class FirebirdGrammarMatrixTests
         int? expectedOffset,
         string expectedTablesCsv)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Firebird);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Firebird);
         var (actualLimit, actualOffset) =
-            SyntaxGrammarMatrix.CanonicalPaging(parsed.Statement, name);
+            SyntaxGrammarMatrix.CanonicalPaging(parsed.Syntax, name);
         Assert.Equal(expectedLimit, actualLimit);
         Assert.Equal(expectedOffset, actualOffset);
 

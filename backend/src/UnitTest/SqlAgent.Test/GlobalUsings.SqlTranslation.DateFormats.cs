@@ -1,1 +1,1 @@
-global using HsSqlAgent.SqlCore.SqlTranslation.DateFormats;
+global using HsSqlCore.Compiler.SqlTranslation.DateFormats;

@@ -1,9 +1,8 @@
 using System.Collections.Immutable;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Ast;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -32,17 +31,17 @@ public sealed class SqlCoreSqlServerMutationCteClrParityTests
             ? "UPDATE users SET label = 'changed' FROM picked WHERE users.id = picked.id"
             : "DELETE FROM users FROM picked WHERE users.id = picked.id");
 
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer, Profile());
-        var clrCtes = parsed.Statement switch
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer, Profile());
+        var ctes = parsed.Syntax switch
         {
-            UpdateStatement item => item.Ctes,
-            DeleteStatement item => item.Ctes,
+            S.Statement.UpdateStatement item => item.Item.Ctes,
+            S.Statement.DeleteStatement item => item.Item.Ctes,
             _ => throw new Xunit.Sdk.XunitException("CTE mutation did not return a public CLR DML AST.")
         };
-        Assert.Equal(chain ? 2 : 1, clrCtes.Length);
-        Assert.Equal("picked", clrCtes[^1].Name.Parts[^1].Value);
-        Assert.NotNull(clrCtes[^1].Query);
-        Assert.All(clrCtes, cte => Assert.False(cte.RecursiveScope));
+        Assert.Equal(chain ? 2 : 1, ctes.Length);
+        Assert.Equal("picked", ctes[^1].Name.Value);
+        Assert.NotNull(ctes[^1].Query);
+        Assert.All(ctes, cte => Assert.False(cte.RecursiveScope));
 
         var validation = new SqlPlanValidationContext("sqlserver-clr-cte-parity",
             new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "users" });
@@ -69,7 +68,7 @@ public sealed class SqlCoreSqlServerMutationCteClrParityTests
             (update
                 ? "UPDATE users SET label = 'changed' FROM picked WHERE users.id = picked.id"
                 : "DELETE FROM users FROM picked WHERE users.id = picked.id");
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer, Profile());
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer, Profile());
         var validation = new SqlPlanValidationContext("sqlserver-clr-cte-physical-negative",
             new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "users", "private_source" });
         Assert.Throws<SqlCompilationException>(() =>
@@ -87,22 +86,10 @@ public sealed class SqlCoreSqlServerMutationCteClrParityTests
             (update
                 ? "UPDATE users SET label = 1 FROM picked WHERE users.id = picked.id"
                 : "DELETE FROM users FROM picked WHERE users.id = picked.id");
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             sql, SqlAgentToolType.MsSqlServer, Profile());
-        var forgedTarget = CoreSqlTextParser.ParseDml(
-            update ? "UPDATE picked SET id = 8 WHERE id = 7"
-                   : "DELETE FROM picked WHERE id = 7",
-            SqlAgentToolType.MsSqlServer, Profile());
-        if (update)
-            ((UpdateStatement)parsed.Statement).Target =
-                ((UpdateStatement)forgedTarget.Statement).Target;
-        else
-            ((DeleteStatement)parsed.Statement).Target =
-                ((DeleteStatement)forgedTarget.Statement).Target;
-
-        // Source RawSql still names "users"; CLR AST writes to "picked".
-        // CompileDml must validate the actual supplied AST, not rely on
-        // the earlier source-parser's physical target proof.
+        parsed = parsed.WithMutationTarget("picked");
+        Assert.Null(parsed.SourceText);
         var ctx = new SqlPlanValidationContext("sqlserver-cte-forged-target",
             new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             { "picked", "users" });
@@ -124,6 +111,6 @@ public sealed class SqlCoreSqlServerMutationCteClrParityTests
                 : "DELETE FROM users FROM picked WHERE users.id = picked.id");
         var old = new SqlProviderCapabilityProfile(SqlAgentToolType.MsSqlServer, new Version(8, 0));
         Assert.ThrowsAny<Exception>(() =>
-            CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer, old));
+            SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer, old));
     }
 }

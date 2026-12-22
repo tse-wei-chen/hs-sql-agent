@@ -3,7 +3,7 @@ using System.Data.Common;
 using Admin.Service.Models;
 using HsSqlAgent.Provider.Abstractions;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.Models;
+using HsSqlCore.Compiler.Models;
 using Moq;
 using Xunit;
 

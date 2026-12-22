@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,24 +8,24 @@ public class CoreDeleteUsingMilestoneTests
     [Fact]
     public void ParseDeleteUsing_Postgres_ProducesCanonicalSourceList()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM inventory USING warehouse, region WHERE inventory.id = warehouse.inventory_id",
             SqlAgentToolType.Postgres);
 
-        var delete = Assert.IsType<DeleteStatement>(parsed.Statement);
+        var delete = Assert.IsType<S.Statement.DeleteStatement>(parsed.Syntax).Item;
         Assert.Equal(
             new[] { "warehouse", "region" },
-            delete.Using.Select(source => Assert.Single(source.Name.Parts).Value).ToArray());
+            delete.Using.Select(source => Assert.Single(Assert.IsType<S.TableSource.NamedTable>(source).Item1.Parts).Value).ToArray());
     }
 
     [Fact]
     public void BindDeleteUsing_IncludesTargetAndUsingSourcesInAuthorizationFacts()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM inventory USING warehouse WHERE inventory.id = warehouse.inventory_id",
             SqlAgentToolType.Postgres);
 
-        var facts = HsSqlAgent.SqlCore.SqlCoreInspection.GetQueryFacts(parsed);
+        var facts = HsSqlCore.Compiler.SqlCoreInspection.GetQueryFacts(parsed);
 
         Assert.Contains(facts.ReferencedTables, table => table.Equals("inventory", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(facts.ReferencedTables, table => table.Equals("warehouse", StringComparison.OrdinalIgnoreCase));
@@ -33,11 +34,11 @@ public class CoreDeleteUsingMilestoneTests
     [Fact]
     public void CompileDeleteUsing_Postgres_BindsSourcesAndLowersNativeSyntax()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM inventory USING warehouse WHERE inventory.id = warehouse.inventory_id AND warehouse.region_id = 7",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -56,11 +57,11 @@ public class CoreDeleteUsingMilestoneTests
     [InlineData(SqlAgentToolType.Firebird)]
     public void CompileDeleteUsing_UnprovenTarget_RemainsFailClosed(SqlAgentToolType targetProvider)
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM inventory USING warehouse WHERE inventory.id = warehouse.inventory_id",
             SqlAgentToolType.Postgres);
 
-        var error = Assert.Throws<SqlCompilationException>(() => CoreDmlCompiler.CreateDefault().Compile(
+        var error = Assert.Throws<SqlCompilationException>(() => SqlCoreFacade.CompileDml(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("policy-v1")));
@@ -75,7 +76,7 @@ public class CoreDeleteUsingMilestoneTests
     [InlineData(SqlAgentToolType.Firebird)]
     public void ParseDeleteUsing_WrongSourceSpelling_FailsClosed(SqlAgentToolType sourceDialect)
     {
-        var error = Assert.Throws<SqlParseException>(() => CoreSqlTextParser.ParseDml(
+        var error = Assert.Throws<SqlParseException>(() => SqlDocument.ParseDml(
             "DELETE FROM inventory USING warehouse WHERE inventory.id = warehouse.inventory_id",
             sourceDialect));
 
@@ -86,11 +87,11 @@ public class CoreDeleteUsingMilestoneTests
     [Fact]
     public void CompileDeleteUsing_WithoutWhere_StillDeniedByMutationPolicy()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM inventory USING warehouse",
             SqlAgentToolType.Postgres);
 
-        var error = Assert.Throws<UnauthorizedAccessException>(() => CoreDmlCompiler.CreateDefault().Compile(
+        var error = Assert.Throws<UnauthorizedAccessException>(() => SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1")));
@@ -101,15 +102,15 @@ public class CoreDeleteUsingMilestoneTests
     [Fact]
     public void ParseDeleteUsing_Alias_IsRepresentedAndCompiles()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM inventory USING warehouse AS w WHERE inventory.id = w.inventory_id",
             SqlAgentToolType.Postgres);
 
-        var delete = Assert.IsType<DeleteStatement>(parsed.Statement);
+        var delete = Assert.IsType<S.Statement.DeleteStatement>(parsed.Syntax).Item;
         var source = Assert.Single(delete.Using);
-        Assert.Equal("w", source.Alias?.Value, ignoreCase: true);
+        Assert.Equal("w", Assert.IsType<S.TableSource.NamedTable>(source).Item2?.Value.Value, ignoreCase: true);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));

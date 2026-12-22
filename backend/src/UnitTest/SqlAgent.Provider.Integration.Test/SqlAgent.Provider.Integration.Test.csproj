@@ -52,7 +52,6 @@
          the SqlAgent.Test assembly or any of its test cases. -->
     <Compile Include="../SqlAgent.Test/GlobalUsings.*.cs" Link="%(Filename)%(Extension)" />
     <Compile Include="../SqlAgent.Test/Compatibility/ProviderTestAliases.cs" Link="Compatibility/ProviderTestAliases.cs" />
-    <Compile Include="../SqlAgent.Test/LegacySqlParsingNamespace.cs" Link="LegacySqlParsingNamespace.cs" />
     <Compile Include="../SqlAgent.Test/Providers/TlsFixtureCertificates.cs" Link="Providers/TlsFixtureCertificates.cs" />
   </ItemGroup>
 </Project>

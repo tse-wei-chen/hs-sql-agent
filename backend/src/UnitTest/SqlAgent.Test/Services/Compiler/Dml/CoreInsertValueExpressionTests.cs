@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -153,8 +154,8 @@ public class CoreInsertValueExpressionTests
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider,
         IReadOnlySet<string>? allowedTables = null) =>
-        CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(sql, sourceDialect),
+        SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("policy-v1", allowedTables));
 }

@@ -1,9 +1,9 @@
 using System;
 using System.Linq;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Catalog;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Script;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Catalog;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Script;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -147,7 +147,7 @@ public sealed class SqlCoreProceduralBodyAstTests
     {
         // PostgreSQL dollar strings are rejected at the strict provider
         // lexical boundary, before ProceduralBodyAnalyzer is reached.
-        Assert.Throws<HsSqlAgent.SqlCore.SqlParsing.SqlParseException>(() =>
+        Assert.Throws<HsSqlCore.Compiler.SqlParsing.SqlParseException>(() =>
             Analyze("CREATE PROCEDURE app.p() LANGUAGE SQL AS $SELECT 1;$;", provider));
     }
 

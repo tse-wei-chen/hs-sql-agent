@@ -31,21 +31,21 @@ public class QueryValueParserService : IQueryValueParserService
             return true;
         }
 
-        if (value is SqlDateValue date)
+        if (value is DateOnly date)
         {
-            dateTime = date.Value.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+            dateTime = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
             return true;
         }
 
-        if (value is SqlLocalDateTimeValue localTimestamp)
+        if (value is S.ScalarValue.LocalDateTime localTimestamp)
         {
-            dateTime = DateTime.SpecifyKind(localTimestamp.Value, DateTimeKind.Unspecified);
+            dateTime = DateTime.SpecifyKind(localTimestamp.Item, DateTimeKind.Unspecified);
             return true;
         }
 
-        if (value is SqlOffsetDateTimeValue offsetTimestamp)
+        if (value is DateTimeOffset offsetTimestamp)
         {
-            dateTime = offsetTimestamp.Value.UtcDateTime;
+            dateTime = offsetTimestamp.UtcDateTime;
             return true;
         }
 
@@ -53,15 +53,15 @@ public class QueryValueParserService : IQueryValueParserService
         if (text is null) return false;
         if (SqlTemporalLiteralParser.TryParseDate(text, out date))
         {
-            dateTime = date.Value.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+            dateTime = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
             return true;
         }
         if (SqlTemporalLiteralParser.TryParseTimestamp(text, out var timestamp))
         {
             dateTime = timestamp switch
             {
-                SqlLocalDateTimeValue local => DateTime.SpecifyKind(local.Value, DateTimeKind.Unspecified),
-                SqlOffsetDateTimeValue offset => offset.Value.UtcDateTime,
+                S.ScalarValue.LocalDateTime local => DateTime.SpecifyKind(local.Item, DateTimeKind.Unspecified),
+                S.ScalarValue.OffsetDateTime offset => offset.Item.UtcDateTime,
                 _ => default
             };
             return true;

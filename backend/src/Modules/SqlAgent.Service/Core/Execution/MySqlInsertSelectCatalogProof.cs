@@ -1,7 +1,7 @@
 using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
-using HsSqlAgent.SqlCore.Core.Pipeline;
+using HsSqlCore.Compiler.Core.Pipeline;
 
 namespace SqlAgent.Service.Core.Execution;
 

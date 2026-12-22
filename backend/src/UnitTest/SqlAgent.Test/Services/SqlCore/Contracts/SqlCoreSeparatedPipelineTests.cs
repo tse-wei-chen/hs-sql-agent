@@ -1,7 +1,7 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -66,13 +66,13 @@ public sealed class SqlCoreSeparatedPipelineTests
     [Fact]
     public void MutationPipeline_ExplicitFullTablePermissionRemainsEffective()
     {
-        var command = CoreDmlCompiler.CreateDefault().Compile(
-            HsSqlAgent.SqlCore.SqlParsing.CoreSqlTextParser.ParseDml(
+        var command = SqlCoreFacade.CompileDml(
+            HsSqlCore.Compiler.SqlParsing.SqlDocument.ParseDml(
                 "UPDATE users SET name = 'Ada'",
                 SqlAgentToolType.Postgres),
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("separated-pipeline-full-table-v1"),
-            new DmlCompilationPolicy(false, true, true, false));
+            policy: new DmlCompilationPolicy(false, true, true, false), targetProfile: null, conflictTargetAssurance: null);
 
         Assert.Equal(SqlStatementKind.Update, command.Kind);
     }

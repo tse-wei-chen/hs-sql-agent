@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -5,49 +6,30 @@ namespace SqlAgent.Test.Services;
 public class CoreCompilerBoundaryTests
 {
     [Fact]
-    public void MapAndCompile_LegacyPredicateSpelling_DoesNotMutateTransportDto()
+    public void Compile_PreservesParsedPredicate()
     {
-        var select = new FieldSelectCondition { FieldName = "id" };
-        var predicate = new BasicWhereCondition
-        {
-            FieldName = "deleted_at",
-            Operator = "ISNULL",
-            Value = null
-        };
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            SelectColumns = [select],
-            WhereColumnsAndValues = [predicate]
-        };
+        const string sql = "SELECT id FROM users WHERE deleted_at IS NULL";
 
-        var parsed = new ParsedStatement(
-            QueryDefinitionCoreMapper.Map(definition),
-            SqlAgentToolType.Postgres);
-        var command = CoreSqlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
+        var syntax = parsed.Syntax;
+        var command = SqlCoreFacade.CompileQuery(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy());
 
-        Assert.Equal("ISNULL", predicate.Operator);
-        Assert.Same(select, definition.SelectColumns![0]);
+        Assert.Equal(sql, parsed.SourceText);
+        Assert.Same(syntax, parsed.Syntax);
         Assert.Contains("IS NULL", command.Sql, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public void Compile_ParsedStatement_IsTheTypedCompilerEntryPoint()
+    public void Compile_SqlDocument_IsTheTypedCompilerEntryPoint()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            SelectColumns = [new FieldSelectCondition { FieldName = "id" }]
-        };
-        var parsed = new ParsedStatement(
-            QueryDefinitionCoreMapper.Map(definition),
-            SqlAgentToolType.Postgres);
+        const string sql = "SELECT id FROM users";
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
 
-        var command = CoreSqlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileQuery(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext(

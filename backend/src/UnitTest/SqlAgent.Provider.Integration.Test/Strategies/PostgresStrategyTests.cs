@@ -1,6 +1,7 @@
+using SqlAgent.Service.Factories;
 using System.Text.Json;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.SqlParsing;
 using SqlAgent.Service.Core.Execution;
 using Testcontainers.PostgreSql;
 using Xunit;
@@ -102,16 +103,6 @@ public class PostgresStrategyTests(PostgresFixture fixture) : BaseStrategyTests<
         Assert.Equal("boolean", columns.First(c => c.Column == "active").Type, ignoreCase: true);
     }
 
-    protected override DmlDefinition CreateInsertDml() => new()
-    {
-        Operation = DmlOperation.Insert,
-        TableName = TestTableName,
-        Values = [
-            new NameValuePair { FieldName = "name", Value = "David" },
-            new NameValuePair { FieldName = "age", Value = 40 },
-            new NameValuePair { FieldName = "active", Value = true }
-        ]
-    };
 
     [Fact]
     public void BuildConnectionString_ShouldGenerateValidPostgresFormat()
@@ -135,11 +126,7 @@ public class PostgresStrategyTests(PostgresFixture fixture) : BaseStrategyTests<
     public async Task ExecuteQueryAsync_ShouldReturnDbError_WhenValueFormatIsInvalid()
     {
         var ex = await Assert.ThrowsAsync<ProviderExecutionException>(() => Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                WhereColumnsAndValues = [new BasicWhereCondition { FieldName = "created_date", Operator = "=", Value = "this-is-not-a-date" }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT * FROM {TestTableName} WHERE created_date = 'this-is-not-a-date'"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken));
 
@@ -152,18 +139,7 @@ public class PostgresStrategyTests(PostgresFixture fixture) : BaseStrategyTests<
     public async Task ExecuteQueryAsync_ShouldReturnDbError_WhenOperatorOrTypeMismatch()
     {
         var ex = await Assert.ThrowsAsync<ProviderExecutionException>(() => Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns = [
-                    new OperationSelectCondition
-                    {
-                        Left = new FieldSelectCondition { FieldName = "name" },
-                        Operator = ArithmeticOperator.Subtract,
-                        Right = new ConstantSelectCondition { Constant = 1 }
-                    }
-                ]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT name - 1 FROM {TestTableName}"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken));
 
@@ -177,26 +153,7 @@ public class PostgresStrategyTests(PostgresFixture fixture) : BaseStrategyTests<
     public async Task ExecuteQueryAsync_ShouldReturnDbError_WhenColumnIsAmbiguous()
     {
         var ex = await Assert.ThrowsAsync<ProviderExecutionException>(() => Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                Joins = [
-                    new JoinCondition
-                    {
-                        Table = "orders",
-                        OnConditions =
-                        [
-                            new ColumnCompareWhereCondition
-                            {
-                                LeftFieldName = "users.id",
-                                Operator = "=",
-                                RightFieldName = "orders.user_id"
-                            }
-                        ]
-                    }
-                ],
-                SelectColumns = [new FieldSelectCondition { FieldName = "id" }]
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT id FROM {TestTableName} JOIN orders ON users.id = orders.user_id"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(SqlAgentToolType.Postgres, ex.ProviderType);
@@ -211,21 +168,7 @@ public class PostgresStrategyTests(PostgresFixture fixture) : BaseStrategyTests<
         using var constantJson = JsonDocument.Parse("1");
 
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = TestTableName,
-                SelectColumns =
-                [
-                    new OperationSelectCondition
-                    {
-                        Left = new ConstantSelectCondition { Constant = constantJson.RootElement.Clone() },
-                        Operator = ArithmeticOperator.Subtract,
-                        Right = new FieldSelectCondition { FieldName = "age" },
-                        Alias = "delta"
-                    }
-                ],
-                WhereColumnsAndValues = [new BasicWhereCondition { FieldName = "name", Operator = "=", Value = "Alice" }],
-            },
+            SqlDocument.ParseQuery(FormattableString.Invariant($"SELECT {constantJson.RootElement.GetDecimal()} - age AS delta FROM {TestTableName} WHERE name = 'Alice'"), Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -240,31 +183,7 @@ public class PostgresStrategyTests(PostgresFixture fixture) : BaseStrategyTests<
     public async Task ExecuteQueryAsync_ShouldSupportNestedRoundFunctionWithConstantPrecision()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                SourceDialect = SqlAgentToolType.MySQL,
-                TableName = "orders",
-                SelectColumns =
-                [
-                    new FunctionSelectCondition
-                    {
-                        Alias = "avg_amount",
-                        FunctionName = "ROUND",
-                        Arguments =
-                        [
-                            new FunctionSelectCondition
-                            {
-                                FunctionName = "AVG",
-                                Arguments =
-                                [
-                                    new FieldSelectCondition { FieldName = "amount" }
-                                ]
-                            },
-                            new ConstantSelectCondition { Constant = 2 }
-                        ]
-                    }
-                ]
-            },
+            SqlDocument.ParseQuery("SELECT ROUND(AVG(amount), 2) AS avg_amount FROM orders", SqlAgentToolType.MySQL),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -279,34 +198,7 @@ public class PostgresStrategyTests(PostgresFixture fixture) : BaseStrategyTests<
     public async Task ExecuteQueryAsync_ShouldSupportSelectWindowFunction()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = "orders",
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "user_id" },
-                    new FieldSelectCondition { FieldName = "order_date" },
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "LAG",
-                        Arguments = [new FieldSelectCondition { FieldName = "order_date" }],
-                        Alias = "previous_order_date",
-                        Window = new WindowDefinition
-                        {
-                            PartitionBy = [new FieldGroupByCondition { FieldName = "user_id" }],
-                            OrderBy = [new FieldOrderByCondition { FieldName = "order_date" }]
-                        }
-                    }
-                ],
-                WhereColumnsAndValues =
-                [
-                    new BasicWhereCondition { FieldName = "user_id", Operator = "=", Value = 1 }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "order_date", Direction = SortDirection.Asc }
-                ]
-            },
+            SqlDocument.ParseQuery("SELECT user_id, order_date, LAG(order_date) OVER (PARTITION BY user_id ORDER BY order_date) AS previous_order_date FROM orders WHERE user_id = 1 ORDER BY order_date", Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -361,46 +253,7 @@ public class PostgresStrategyTests(PostgresFixture fixture) : BaseStrategyTests<
     public async Task ExecuteQueryAsync_ShouldTranslatePortableDateFormat()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                SourceDialect = SqlAgentToolType.MySQL,
-                TableName = "orders",
-                SelectColumns =
-                [
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "DATE_FORMAT",
-                        Arguments =
-                        [
-                            new FieldSelectCondition { FieldName = "order_date" },
-                            new ConstantSelectCondition { Constant = "%Y-%m" }
-                        ],
-                        Alias = "order_month"
-                    },
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "COUNT",
-                        Arguments = [new FieldSelectCondition { FieldName = "id" }],
-                        Alias = "total_orders"
-                    }
-                ],
-                GroupByConditions =
-                [
-                    new FunctionGroupByCondition
-                    {
-                        FunctionName = "DATE_FORMAT",
-                        Arguments =
-                        [
-                            new FieldSelectCondition { FieldName = "order_date" },
-                            new ConstantSelectCondition { Constant = "%Y-%m" }
-                        ]
-                    }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "order_month", Direction = SortDirection.Asc }
-                ]
-            },
+            SqlDocument.ParseQuery("SELECT DATE_FORMAT(order_date, '%Y-%m') AS order_month, COUNT(id) AS total_orders FROM orders GROUP BY DATE_FORMAT(order_date, '%Y-%m') ORDER BY order_month", SqlAgentToolType.MySQL),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -416,28 +269,7 @@ public class PostgresStrategyTests(PostgresFixture fixture) : BaseStrategyTests<
     public async Task ExecuteQueryAsync_ShouldTranslatePortableDateDiff()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = "orders",
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "id" },
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "DATEDIFF",
-                        Arguments =
-                        [
-                            new ConstantSelectCondition { Constant = "2023-02-15" },
-                            new FieldSelectCondition { FieldName = "order_date" }
-                        ],
-                        Alias = "days_until"
-                    }
-                ],
-                WhereColumnsAndValues =
-                [
-                    new BasicWhereCondition { FieldName = "id", Operator = "=", Value = 1 }
-                ]
-            },
+            SqlDocument.ParseQuery("SELECT id, DATEDIFF('2023-02-15', order_date) AS days_until FROM orders WHERE id = 1", SqlAgentToolType.MySQL),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -452,46 +284,7 @@ public class PostgresStrategyTests(PostgresFixture fixture) : BaseStrategyTests<
     public async Task ExecuteQueryAsync_ShouldSupportExpressionHavingWithAggregateArithmetic()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                TableName = "orders",
-                SelectColumns =
-                [
-                    new FieldSelectCondition { FieldName = "user_id" },
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "SUM",
-                        Arguments = [new FieldSelectCondition { FieldName = "amount" }],
-                        Alias = "total_amount"
-                    }
-                ],
-                GroupByConditions =
-                [
-                    new FieldGroupByCondition { FieldName = "user_id" }
-                ],
-                HavingConditions =
-                [
-                    new ExpressionHavingCondition
-                    {
-                        LeftExpression = new OperationSelectCondition
-                        {
-                            Left = new FunctionSelectCondition
-                            {
-                                FunctionName = "SUM",
-                                Arguments = [new FieldSelectCondition { FieldName = "amount" }]
-                            },
-                            Operator = ArithmeticOperator.Subtract,
-                            Right = new ConstantSelectCondition { Constant = 100 }
-                        },
-                        Operator = ">",
-                        RightExpression = new ConstantSelectCondition { Constant = 0 }
-                    }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "user_id", Direction = SortDirection.Asc }
-                ]
-            },
+            SqlDocument.ParseQuery("SELECT user_id, SUM(amount) AS total_amount FROM orders GROUP BY user_id HAVING SUM(amount) - 100 > 0 ORDER BY user_id", Strategy.DbType),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 
@@ -507,46 +300,7 @@ public class PostgresStrategyTests(PostgresFixture fixture) : BaseStrategyTests<
     public async Task ExecuteQueryAsync_ShouldTranslateDialectSpecificDateFormat()
     {
         var json = await Strategy.ExecuteQueryAsync(
-            new QueryDefinition
-            {
-                SourceDialect = SqlAgentToolType.MsSqlServer,
-                TableName = "orders",
-                SelectColumns =
-                [
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "FORMAT",
-                        Arguments =
-                        [
-                            new FieldSelectCondition { FieldName = "order_date" },
-                            new ConstantSelectCondition { Constant = "yyyy-MM" }
-                        ],
-                        Alias = "order_month"
-                    },
-                    new FunctionSelectCondition
-                    {
-                        FunctionName = "COUNT",
-                        Arguments = [new FieldSelectCondition { FieldName = "id" }],
-                        Alias = "total_orders"
-                    }
-                ],
-                GroupByConditions =
-                [
-                    new FunctionGroupByCondition
-                    {
-                        FunctionName = "FORMAT",
-                        Arguments =
-                        [
-                            new FieldSelectCondition { FieldName = "order_date" },
-                            new ConstantSelectCondition { Constant = "yyyy-MM" }
-                        ]
-                    }
-                ],
-                OrderByColumns =
-                [
-                    new FieldOrderByCondition { FieldName = "order_month", Direction = SortDirection.Asc }
-                ]
-            },
+            SqlDocument.ParseQuery("SELECT FORMAT(order_date, 'yyyy-MM') AS order_month, COUNT(id) AS total_orders FROM orders GROUP BY FORMAT(order_date, 'yyyy-MM') ORDER BY order_month", SqlAgentToolType.MsSqlServer),
             Fixture.ConnectionString,
             cancellationToken: TestContext.Current.CancellationToken);
 

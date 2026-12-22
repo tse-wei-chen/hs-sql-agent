@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Catalog;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Script;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Catalog;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Script;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -88,11 +88,11 @@ public sealed class SqlCoreOracle26UpdateAssignmentNameBindingTests
     {
         var profile = new SqlProviderCapabilityProfile(
             SqlAgentToolType.Oracle, ServerVersion: new Version(26, 0));
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Oracle, profile);
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Oracle, profile);
+        var command = SqlCoreFacade.CompileDml(
             parsed, SqlAgentToolType.Oracle,
             new SqlPlanValidationContext("oracle26-qualified-assignment-parity"),
-            targetProfile: profile);
+            targetProfile: profile, policy: null, conflictTargetAssurance: null);
         // Oracle renders unquoted names in its canonical uppercase, quoted form.
         // Target qualification must survive compilation; dropping it would
         // reintroduce the real ORA-00918 ambiguity caught by live parity.
@@ -111,7 +111,7 @@ public sealed class SqlCoreOracle26UpdateAssignmentNameBindingTests
         var profile = new SqlProviderCapabilityProfile(
             SqlAgentToolType.Oracle, ServerVersion: new Version(26, 0));
         Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Oracle, profile));
+            SqlDocument.ParseDml(sql, SqlAgentToolType.Oracle, profile));
     }
 
     [Theory]
@@ -123,7 +123,7 @@ public sealed class SqlCoreOracle26UpdateAssignmentNameBindingTests
     public void OtherProvidersDoNotAcquireOracleQualifiedAssignmentGrammar(SqlAgentToolType provider)
     {
         Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "UPDATE users SET users.name = 1 WHERE users.id = 1",
                 provider));
     }

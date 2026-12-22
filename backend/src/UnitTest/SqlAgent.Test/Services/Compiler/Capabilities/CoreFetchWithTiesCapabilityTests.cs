@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -12,18 +13,18 @@ public sealed class CoreFetchWithTiesCapabilityTests
     [InlineData(SqlAgentToolType.Oracle)]
     public void Parse_FetchWithTies_IsPreservedStructurally(SqlAgentToolType sourceDialect)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(Sql, sourceDialect);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
+        var parsed = SqlDocument.ParseQuery(Sql, sourceDialect);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
 
         Assert.True(select.FetchWithTies);
-        Assert.Equal(10, select.Limit);
+        Assert.Equal(10, select.Limit?.Value.Value);
         Assert.Single(select.OrderBy);
     }
 
     [Fact]
     public void Compile_Postgres13FetchWithTies_EmitsNativeSemantics()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             Sql,
             SqlAgentToolType.Postgres,
             Profile(SqlAgentToolType.Postgres, 13, 0));
@@ -43,7 +44,7 @@ public sealed class CoreFetchWithTiesCapabilityTests
     public void Parse_Postgres12FetchWithTies_FailsAtSourceBoundary()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 Sql,
                 SqlAgentToolType.Postgres,
                 Profile(SqlAgentToolType.Postgres, 12, 99)));
@@ -56,7 +57,7 @@ public sealed class CoreFetchWithTiesCapabilityTests
     [Fact]
     public void Compile_Postgres12TargetFetchWithTies_FailsBeforeRender()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(Sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery(Sql, SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
             Compile(
@@ -73,7 +74,7 @@ public sealed class CoreFetchWithTiesCapabilityTests
     public void Compile_Oracle121FetchWithTies_EmitsNativeSemantics()
     {
         var sourceProfile = Profile(SqlAgentToolType.Oracle, 12, 1);
-        var parsed = CoreSqlTextParser.ParseQuery(Sql, SqlAgentToolType.Oracle, sourceProfile);
+        var parsed = SqlDocument.ParseQuery(Sql, SqlAgentToolType.Oracle, sourceProfile);
 
         var command = Compile(
             parsed,
@@ -89,7 +90,7 @@ public sealed class CoreFetchWithTiesCapabilityTests
     public void Parse_OraclePre121FetchWithTies_FailsAtSourceBoundary()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 Sql,
                 SqlAgentToolType.Oracle,
                 Profile(SqlAgentToolType.Oracle, 11, 2)));
@@ -101,7 +102,7 @@ public sealed class CoreFetchWithTiesCapabilityTests
     [Fact]
     public void Compile_OraclePre121TargetFetchWithTies_FailsBeforeRender()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(Sql, SqlAgentToolType.Oracle);
+        var parsed = SqlDocument.ParseQuery(Sql, SqlAgentToolType.Oracle);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
             Compile(
@@ -117,7 +118,7 @@ public sealed class CoreFetchWithTiesCapabilityTests
     public void Parse_FetchWithTiesWithoutOrderBy_FailsClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT id FROM users FETCH FIRST 10 ROWS WITH TIES",
                 SqlAgentToolType.Postgres));
 
@@ -128,7 +129,7 @@ public sealed class CoreFetchWithTiesCapabilityTests
     [Fact]
     public void Compile_FetchWithTiesToMySql_FailsAtTargetCapabilityProof()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(Sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery(Sql, SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
             Compile(parsed, SqlAgentToolType.MySQL));
@@ -140,10 +141,10 @@ public sealed class CoreFetchWithTiesCapabilityTests
     [Fact]
     public void Compile_FetchWithTiesWithHardQueryMaxRows_IsPolicyDenied()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(Sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseQuery(Sql, SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<UnauthorizedAccessException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileQuery(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("fetch-with-ties-row-cap-v1"),
@@ -156,10 +157,10 @@ public sealed class CoreFetchWithTiesCapabilityTests
     [Fact]
     public void Compile_SetOperationTailFetchWithTies_PreservesTieSemantics()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM users UNION ALL SELECT id FROM archived_users ORDER BY id FETCH FIRST 2 ROWS WITH TIES",
             SqlAgentToolType.Postgres);
-        var query = Assert.IsType<QueryStatement>(parsed.Statement);
+        var query = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
 
         Assert.True(query.FetchWithTies);
 
@@ -172,11 +173,11 @@ public sealed class CoreFetchWithTiesCapabilityTests
     [Fact]
     public void Compile_InsertSelectFetchWithTies_PreservesNestedQuerySemantics()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "INSERT INTO archive (id) SELECT id FROM users ORDER BY id FETCH FIRST 2 ROWS WITH TIES",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("fetch-with-ties-insert-v1"));
@@ -219,10 +220,10 @@ public sealed class CoreFetchWithTiesCapabilityTests
             item => item.Id == "select.fetch_with_ties");
 
     private static CompiledSqlCommand Compile(
-        ParsedStatement parsed,
+        SqlDocument parsed,
         SqlAgentToolType targetProvider,
         SqlProviderCapabilityProfile? targetProfile = null) =>
-        CoreSqlCompiler.CreateDefault().Compile(
+        SqlCoreFacade.CompileQuery(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("fetch-with-ties-v1"),

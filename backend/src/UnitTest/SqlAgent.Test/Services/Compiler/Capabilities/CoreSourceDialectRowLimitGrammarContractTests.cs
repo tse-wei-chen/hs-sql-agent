@@ -17,9 +17,9 @@ public sealed class CoreSourceDialectRowLimitGrammarContractTests
         SqlAgentToolType sourceDialect,
         string sql)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, sourceDialect);
+        var parsed = SqlDocument.ParseQuery(sql, sourceDialect);
 
-        Assert.NotNull(parsed.Statement);
+        Assert.NotNull(parsed.Syntax);
     }
 
     [Theory]
@@ -44,7 +44,7 @@ public sealed class CoreSourceDialectRowLimitGrammarContractTests
         string expected)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect));
+            SqlDocument.ParseQuery(sql, sourceDialect));
 
         Assert.Contains(expected, error.Message, StringComparison.OrdinalIgnoreCase);
     }

@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,11 +8,11 @@ public sealed class CoreDmlReturningSimpleCaseTests
     [Fact]
     public void Compile_PostgresSimpleCaseReturning_ParameterizesMatchAndResultLiterals()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 9 RETURNING CASE status WHEN 'active' THEN 1 ELSE 0 END AS status_code",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -30,11 +31,11 @@ public sealed class CoreDmlReturningSimpleCaseTests
     [Fact]
     public void Compile_PostgresSearchedCaseReturning_ValidatesPredicateSubsetAndParameterizes()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "DELETE FROM users WHERE id = 9 RETURNING CASE WHEN id = 1 THEN 'one' WHEN id BETWEEN 2 AND 3 THEN 'few' ELSE 'other' END AS bucket",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -56,25 +57,11 @@ public sealed class CoreDmlReturningSimpleCaseTests
     [Fact]
     public void Compile_PostgresSearchedCaseReturning_SubqueryPredicateRemainsFailClosed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
-            "DELETE FROM users WHERE id = 9 RETURNING id",
-            SqlAgentToolType.Postgres);
-        var subquery = CoreSqlTextParser.ParseQuery(
-            "SELECT id FROM users",
-            SqlAgentToolType.Postgres).Statement;
-        var searchedCase = new CaseExpr(
-            [new CaseBranch(
-                new ExistsExpr(subquery, false, SourceSpan.Unknown),
-                new LiteralExpr(1, SourceSpan.Unknown))],
-            new LiteralExpr(0, SourceSpan.Unknown),
-            SourceSpan.Unknown);
-        var delete = Assert.IsType<DeleteStatement>(parsed.Statement);
-        delete.Returning = [new DmlReturningExpressionItem(searchedCase, null, SourceSpan.Unknown)];
-        parsed.Statement = delete;
-
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
-                parsed,
+            SqlCoreFacade.CompileDml(
+                SqlDocument.ParseDml(
+                    "DELETE FROM users WHERE id = 9 RETURNING CASE WHEN EXISTS (SELECT id FROM users) THEN 1 ELSE 0 END",
+                    SqlAgentToolType.Postgres),
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1")));
 

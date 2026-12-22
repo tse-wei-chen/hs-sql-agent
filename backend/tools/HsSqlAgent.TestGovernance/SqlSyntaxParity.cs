@@ -35,9 +35,11 @@ public static class SqlSyntaxParity
         var assembly = loadContext.LoadFromAssemblyPath(assemblyPath);
 
         var dialectType = RequiredType(assembly, "HsSqlAgent.SqlCore.Enums.SqlAgentToolType");
-        var parserType = RequiredType(assembly, "HsSqlAgent.SqlCore.SqlParsing.CoreSqlTextParser");
-        var compilerType = RequiredType(assembly, "HsSqlAgent.SqlCore.Core.Pipeline.CoreSqlCompiler");
-        var dmlCompilerType = RequiredType(assembly, "HsSqlAgent.SqlCore.Core.Pipeline.CoreDmlCompiler");
+        var parserType = assembly.GetType("HsSqlCore.Compiler.SqlParsing.SqlDocument") ?? RequiredType(assembly, "HsSqlAgent.SqlCore.SqlParsing.CoreSqlTextParser");
+        var facade = assembly.GetType("HsSqlCore.Compiler.Core.Pipeline.CoreSqlCompiler") is null
+            ? assembly.GetType("HsSqlCore.Compiler.SqlCoreFacade") : null;
+        var compilerType = facade ?? RequiredType(assembly, "HsSqlAgent.SqlCore.Core.Pipeline.CoreSqlCompiler");
+        var dmlCompilerType = facade ?? RequiredType(assembly, "HsSqlAgent.SqlCore.Core.Pipeline.CoreDmlCompiler");
         var validationType = RequiredType(assembly, "HsSqlAgent.SqlCore.Core.Pipeline.SqlPlanValidationContext");
         var policyType = RequiredType(assembly, "HsSqlAgent.SqlCore.Core.Pipeline.SqlExecutionPlanPolicy");
         var profileType = RequiredType(assembly, "HsSqlAgent.SqlCore.Models.SqlProviderCapabilityProfile");
@@ -66,20 +68,15 @@ public static class SqlSyntaxParity
             .Where(method => method.GetParameters().Length is 2 or 3)
             .ToArray();
 
-        var createCompiler = compilerType.GetMethod(
-            "CreateDefault",
-            BindingFlags.Public | BindingFlags.Static)
-            ?? throw new MissingMethodException(compilerType.FullName, "CreateDefault");
-
-        var compiler = createCompiler.Invoke(null, null)
-            ?? throw new InvalidOperationException("CoreSqlCompiler.CreateDefault returned null.");
-
-        var createDmlCompiler = dmlCompilerType.GetMethod(
-            "CreateDefault",
-            BindingFlags.Public | BindingFlags.Static)
-            ?? throw new MissingMethodException(dmlCompilerType.FullName, "CreateDefault");
-        var dmlCompiler = createDmlCompiler.Invoke(null, null)
-            ?? throw new InvalidOperationException("CoreDmlCompiler.CreateDefault returned null.");
+        // Pre-0.4 assemblies use instance compilers. Current packages expose the static facade.
+        object? compiler = null, dmlCompiler = null;
+        if (facade is null)
+        {
+            compiler = compilerType.GetMethod("CreateDefault", BindingFlags.Public | BindingFlags.Static)?.Invoke(null, null)
+                ?? throw new MissingMethodException(compilerType.FullName, "CreateDefault");
+            dmlCompiler = dmlCompilerType.GetMethod("CreateDefault", BindingFlags.Public | BindingFlags.Static)?.Invoke(null, null)
+                ?? throw new MissingMethodException(dmlCompilerType.FullName, "CreateDefault");
+        }
 
         var outcomes = new List<Outcome>(corpus.Count);
         foreach (var item in corpus)
@@ -192,7 +189,21 @@ public static class SqlSyntaxParity
 
                 object compiledCommand;
 
-                if (parsedAsDml)
+                if (facade is not null)
+                {
+                    var operation = parsedAsDml ? "CompileDml" : "CompileQuery";
+                    object?[] inputs = parsedAsDml
+                        ? [parsed, targetDialect, validation, null, targetProfile,
+                           CreatePrimaryKeyAssurance(conflictTargetAssuranceType, item.ConflictTargetPrimaryKeyColumns)]
+                        : [parsed, targetDialect, validation, policy, targetProfile];
+                    var method = facade.GetMethods(BindingFlags.Static | BindingFlags.Public)
+                        .Single(m => m.Name == operation && m.GetParameters().Length == inputs.Length
+                            && m.GetParameters()[0].ParameterType.IsInstanceOfType(parsed)
+                            && m.GetParameters()[^1].ParameterType != typeof(CancellationToken));
+                    compiledCommand = method.Invoke(null, inputs)
+                        ?? throw new InvalidOperationException($"{operation} returned null.");
+                }
+                else if (parsedAsDml)
                 {
                     var compileMethods = dmlCompilerType.GetMethods(BindingFlags.Public | BindingFlags.Instance)
                         .Where(method => method.Name == "Compile")
@@ -621,10 +632,10 @@ public static class SqlSyntaxParity
 
     static SemanticSignature CaptureSemanticSignature(object parsed, object command)
     {
-        var statement = parsed.GetType()
-            .GetProperty("Statement", BindingFlags.Public | BindingFlags.Instance)
-            ?.GetValue(parsed)
-            ?? throw new InvalidOperationException("ParsedStatement.Statement was not available.");
+        // Compare the current document with an independently loaded release binary.
+        var type = parsed.GetType();
+        var statement = (type.GetProperty("Syntax") ?? type.GetProperty("Statement"))?.GetValue(parsed)
+            ?? throw new InvalidOperationException("The parsed document has no statement.");
 
         var state = new SemanticWalkState();
         WalkSemantic(statement, state, 0);
@@ -685,20 +696,27 @@ public static class SqlSyntaxParity
         }
 
         var typeName = type.Name;
-        if (typeName == "CteDefinition")
+        if (typeName is "CteDefinition" or "Cte")
             state.CteCount++;
-        if (typeName == "SetOperation")
+        if (typeName is "SetOperation" or "SetBranch")
             state.SetOperationCount++;
         if (typeName.Contains("Subquery", StringComparison.Ordinal)
             || typeName == "DerivedTableSource"
-            || typeName == "InsertQuerySource")
+            || typeName is "InsertQuerySource" or "DerivedTable" or "LateralDerivedTable" or "QuerySource")
         {
             state.SubqueryCount++;
         }
 
-        if (typeName == "NamedTableSource")
+        if (typeName is "Insert" or "Update" or "Delete" or "Merge")
         {
-            var identifier = type.GetProperty("Name", BindingFlags.Public | BindingFlags.Instance)?.GetValue(value);
+            var target = IdentifierText(type.GetProperty("Target")?.GetValue(value));
+            if (!string.IsNullOrWhiteSpace(target))
+                state.NamedTables.Add(target);
+        }
+
+        if (typeName is "NamedTableSource" or "NamedTable")
+        {
+            var identifier = type.GetProperty(typeName == "NamedTable" ? "Item1" : "Name")?.GetValue(value);
             var text = IdentifierText(identifier);
             if (!string.IsNullOrWhiteSpace(text))
                 state.NamedTables.Add(text);
@@ -708,7 +726,11 @@ public static class SqlSyntaxParity
         {
             if (!property.CanRead
                 || property.GetIndexParameters().Length != 0
-                || property.Name is "Span" or "RawSql" or "SourceProfile")
+                || property.Name is "Span" or "SourceSpan" or "Unwrapped" or "RawSql" or "SourceProfile"
+                || (type.FullName?.StartsWith("HsSqlCore.Compiler.SqlSyntax+", StringComparison.Ordinal) == true
+                    && property.Name is "Projection" or "DistinctOn" or "Rows" or "Assignments" or "Predicate" or "UsingColumns"
+                    || type.BaseType?.Name == "Join" && property.Name == "Source"
+                    || typeName == "Insert" && property.Name == "Source"))
             {
                 continue;
             }
@@ -921,7 +943,7 @@ public static class SqlSyntaxParity
     }
 
     static Type RequiredType(Assembly assembly, string name) =>
-        assembly.GetType(name, throwOnError: true)
+        assembly.GetType(name.Replace("HsSqlAgent.SqlCore.", "HsSqlCore.Compiler.", StringComparison.Ordinal)) ?? assembly.GetType(name, throwOnError: true)
         ?? throw new TypeLoadException(name);
 
     static Outcome FailureOutcome(string name, string stage, Exception exception)

@@ -1,4 +1,4 @@
-using HsSqlAgent.SqlCore;
+using HsSqlCore.Compiler;
 using System.Data.Common;
 using Microsoft.Data.Sqlite;
 using Npgsql;
@@ -47,7 +47,7 @@ public sealed class SqlCoreWindowExcludeFrameTests
     public void UnprovenSourceRejectsExplicitExclusionAtParse(SqlAgentToolType source)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(Query(Rows, "NO OTHERS"), source));
+            SqlDocument.ParseQuery(Query(Rows, "NO OTHERS"), source));
         Assert.Contains("window.exclude", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -72,42 +72,20 @@ public sealed class SqlCoreWindowExcludeFrameTests
     public void InvalidExclusionGrammarFailsClosed(string exclusion)
     {
         Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(Query(Rows, exclusion), SqlAgentToolType.Postgres));
+            SqlDocument.ParseQuery(Query(Rows, exclusion), SqlAgentToolType.Postgres));
     }
 
     [Theory]
-    [InlineData(SqlAgentToolType.Postgres, WindowFrameExclusionMode.CurrentRow, "EXCLUDE CURRENT ROW")]
-    [InlineData(SqlAgentToolType.Sqlite, WindowFrameExclusionMode.Group, "EXCLUDE GROUP")]
-    [InlineData(SqlAgentToolType.Postgres, WindowFrameExclusionMode.Ties, "EXCLUDE TIES")]
-    [InlineData(SqlAgentToolType.Sqlite, WindowFrameExclusionMode.NoOthers, "EXCLUDE NO OTHERS")]
-    public void StructuredQueryDefinition_ExclusionRoundTripsIntoNativeCompiler(
-        SqlAgentToolType provider, WindowFrameExclusionMode mode, string sqlFragment)
+    [InlineData(SqlAgentToolType.Postgres, "EXCLUDE CURRENT ROW")]
+    [InlineData(SqlAgentToolType.Sqlite, "EXCLUDE GROUP")]
+    [InlineData(SqlAgentToolType.Postgres, "EXCLUDE TIES")]
+    [InlineData(SqlAgentToolType.Sqlite, "EXCLUDE NO OTHERS")]
+    public void ParsedQuery_ExclusionRoundTripsIntoNativeCompiler(
+        SqlAgentToolType provider, string sqlFragment)
     {
-        var definition = new QueryDefinition
-        {
-            TableName = Table,
-            SelectColumns =
-            [
-                new FunctionSelectCondition
-                {
-                    FunctionName = "SUM",
-                    Arguments = [new FieldSelectCondition { FieldName = "amount" }],
-                    Window = new WindowDefinition
-                    {
-                        OrderBy = [new FieldOrderByCondition { FieldName = "grp", Direction = SortDirection.Asc }],
-                        Frame = new WindowFrameDefinition
-                        {
-                            Unit = WindowFrameUnit.Groups,
-                            Start = new WindowFrameBound { Kind = WindowFrameBoundKind.UnboundedPreceding },
-                            End = new WindowFrameBound { Kind = WindowFrameBoundKind.CurrentRow },
-                            Exclusion = mode
-                        }
-                    }
-                }
-            ]
-        };
-        var compiled = CoreSqlCompiler.CreateDefault().Compile(
-            new ParsedStatement(QueryDefinitionCoreMapper.Map(definition), provider),
+        var sql = $"SELECT SUM(amount) OVER (ORDER BY grp ASC GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW {sqlFragment}) FROM {Table}";
+        var compiled = SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, provider),
             provider,
             new SqlPlanValidationContext("g10-structured-exclude-v1"),
             new SqlExecutionPlanPolicy());
@@ -117,21 +95,13 @@ public sealed class SqlCoreWindowExcludeFrameTests
     }
 
     [Fact]
-    public void LegacyFrameCtorStillMeansImplicitDefaultAndClrEnumsKeepOldValues()
+    public void OmittedFrameExclusion_IsImplicit()
     {
-        Assert.Equal(0, (int)WindowFrameExclusionMode.Unspecified);
-        Assert.Equal(0, (int)WindowFrameUnit.Rows);
-        Assert.Equal(1, (int)WindowFrameUnit.Range);
-        Assert.Equal(2, (int)WindowFrameUnit.Groups);
-        var frame = new HsSqlAgent.SqlCore.Core.Ast.WindowFrame(
-            HsSqlAgent.SqlCore.Core.Ast.WindowFrameUnitKind.Rows,
-            new HsSqlAgent.SqlCore.Core.Ast.WindowFrameBoundCore(
-                HsSqlAgent.SqlCore.Core.Ast.WindowFrameBoundKindCore.CurrentRow,
-                default, HsSqlAgent.SqlCore.Core.Ast.SourceSpan.Unknown),
-            null,
-            HsSqlAgent.SqlCore.Core.Ast.SourceSpan.Unknown);
-        Assert.Equal(HsSqlAgent.SqlCore.Core.Ast.WindowFrameExclusionKind.Unspecified,
-            frame.Exclusion);
+        var parsed = SqlDocument.ParseQuery($"SELECT SUM(amount) OVER (ORDER BY grp ROWS CURRENT ROW) FROM {Table}", SqlAgentToolType.Postgres);
+        var query = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var window = Assert.IsType<S.Expr.Windowed>(Assert.Single(query.Head.Projection).Expression.Unwrapped);
+        Assert.True(window.Item2.Frame.Value.Unit.IsRows);
+        Assert.Null(window.Item2.Frame.Value.Exclusion);
     }
 
     [Theory]
@@ -225,8 +195,8 @@ public sealed class SqlCoreWindowExcludeFrameTests
 
     private static CompiledSqlCommand Compile(
         string sql, SqlAgentToolType source, SqlAgentToolType target) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, source), target,
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, source), target,
             new SqlPlanValidationContext("g10-window-exclude-v1"),
             new SqlExecutionPlanPolicy());
 }

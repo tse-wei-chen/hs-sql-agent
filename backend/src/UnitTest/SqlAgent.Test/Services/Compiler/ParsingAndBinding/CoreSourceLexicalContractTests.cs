@@ -1,4 +1,4 @@
-using HsSqlAgent.SqlCore;
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -32,29 +32,29 @@ public sealed class CoreSourceLexicalContractTests
     [InlineData("SELECT $$O'Brien$$", "O'Brien")]
     public void Parse_PostgresDeclaredStringForms_PreserveDecodedValue(string sql, string expected)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var literal = Assert.IsType<LiteralExpr>(Assert.Single(select.Select).Expression);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var literal = Assert.IsType<S.Expr.Literal>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
 
-        Assert.Equal(expected, Assert.IsType<string>(literal.Value));
+        Assert.Equal(expected, Assert.IsType<S.ScalarValue.Text>(literal.Item).Item);
     }
 
     [Fact]
     public void Parse_OracleQString_PreservesDecodedValue()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT q'[O'Brien]'",
             SqlAgentToolType.Oracle);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var literal = Assert.IsType<LiteralExpr>(Assert.Single(select.Select).Expression);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var literal = Assert.IsType<S.Expr.Literal>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
 
-        Assert.Equal("O'Brien", Assert.IsType<string>(literal.Value));
+        Assert.Equal("O'Brien", Assert.IsType<S.ScalarValue.Text>(literal.Item).Item);
     }
 
     [Fact]
     public void Parse_SqlServerTempTable_PreservesHashPrefixedIdentifier()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM #temp",
             SqlAgentToolType.MsSqlServer);
         var facts = SqlCoreInspection.GetQueryFacts(parsed);
@@ -72,14 +72,14 @@ public sealed class CoreSourceLexicalContractTests
         SqlAgentToolType provider,
         string sql)
     {
-        Assert.Throws<SqlParseException>(() => CoreSqlTextParser.ParseQuery(sql, provider));
+        Assert.Throws<SqlParseException>(() => SqlDocument.ParseQuery(sql, provider));
     }
 
     [Fact]
     public void Parse_UnterminatedPostgresDollarQuote_FailsClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT $tag$unterminated",
                 SqlAgentToolType.Postgres));
 

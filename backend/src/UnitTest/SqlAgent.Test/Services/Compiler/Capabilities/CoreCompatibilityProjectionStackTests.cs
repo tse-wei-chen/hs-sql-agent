@@ -1,15 +1,14 @@
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.SqlParsing;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Ast;
-using HsSqlAgent.SqlCore.Core.Compilation;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
 
-public sealed class CoreCompatibilityProjectionStackTests
+public sealed class CoreDocumentStackTests
 {
     public static IEnumerable<object[]> Cases()
     {
@@ -47,11 +46,11 @@ public sealed class CoreCompatibilityProjectionStackTests
         {
             try
             {
-                var parsed = CoreSqlTextParser.ParseQuery(sql, dialect);
+                var parsed = SqlDocument.ParseQuery(sql, dialect);
                 // Exercise both conversion directions on the same constrained
                 // thread. The inverse seam is isolated from later provider
                 // capability/rendering decisions, which have separate gates.
-                statement = ConvertBack(parsed.Statement);
+                statement = parsed.Syntax;
             }
             catch (Exception error)
             {
@@ -65,45 +64,21 @@ public sealed class CoreCompatibilityProjectionStackTests
         Assert.NotNull(statement);
     }
 
-    private static object ConvertBack(SqlStatement statement)
+    [Fact]
+    public void ParsedProjection_CannotBeReplacedWithCyclicReference()
     {
-        var adapter = typeof(SqlCoreFacade).Assembly.GetType(
-            "HsSqlAgent.SqlCore.Rewrite.ClrAstImport", throwOnError: true)!;
-        try
-        {
-            return adapter.GetMethod("toParsed", BindingFlags.Public | BindingFlags.NonPublic |
-                BindingFlags.Static)!.Invoke(null, new object[] { statement })!;
-        }
-        catch (TargetInvocationException error) when (error.InnerException is not null)
-        {
-            ExceptionDispatchInfo.Capture(error.InnerException).Throw();
-            throw;
-        }
+        var parsed = SqlDocument.ParseQuery("SELECT 1", SqlAgentToolType.Postgres);
+        Assert.False(typeof(S.SelectItem).GetProperty(nameof(S.SelectItem.Expression))!.CanWrite);
+        Assert.False(typeof(SqlDocument).GetProperty(nameof(parsed.Syntax))!.CanWrite);
     }
 
     [Fact]
-    public void InverseAdapter_RejectsCyclicPublicAstWithTypedResourceDiagnostic()
+    public void Document_CannotBeConstructedWithArbitraryLiteralObjects()
     {
-        var parsed = CoreSqlTextParser.ParseQuery("SELECT 1", SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        select.Select[0].Expression = new SubqueryExpr(select, SourceSpan.Unknown);
-        var failure = Assert.Throws<SqlCompilationException>(() => ConvertBack(select));
-        Assert.Equal("SQL_COMPILER_AST_CYCLE", failure.Diagnostic?.Code);
-        Assert.Equal(SqlDiagnosticCategory.Resource, failure.Diagnostic?.Category);
-        Assert.Equal(SqlDiagnosticStage.Binding, failure.Diagnostic?.Stage);
-    }
-
-    [Fact]
-    public void InverseAdapter_PreservesLeftOperandFailureBeforeRightCycle()
-    {
-        var parsed = CoreSqlTextParser.ParseQuery("SELECT 1", SqlAgentToolType.Postgres);
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        select.Select[0].Expression = new BinaryExpr(
-            new LiteralExpr(new object(), SourceSpan.Unknown), "+",
-            new SubqueryExpr(select, SourceSpan.Unknown), SourceSpan.Unknown);
-        var failure = Assert.Throws<SqlCompilationException>(() => ConvertBack(select));
-        Assert.Contains("literal value", failure.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.NotEqual("SQL_COMPILER_AST_CYCLE", failure.Diagnostic?.Code);
+        Assert.Empty(typeof(SqlDocument).GetConstructors());
+        Assert.DoesNotContain(typeof(S.ScalarValue).GetMethods(),
+            method => method.IsStatic && method.ReturnType == typeof(S.ScalarValue)
+                && method.GetParameters().Any(p => p.ParameterType == typeof(object)));
     }
 
     [Theory]
@@ -119,7 +94,7 @@ public sealed class CoreCompatibilityProjectionStackTests
         for (var depth = 0; depth < 512; depth++)
             expression = "id + (- (" + expression + ") + 1)";
         var sql = "SELECT " + expression + " FROM users";
-        var error = Assert.Throws<SqlParseException>(() => CoreSqlTextParser.ParseQuery(sql, dialect));
+        var error = Assert.Throws<SqlParseException>(() => SqlDocument.ParseQuery(sql, dialect));
         Assert.NotNull(error.Diagnostic);
         Assert.Equal(sql.IndexOf(','), error.Diagnostic.Span?.Start);
         Assert.NotEqual("SQL_COMPILER_STACK_RESERVE", error.Diagnostic.Code);

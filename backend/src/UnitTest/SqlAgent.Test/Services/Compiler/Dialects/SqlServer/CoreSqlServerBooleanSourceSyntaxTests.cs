@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -10,7 +11,7 @@ public sealed class CoreSqlServerBooleanSourceSyntaxTests
     public void ParseQuery_BareBooleanLiteral_IsRejectedForSqlServerSource(string literal)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 $"SELECT id FROM users WHERE is_active = {literal}",
                 SqlAgentToolType.MsSqlServer));
 
@@ -59,7 +60,7 @@ public sealed class CoreSqlServerBooleanSourceSyntaxTests
     public void ParseDml_BareBooleanLiteral_UsesTheSameSqlServerSourceBoundary()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "DELETE FROM users WHERE is_active = TRUE",
                 SqlAgentToolType.MsSqlServer));
 
@@ -71,8 +72,8 @@ public sealed class CoreSqlServerBooleanSourceSyntaxTests
         string sql,
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy());

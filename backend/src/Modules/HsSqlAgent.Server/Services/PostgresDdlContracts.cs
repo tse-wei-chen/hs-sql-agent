@@ -1,5 +1,5 @@
 using System.Collections.ObjectModel;
-using HsSqlAgent.SqlCore.Ddl;
+using HsSqlCore.Compiler.Ddl;
 
 namespace HsSqlAgent.Server.Services;
 

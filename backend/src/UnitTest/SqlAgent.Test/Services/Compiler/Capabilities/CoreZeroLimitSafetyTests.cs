@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -15,7 +16,7 @@ public class CoreZeroLimitSafetyTests
         SqlAgentToolType targetProvider,
         string expectedSqlFragment)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM users LIMIT 0",
             SqlAgentToolType.Postgres);
 
@@ -38,7 +39,7 @@ public class CoreZeroLimitSafetyTests
         string expectedSqlFragment,
         bool expectsOffsetBinding)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM users LIMIT 0 OFFSET 5",
             SqlAgentToolType.Postgres);
 
@@ -64,7 +65,7 @@ public class CoreZeroLimitSafetyTests
         string expectedSqlFragment,
         bool expectsOffsetBinding)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM users UNION ALL SELECT id FROM archived_users LIMIT 0 OFFSET 5",
             SqlAgentToolType.Postgres);
 
@@ -82,17 +83,10 @@ public class CoreZeroLimitSafetyTests
     [Fact]
     public void Compile_StructuredLimitZeroWithMaxRows_PreservesZeroInsteadOfPolicyMax()
     {
-        var definition = new QueryDefinition
-        {
-            TableName = "users",
-            SelectColumns = [new FieldSelectCondition { FieldName = "id" }],
-            Limit = 0
-        };
-        var parsed = new ParsedStatement(
-            QueryDefinitionCoreMapper.Map(definition),
-            SqlAgentToolType.Postgres);
+        const string sql = "SELECT id FROM users LIMIT 0";
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres);
 
-        var command = CoreSqlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileQuery(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"),
@@ -113,7 +107,7 @@ public class CoreZeroLimitSafetyTests
         SqlAgentToolType targetProvider,
         string expectedSqlFragment)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT empty_users.id FROM (SELECT id FROM users LIMIT 0) AS empty_users",
             SqlAgentToolType.Postgres);
 
@@ -126,7 +120,7 @@ public class CoreZeroLimitSafetyTests
     [Fact]
     public void Compile_SetOperationTailLimitZero_IsNotDroppedByWrapperOptimization()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM users UNION ALL SELECT id FROM archived_users LIMIT 0",
             SqlAgentToolType.Postgres);
 
@@ -138,9 +132,9 @@ public class CoreZeroLimitSafetyTests
     }
 
     private static CompiledSqlCommand Compile(
-        ParsedStatement parsed,
+        SqlDocument parsed,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
+        SqlCoreFacade.CompileQuery(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),

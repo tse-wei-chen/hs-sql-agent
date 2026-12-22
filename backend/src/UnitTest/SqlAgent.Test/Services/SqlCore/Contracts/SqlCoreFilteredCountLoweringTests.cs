@@ -1,5 +1,5 @@
 using System.Data.Common;
-using HsSqlAgent.SqlCore;
+using HsSqlCore.Compiler;
 using Microsoft.Data.Sqlite;
 using MySql.Data.MySqlClient;
 using Npgsql;

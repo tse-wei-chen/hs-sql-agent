@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -6,38 +5,33 @@ namespace SqlAgent.Test.Services;
 public sealed class CoreDmlReturningProjectionTests
 {
     [Fact]
-    public void FromColumns_ClassifiesTargetColumnsAsCanonicalColumnItems()
+    public void ParseReturning_ClassifiesTargetColumnsAsCanonicalColumnItems()
     {
-        var columns = ImmutableArray.Create(
-            SqlIdentifier.Unquoted("id", SourceSpan.Unknown),
-            SqlIdentifier.Unquoted("name", SourceSpan.Unknown));
-
-        var projection = DmlReturningProjection.FromColumns(columns);
+        var projection = ParseReturning("id, name");
 
         Assert.Collection(
             projection,
-            item => Assert.Equal("id", Assert.Single(Assert.IsType<DmlReturningColumnItem>(item).Identifier.Parts).Value),
-            item => Assert.Equal("name", Assert.Single(Assert.IsType<DmlReturningColumnItem>(item).Identifier.Parts).Value));
+            item => Assert.Equal("id", Assert.Single(Assert.IsType<S.ReturningItem.ReturningColumn>(item).Item1.Parts).Value),
+            item => Assert.Equal("name", Assert.Single(Assert.IsType<S.ReturningItem.ReturningColumn>(item).Item1.Parts).Value));
     }
 
     [Fact]
-    public void FromColumns_ClassifiesLoneWildcardAsDedicatedCanonicalItem()
+    public void ParseReturning_ClassifiesLoneWildcardAsDedicatedCanonicalItem()
     {
-        var projection = DmlReturningProjection.FromColumns(
-            ImmutableArray.Create(SqlIdentifier.Unquoted("*", SourceSpan.Unknown)));
+        var projection = ParseReturning("*");
 
-        Assert.IsType<DmlReturningWildcardItem>(Assert.Single(projection));
+        Assert.IsType<S.ReturningItem.ReturningWildcard>(Assert.Single(projection));
     }
 
     [Fact]
-    public void FromColumns_RejectsWildcardMixedWithExplicitColumns()
+    public void ParseReturning_PostgresPreservesWildcardMixedWithExplicitColumns()
     {
-        var error = Assert.Throws<SqlCompilationException>(() =>
-            DmlReturningProjection.FromColumns(
-                ImmutableArray.Create(
-                    SqlIdentifier.Unquoted("*", SourceSpan.Unknown),
-                    SqlIdentifier.Unquoted("id", SourceSpan.Unknown))));
-
-        Assert.Contains("cannot be mixed", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Collection(ParseReturning("*, id"),
+            item => Assert.True(item.IsReturningWildcard),
+            item => Assert.True(item.IsReturningColumn));
     }
+
+    private static IEnumerable<S.ReturningItem> ParseReturning(string projection) =>
+        Assert.IsType<S.Statement.DeleteStatement>(SqlDocument.ParseDml(
+            $"DELETE FROM users WHERE id = 1 RETURNING {projection}", SqlAgentToolType.Postgres).Syntax).Item.Returning;
 }

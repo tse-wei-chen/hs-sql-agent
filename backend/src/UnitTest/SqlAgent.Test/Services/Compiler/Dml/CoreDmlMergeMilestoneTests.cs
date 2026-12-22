@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -22,10 +23,10 @@ public sealed class CoreDmlMergeMilestoneTests
         const string sql =
             "MERGE INTO dbo.inventory AS t USING (VALUES (7)) AS s (id) " +
             "ON t.id = s.id WHEN MATCHED THEN DELETE;";
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer);
-        var compiled = CoreDmlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer);
+        var compiled = SqlCoreFacade.CompileDml(
             parsed, SqlAgentToolType.MsSqlServer, StrictNativeMergeContext(),
-            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]));
+            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null);
         Assert.Equal(SqlStatementKind.Merge, compiled.Kind);
         Assert.Contains("WITH (HOLDLOCK)", compiled.Sql, StringComparison.OrdinalIgnoreCase);
         // The virtual fixture proves the key name, not physical UNIQUE or Host execution.
@@ -41,11 +42,11 @@ public sealed class CoreDmlMergeMilestoneTests
             new SqlSchemaSnapshot(SqlAgentToolType.MsSqlServer,
                 "physical-catalog-fixture-update-v1",
                 [new SqlSchemaTable("dbo.inventory", ["id", "quantity", "status"])]));
-        var compiled = CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer),
+        var compiled = SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer),
             SqlAgentToolType.MsSqlServer,
             context,
-            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]));
+            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null);
         Assert.Equal(SqlStatementKind.Merge, compiled.Kind);
         Assert.Contains("WITH (HOLDLOCK)", compiled.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("WHEN MATCHED THEN UPDATE SET", compiled.Sql, StringComparison.OrdinalIgnoreCase);
@@ -64,11 +65,11 @@ public sealed class CoreDmlMergeMilestoneTests
     {
         var sql = "MERGE INTO dbo.inventory AS t USING " + source + " " +
             matchAndAction + ";";
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer);
         var ex = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed, SqlAgentToolType.MsSqlServer, StrictNativeMergeContext(),
-                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"])));
+                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null));
         Assert.Contains("Strict snapshot", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -84,11 +85,11 @@ public sealed class CoreDmlMergeMilestoneTests
     public void StrictSnapshot_CompleteNotMatchedInsert_ProvesExactSourceAndTargetNames(string tail)
     {
         var sql = "MERGE INTO dbo.inventory AS t " + tail + ";";
-        var compiled = CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer),
+        var compiled = SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer),
             SqlAgentToolType.MsSqlServer,
             StrictInsertOnlyMergeContext(),
-            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]));
+            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null);
         Assert.Equal(SqlStatementKind.Merge, compiled.Kind);
         Assert.Contains("WITH (HOLDLOCK)", compiled.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("WHEN NOT MATCHED THEN INSERT", compiled.Sql, StringComparison.OrdinalIgnoreCase);
@@ -106,11 +107,11 @@ public sealed class CoreDmlMergeMilestoneTests
     {
         var sql = "MERGE INTO dbo.inventory AS t " + tail + ";";
         var ex = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
-                CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer),
+            SqlCoreFacade.CompileDml(
+                SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer),
                 SqlAgentToolType.MsSqlServer,
                 StrictInsertOnlyMergeContext(),
-                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"])));
+                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null));
         Assert.Contains("Strict snapshot", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -127,12 +128,12 @@ public sealed class CoreDmlMergeMilestoneTests
     [MemberData(nameof(PositiveGrammarCases))]
     public void Parse_SqlServerCanonicalMerge_ModelsClosedActions(string sql)
     {
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer);
-        var merge = Assert.IsType<MergeStatement>(parsed.Statement);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer);
+        var merge = Assert.IsType<S.Statement.MergeStatement>(parsed.Syntax).Item;
 
-        Assert.False(string.IsNullOrWhiteSpace(IdentifierText(merge.Target.Name)));
-        Assert.False(merge.SourceColumns.IsDefaultOrEmpty);
-        Assert.Equal(merge.SourceColumns.Length, merge.SourceValues.Length);
+        Assert.False(string.IsNullOrWhiteSpace(IdentifierText(merge.Target)));
+        Assert.False(merge.Source.SourceColumns.Items.IsEmpty);
+        Assert.Equal(merge.Source.SourceColumns.Items.Length, merge.Source.SourceValues.Items.Length);
         Assert.True(merge.Matched is not null || merge.NotMatched is not null);
     }
 
@@ -145,11 +146,11 @@ public sealed class CoreDmlMergeMilestoneTests
             + "WHEN MATCHED THEN UPDATE SET quantity = s.quantity, updated_by = s.updated_by "
             + "WHEN NOT MATCHED THEN INSERT (id, quantity, updated_by) "
             + "VALUES (s.id, s.quantity, s.updated_by);";
-        var command = CoreDmlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer),
+        var command = SqlCoreFacade.CompileDml(
+            SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer),
             SqlAgentToolType.MsSqlServer,
             new SqlPlanValidationContext("streamed-merge-v1"),
-            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]));
+            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null);
 
         Assert.Equal(SqlStatementKind.Merge, command.Kind);
         Assert.Contains("WHEN MATCHED THEN UPDATE SET", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -162,12 +163,12 @@ public sealed class CoreDmlMergeMilestoneTests
     [Fact]
     public void Compile_SqlServerSingleRowMerge_WithPrimaryKeyAssurance_EmitsNativeParameterizedMerge()
     {
-        var parsed = CoreSqlTextParser.ParseDml(UpdateAndInsert, SqlAgentToolType.MsSqlServer);
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseDml(UpdateAndInsert, SqlAgentToolType.MsSqlServer);
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MsSqlServer,
             new SqlPlanValidationContext("merge-v1"),
-            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]));
+            conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null);
 
         Assert.Equal(SqlStatementKind.Merge, command.Kind);
         Assert.Contains("MERGE INTO", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -184,10 +185,10 @@ public sealed class CoreDmlMergeMilestoneTests
     [Fact]
     public void Compile_SqlServerMerge_WithoutTargetKeyAssurance_FailsClosed()
     {
-        var parsed = CoreSqlTextParser.ParseDml(UpdateAndInsert, SqlAgentToolType.MsSqlServer);
+        var parsed = SqlDocument.ParseDml(UpdateAndInsert, SqlAgentToolType.MsSqlServer);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.MsSqlServer,
                 new SqlPlanValidationContext("merge-v1")));
@@ -199,14 +200,14 @@ public sealed class CoreDmlMergeMilestoneTests
     [Fact]
     public void Compile_SqlServerMerge_MatchMustCoverCompleteAssuredKey()
     {
-        var parsed = CoreSqlTextParser.ParseDml(UpdateAndInsert, SqlAgentToolType.MsSqlServer);
+        var parsed = SqlDocument.ParseDml(UpdateAndInsert, SqlAgentToolType.MsSqlServer);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.MsSqlServer,
                 new SqlPlanValidationContext("merge-v1"),
-                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["tenant_id", "id"])));
+                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["tenant_id", "id"]), policy: null, targetProfile: null));
 
         Assert.Contains("complete", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("key", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -219,13 +220,13 @@ public sealed class CoreDmlMergeMilestoneTests
             "MERGE INTO inventory AS t USING (VALUES (1, 3)) AS s (id, quantity) " +
             "ON t.id = s.id WHEN MATCHED THEN UPDATE SET quantity = s.quantity + 1;";
 
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer);
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.MsSqlServer,
                 new SqlPlanValidationContext("merge-v1"),
-                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"])));
+                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null));
 
         Assert.Contains("direct columns", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("fail-closed", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -234,14 +235,14 @@ public sealed class CoreDmlMergeMilestoneTests
     [Fact]
     public void Compile_SqlServerMerge_ToOracle_RemainsNativeOnly()
     {
-        var parsed = CoreSqlTextParser.ParseDml(UpdateAndInsert, SqlAgentToolType.MsSqlServer);
+        var parsed = SqlDocument.ParseDml(UpdateAndInsert, SqlAgentToolType.MsSqlServer);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Oracle,
                 new SqlPlanValidationContext("merge-v1"),
-                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"])));
+                conflictTargetAssurance: DmlConflictTargetAssurance.FromPrimaryKey(["id"]), policy: null, targetProfile: null));
 
         Assert.Contains("MERGE", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("SQL Server", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -273,7 +274,7 @@ public sealed class CoreDmlMergeMilestoneTests
     public void Parse_UnsupportedMergeGrammar_FailsClosed(string sql, string expected)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.MsSqlServer));
+            SqlDocument.ParseDml(sql, SqlAgentToolType.MsSqlServer));
 
         Assert.Contains(expected, error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -282,7 +283,7 @@ public sealed class CoreDmlMergeMilestoneTests
     public void Parse_MergeFromOracleSource_RemainsFailClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(UpdateAndInsert, SqlAgentToolType.Oracle));
+            SqlDocument.ParseDml(UpdateAndInsert, SqlAgentToolType.Oracle));
 
         Assert.Contains("SQL Server", error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -293,13 +294,13 @@ public sealed class CoreDmlMergeMilestoneTests
     public void MergeAndMatchedKeywords_RemainContextualIdentifiersOutsideMergeGrammar(
         SqlAgentToolType dialect)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT merge AS matched FROM users",
             dialect);
 
-        Assert.IsType<SelectStatement>(parsed.Statement);
+        Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax);
     }
 
-    private static string IdentifierText(SqlIdentifier identifier) =>
+    private static string IdentifierText(S.Identifier identifier) =>
         string.Join('.', identifier.Parts.Select(part => part.Value));
 }

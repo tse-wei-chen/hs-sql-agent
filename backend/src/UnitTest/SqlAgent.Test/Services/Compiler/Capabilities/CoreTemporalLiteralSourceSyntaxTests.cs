@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -22,7 +23,7 @@ public sealed class CoreTemporalLiteralSourceSyntaxTests
         string literal)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery($"SELECT {literal}", sourceDialect));
+            SqlDocument.ParseQuery($"SELECT {literal}", sourceDialect));
 
         Assert.Contains("typed temporal literal", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(sourceDialect.ToString(), error.Message, StringComparison.OrdinalIgnoreCase);
@@ -59,20 +60,20 @@ public sealed class CoreTemporalLiteralSourceSyntaxTests
     [Fact]
     public void Parse_PostgresExplicitTimestampTimezoneIntent_IsPreserved()
     {
-        var withZone = CoreSqlTextParser.ParseQuery(
+        var withZone = SqlDocument.ParseQuery(
             "SELECT TIMESTAMP WITH TIME ZONE '2026-08-24T12:34:56+08:00'",
             SqlAgentToolType.Postgres);
-        var withoutZone = CoreSqlTextParser.ParseQuery(
+        var withoutZone = SqlDocument.ParseQuery(
             "SELECT TIMESTAMP WITHOUT TIME ZONE '2026-08-24T12:34:56'",
             SqlAgentToolType.Postgres);
 
-        var withSelect = Assert.IsType<SelectStatement>(withZone.Statement);
-        var withoutSelect = Assert.IsType<SelectStatement>(withoutZone.Statement);
-        var withLiteral = Assert.IsType<LiteralExpr>(Assert.Single(withSelect.Select).Expression);
-        var withoutLiteral = Assert.IsType<LiteralExpr>(Assert.Single(withoutSelect.Select).Expression);
+        var withSelect = Assert.IsType<S.Statement.QueryStatement>(withZone.Syntax).Item;
+        var withoutSelect = Assert.IsType<S.Statement.QueryStatement>(withoutZone.Syntax).Item;
+        var withLiteral = Assert.IsType<S.Expr.Literal>(Assert.Single(withSelect.Head.Projection).Expression.Unwrapped);
+        var withoutLiteral = Assert.IsType<S.Expr.Literal>(Assert.Single(withoutSelect.Head.Projection).Expression.Unwrapped);
 
-        Assert.IsType<SqlOffsetDateTimeValue>(withLiteral.Value);
-        Assert.IsType<SqlLocalDateTimeValue>(withoutLiteral.Value);
+        Assert.IsType<S.ScalarValue.OffsetDateTime>(withLiteral.Item);
+        Assert.IsType<S.ScalarValue.LocalDateTime>(withoutLiteral.Item);
     }
 
     [Theory]
@@ -83,7 +84,7 @@ public sealed class CoreTemporalLiteralSourceSyntaxTests
     public void Parse_PostgresContradictoryOrNonPortableTemporalLiteral_FailsClosed(string literal)
     {
         Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery($"SELECT {literal}", SqlAgentToolType.Postgres));
+            SqlDocument.ParseQuery($"SELECT {literal}", SqlAgentToolType.Postgres));
     }
 
     [Fact]
@@ -127,7 +128,7 @@ public sealed class CoreTemporalLiteralSourceSyntaxTests
     public void ParseDml_UnsupportedTypedTemporalSpelling_UsesTheSameSourceBoundary()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseDml(
+            SqlDocument.ParseDml(
                 "UPDATE orders SET created_at = DATE '2026-08-24' WHERE id = 9",
                 SqlAgentToolType.MsSqlServer));
 
@@ -139,8 +140,8 @@ public sealed class CoreTemporalLiteralSourceSyntaxTests
         string sql,
         SqlAgentToolType sourceDialect,
         SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy());

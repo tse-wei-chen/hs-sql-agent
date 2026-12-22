@@ -4,7 +4,7 @@ using System.Text.Json;
 using Admin.Service.Interfaces;
 using HsSqlAgent.Approvals;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler.SqlParsing;
 
 namespace HsSqlAgent.Server.Tools;
 
@@ -22,7 +22,7 @@ internal sealed class TypedDmlTransactionApprovalFlow(
     public async Task<TypedDmlExecutionTiming> ExecuteAsync(
         ISqlProvider provider,
         string connectionString,
-        ParsedDmlBatch parsedBatch,
+        SqlMutationBatch parsedBatch,
         DmlApprovalExecutionContext approvalContext,
         IDmlApprovalProvider? approvalProvider,
         string approvalTitle,

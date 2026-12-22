@@ -1,8 +1,8 @@
 using System.Data.Common;
 using HsSqlAgent.Provider.Abstractions;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.Ddl;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Ddl;
+using HsSqlCore.Compiler.Enums;
 using Moq;
 using Npgsql;
 using Xunit;

@@ -1,7 +1,7 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Ddl;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Core.Compilation;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Ddl;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Core.Compilation;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -167,8 +167,8 @@ public sealed class CoreDdlSchemaCompilerTests
             Assert.Empty(plan.Command.Parameters);
         }
         var preview = SqlCoreFacade.PreviewDdl("DROP TABLE safe_schema.disposable", options);
-        Assert.Equal(HsSqlAgent.SqlCore.Ddl.DdlObjectPresence.Unknown, preview.Before.Presence);
-        Assert.Equal(HsSqlAgent.SqlCore.Ddl.DdlObjectPresence.Absent, preview.ExpectedAfter.Presence);
+        Assert.Equal(HsSqlCore.Compiler.Ddl.DdlObjectPresence.Unknown, preview.Before.Presence);
+        Assert.Equal(HsSqlCore.Compiler.Ddl.DdlObjectPresence.Absent, preview.ExpectedAfter.Presence);
         Assert.True(preview.RequiresLiveValidation);
         Assert.Contains(preview.Warnings, w => w.Contains("data loss", StringComparison.OrdinalIgnoreCase));
     }

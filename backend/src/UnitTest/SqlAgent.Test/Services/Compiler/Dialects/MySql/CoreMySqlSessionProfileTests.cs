@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -53,25 +54,25 @@ public sealed class CoreMySqlSessionProfileTests
     [Fact]
     public void Parse_MySqlPipesAsConcat_UsesSessionSpecificHighPrecedence()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT 1 + 2 || 3 AS value",
             SqlAgentToolType.MySQL,
             MySqlProfile("PIPES_AS_CONCAT"));
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var plus = Assert.IsType<BinaryExpr>(Assert.Single(select.Select).Expression);
-        Assert.Equal("+", plus.Operator);
-        var concat = Assert.IsType<BinaryExpr>(plus.Right);
-        Assert.Equal("||", concat.Operator);
-        Assert.Equal(2L, Convert.ToInt64(Assert.IsType<LiteralExpr>(concat.Left).Value));
-        Assert.Equal(3L, Convert.ToInt64(Assert.IsType<LiteralExpr>(concat.Right).Value));
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var plus = Assert.IsType<S.Expr.Binary>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
+        Assert.Equal(S.BinaryOperator.Add, plus.Item1);
+        var concat = Assert.IsType<S.Expr.Binary>(plus.Item3.Unwrapped);
+        Assert.Equal(S.BinaryOperator.Concat, concat.Item1);
+        Assert.Equal(2L, Assert.IsType<S.ScalarValue.Integer>(Assert.IsType<S.Expr.Literal>(concat.Item2.Unwrapped).Item).Item);
+        Assert.Equal(3L, Assert.IsType<S.ScalarValue.Integer>(Assert.IsType<S.Expr.Literal>(concat.Item3.Unwrapped).Item).Item);
     }
 
     [Fact]
     public void Parse_MySqlDoubleQuotesWithoutSourceProfile_RemainsFailClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT \"display_name\" FROM users",
                 SqlAgentToolType.MySQL));
 
@@ -83,7 +84,7 @@ public sealed class CoreMySqlSessionProfileTests
     public void Parse_MySqlDoubleQuotesWithUnrelatedMode_RemainsFailClosed()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT \"display_name\" FROM users",
                 SqlAgentToolType.MySQL,
                 MySqlProfile("PIPES_AS_CONCAT")));
@@ -96,14 +97,14 @@ public sealed class CoreMySqlSessionProfileTests
     [InlineData("ANSI")]
     public void Parse_MySqlAnsiQuotedIdentifier_WithDeclaredMode_PreservesQuoteIntent(string mode)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT \"display\"\"name\" FROM users",
             SqlAgentToolType.MySQL,
             MySqlProfile(mode));
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var column = Assert.IsType<ColumnExpr>(Assert.Single(select.Select).Expression);
-        var part = Assert.Single(column.Name.Parts);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var column = Assert.IsType<S.Expr.Column>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
+        var part = Assert.Single(column.Item.Parts);
 
         Assert.Equal("display\"name", part.Value);
         Assert.True(part.WasQuoted);
@@ -112,14 +113,14 @@ public sealed class CoreMySqlSessionProfileTests
     [Fact]
     public void Parse_MySqlAnsiQuotedIdentifier_AllowsBacktickAsIdentifierContent()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT \"display`name\" FROM users",
             SqlAgentToolType.MySQL,
             MySqlProfile("ANSI_QUOTES"));
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var column = Assert.IsType<ColumnExpr>(Assert.Single(select.Select).Expression);
-        var part = Assert.Single(column.Name.Parts);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        var column = Assert.IsType<S.Expr.Column>(Assert.Single(select.Head.Projection).Expression.Unwrapped);
+        var part = Assert.Single(column.Item.Parts);
 
         Assert.Equal("display`name", part.Value);
         Assert.True(part.WasQuoted);
@@ -145,7 +146,7 @@ public sealed class CoreMySqlSessionProfileTests
             ServerVersion: new Version(26, 0));
 
         var error = Assert.Throws<ArgumentException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT first_name || last_name FROM users",
                 SqlAgentToolType.MySQL,
                 sourceProfile));
@@ -163,7 +164,7 @@ public sealed class CoreMySqlSessionProfileTests
             CompatibilityLevel: -1);
 
         var error = Assert.Throws<ArgumentOutOfRangeException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT 1",
                 SqlAgentToolType.MySQL,
                 sourceProfile));
@@ -178,39 +179,31 @@ public sealed class CoreMySqlSessionProfileTests
     [Fact]
     public void Compile_SourceProfileNegativeCompatibility_PreservesCompilationBoundary()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
-            "SELECT 1",
-            SqlAgentToolType.MySQL);
-        parsed.SourceProfile = new SqlProviderCapabilityProfile(
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() => SqlDocument.ParseQuery(
+            "SELECT 1", SqlAgentToolType.MySQL, new SqlProviderCapabilityProfile(
             SqlAgentToolType.MySQL,
-            CompatibilityLevel: -1);
-
-        var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(
-                parsed,
-                SqlAgentToolType.Postgres,
-                new SqlPlanValidationContext("policy-v1"),
-                new SqlExecutionPlanPolicy()));
+            CompatibilityLevel: -1)));
 
         Assert.Contains(
             "Provider compatibility level must be non-negative",
             error.Message,
             StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("sourceProfile", error.ParamName);
     }
 
     [Fact]
     public void CompileDml_MySqlPipesWithSourceProfile_UsesSameSessionSemantics()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE users SET display_name = first_name || last_name WHERE id = 7",
             SqlAgentToolType.MySQL,
             MySqlProfile("PIPES_AS_CONCAT"));
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.MySQL,
             new SqlPlanValidationContext("policy-v1"),
-            new DmlCompilationPolicy());
+            policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null);
 
         Assert.Equal(SqlStatementKind.Update, command.Kind);
         Assert.Contains("CONCAT(", command.Sql, StringComparison.OrdinalIgnoreCase);
@@ -221,12 +214,12 @@ public sealed class CoreMySqlSessionProfileTests
     [Fact]
     public void ParseDml_MySqlAnsiQuotes_UsesSameSessionLexicalContract()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE \"users\" SET \"display_name\" = 'Ada' WHERE \"id\" = 7",
             SqlAgentToolType.MySQL,
             MySqlProfile("ANSI_QUOTES"));
 
-        Assert.IsType<UpdateStatement>(parsed.Statement);
+        Assert.IsType<S.Statement.UpdateStatement>(parsed.Syntax);
     }
 
     private static CompiledSqlCommand CompileQuery(
@@ -234,12 +227,12 @@ public sealed class CoreMySqlSessionProfileTests
         SqlProviderCapabilityProfile? targetProfile = null,
         SqlProviderCapabilityProfile? sourceProfile = null)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT first_name || last_name AS full_name FROM users",
             SqlAgentToolType.MySQL,
             sourceProfile);
 
-        return CoreSqlCompiler.CreateDefault().Compile(
+        return SqlCoreFacade.CompileQuery(
             parsed,
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),

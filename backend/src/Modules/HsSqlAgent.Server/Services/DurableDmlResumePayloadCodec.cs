@@ -1,5 +1,5 @@
 using System.Text.Json;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 
 namespace HsSqlAgent.Server.Services;
 

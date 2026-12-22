@@ -1,1 +1,1 @@
-global using HsSqlAgent.SqlCore.Enums;
+global using HsSqlCore.Compiler.Enums;

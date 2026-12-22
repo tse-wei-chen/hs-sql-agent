@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,17 +8,17 @@ public sealed class CorePostgresStringAggregateOrderingTests
     [Fact]
     public void Parse_PostgresStringAggOrdering_IsStructured()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT STRING_AGG(name, ',' ORDER BY created_at DESC, name ASC NULLS LAST) FROM users",
             SqlAgentToolType.Postgres);
-        var function = Assert.IsType<FunctionCallExpr>(
-            Assert.Single(Assert.IsType<SelectStatement>(parsed.Statement).Select).Expression);
+        var function = Assert.IsType<S.Expr.FunctionCall>(
+            Assert.Single(Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item.Head.Projection).Expression.Unwrapped).Item;
 
         Assert.Equal(2, function.Arguments.Length);
         Assert.Equal(2, function.AggregateOrderBy.Length);
-        Assert.Equal(AggregateOrderSyntaxKind.Inline, function.AggregateOrderSyntax);
+        Assert.Equal(S.AggregateOrderSyntax.InlineAggregateOrder, function.AggregateOrderSyntax);
         Assert.True(function.AggregateOrderBy[0].Descending);
-        Assert.Equal(NullOrderingKind.Last, function.AggregateOrderBy[1].NullOrdering);
+        Assert.Equal(S.NullOrdering.NullsLast, function.AggregateOrderBy[1].NullOrdering);
     }
 
     [Fact]
@@ -94,15 +95,11 @@ public sealed class CorePostgresStringAggregateOrderingTests
     [Fact]
     public void Compile_StructuredOrderedStringAggregate_IsNotBoundToRawSourceDialect()
     {
-        var parsedSource = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT STRING_AGG(name, ',' ORDER BY created_at) FROM users",
             SqlAgentToolType.Postgres);
-        var parsed = new ParsedStatement(
-            parsedSource.Statement,
-            SqlAgentToolType.MySQL,
-            false);
 
-        var command = CoreSqlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileQuery(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"),
@@ -141,8 +138,8 @@ public sealed class CorePostgresStringAggregateOrderingTests
     }
 
     private static CompiledSqlCommand Compile(string sql, SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres),
             targetProvider,
             new SqlPlanValidationContext("policy-v1"),
             new SqlExecutionPlanPolicy());

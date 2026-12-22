@@ -1,6 +1,6 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Compilation;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Compilation;
+using HsSqlCore.Compiler.Enums;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -27,12 +27,11 @@ public sealed class SqlCoreOracleLateralDerived121Tests
     [InlineData(Left, "LEFT JOIN LATERAL")]
     public void Oracle121CorrelatedLateralParsesAndCompilesNatively(string sql, string clause)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Oracle, Oracle(12, 1));
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        var source = Assert.IsType<DerivedTableSource>(Assert.Single(select.Joins).Source);
-        Assert.True(source.IsLateral);
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Oracle, Oracle(12, 1));
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        Assert.IsType<S.TableSource.LateralDerivedTable>(Assert.Single(select.Head.Joins).Source);
         var command = Compile(parsed, Oracle(12, 1));
-        Assert.Equal(SqlStatementKind.Select, command.Kind);
+        Assert.Equal(SqlStatementKind.Query, command.Kind);
         Assert.Contains(clause, command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(" ORDER BY ", command.Sql, StringComparison.OrdinalIgnoreCase);
     }
@@ -43,7 +42,7 @@ public sealed class SqlCoreOracleLateralDerived121Tests
     public void Pre121SourceMustFailClosed(int major, int minor)
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(Cross, SqlAgentToolType.Oracle, Oracle(major, minor)));
+            SqlDocument.ParseQuery(Cross, SqlAgentToolType.Oracle, Oracle(major, minor)));
         Assert.Contains("select.lateral_derived", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("12.1", error.Message, StringComparison.Ordinal);
         Assert.Contains("source", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -53,14 +52,14 @@ public sealed class SqlCoreOracleLateralDerived121Tests
     public void UndeclaredOracleSourceVersionCannotClaimLateral()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(Cross, SqlAgentToolType.Oracle));
+            SqlDocument.ParseQuery(Cross, SqlAgentToolType.Oracle));
         Assert.Contains("select.lateral_derived", error.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
     public void Pre121OracleTargetMustFailClosed()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(Cross, SqlAgentToolType.Oracle, Oracle(12, 1));
+        var parsed = SqlDocument.ParseQuery(Cross, SqlAgentToolType.Oracle, Oracle(12, 1));
         var error = Assert.Throws<SqlCompilationException>(() => Compile(parsed, Oracle(11, 2)));
         Assert.Contains("select.lateral_derived", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("target", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -69,9 +68,9 @@ public sealed class SqlCoreOracleLateralDerived121Tests
     [Fact]
     public void UndeclaredOracleTargetVersionCannotClaimLateral()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(Cross, SqlAgentToolType.Oracle, Oracle(12, 1));
+        var parsed = SqlDocument.ParseQuery(Cross, SqlAgentToolType.Oracle, Oracle(12, 1));
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreSqlCompiler.CreateDefault().Compile(parsed, SqlAgentToolType.Oracle,
+            SqlCoreFacade.CompileQuery(parsed, SqlAgentToolType.Oracle,
                 new SqlPlanValidationContext("oracle-lateral-unknown-target"),
                 new SqlExecutionPlanPolicy()));
         Assert.Contains("select.lateral_derived", error.Message, StringComparison.OrdinalIgnoreCase);
@@ -84,7 +83,7 @@ public sealed class SqlCoreOracleLateralDerived121Tests
     public void OracleUnprovenLateralJoinShapesRemainDenied(string sql)
     {
         var failure = Record.Exception(() =>
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Oracle, Oracle(19, 0)));
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Oracle, Oracle(19, 0)));
         Assert.NotNull(failure);
         Assert.True(failure is SqlParseException or SqlCompilationException, failure.ToString());
     }
@@ -93,7 +92,7 @@ public sealed class SqlCoreOracleLateralDerived121Tests
     public void PlainOracleDerivedTableCannotReferencePreviousFromSource()
     {
         const string sql = "SELECT u.ID, q.ID FROM USERS u CROSS JOIN (SELECT u.ID AS ID FROM DUAL) q";
-        var parsed = CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Oracle, Oracle(19, 0));
+        var parsed = SqlDocument.ParseQuery(sql, SqlAgentToolType.Oracle, Oracle(19, 0));
         var error = Assert.Throws<InvalidOperationException>(() => Compile(parsed, Oracle(19, 0)));
         Assert.Contains("unknown table/alias qualifier", error.Message, StringComparison.OrdinalIgnoreCase);
     }
@@ -103,7 +102,7 @@ public sealed class SqlCoreOracleLateralDerived121Tests
     [InlineData(SqlAgentToolType.MySQL)]
     public void OracleNativeLateralCannotBeLoweredAcrossProvider(SqlAgentToolType target)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(Cross, SqlAgentToolType.Oracle, Oracle(19, 0));
+        var parsed = SqlDocument.ParseQuery(Cross, SqlAgentToolType.Oracle, Oracle(19, 0));
         var profile = target == SqlAgentToolType.Postgres
             ? new SqlProviderCapabilityProfile(target, new Version(16, 0))
             : new SqlProviderCapabilityProfile(target, new Version(8, 0, 36));
@@ -122,9 +121,9 @@ public sealed class SqlCoreOracleLateralDerived121Tests
         Assert.Equal(SqlCapabilityStatus.Rejected, Capability(SqlAgentToolType.Sqlite, null).Status);
     }
 
-    private static CompiledSqlCommand Compile(ParsedStatement parsed,
+    private static CompiledSqlCommand Compile(SqlDocument parsed,
         SqlProviderCapabilityProfile profile, SqlAgentToolType target = SqlAgentToolType.Oracle) =>
-        CoreSqlCompiler.CreateDefault().Compile(parsed, target,
+        SqlCoreFacade.CompileQuery(parsed, target,
             new SqlPlanValidationContext("oracle-lateral-121"),
             new SqlExecutionPlanPolicy(), profile);
 

@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using Admin.Service.Models;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler.SqlParsing;
 using SqlAgent.Service.Core.Execution;
 
 namespace HsSqlAgent.Server.Services;
@@ -42,7 +42,7 @@ public sealed class TypedDmlRuntime(
     internal bool HasTargetCommitWitness => _targetCommitWitness is not null;
     internal bool HasTargetExecutionFence => _targetExecutionFence is not null;
 
-    public async Task<ParsedStatement> ParseDmlWithVerifiedRuntimeProfileAsync(
+    public async Task<SqlDocument> ParseDmlWithVerifiedRuntimeProfileAsync(
         ISqlProvider provider,
         string connectionString,
         string sql,
@@ -58,11 +58,11 @@ public sealed class TypedDmlRuntime(
         var verifiedProfile = RuntimeServerProfileVerifier.Capture(provider.Type, verificationConnection);
 
         return sourceDialect == provider.Type
-            ? CoreSqlTextParser.ParseDml(sql, sourceDialect, verifiedProfile.TargetProfile)
-            : CoreSqlTextParser.ParseDml(sql, sourceDialect);
+            ? SqlDocument.ParseDml(sql, sourceDialect, verifiedProfile.TargetProfile)
+            : SqlDocument.ParseDml(sql, sourceDialect);
     }
 
-    public async Task<ParsedDmlBatch> ParseDmlBatchWithVerifiedRuntimeProfileAsync(
+    public async Task<SqlMutationBatch> ParseDmlBatchWithVerifiedRuntimeProfileAsync(
         ISqlProvider provider,
         string connectionString,
         string sql,
@@ -78,8 +78,8 @@ public sealed class TypedDmlRuntime(
         var verifiedProfile = RuntimeServerProfileVerifier.Capture(provider.Type, verificationConnection);
 
         return sourceDialect == provider.Type
-            ? CoreDmlBatchTextParser.ParseDmlBatch(sql, sourceDialect, verifiedProfile.TargetProfile)
-            : CoreDmlBatchTextParser.ParseDmlBatch(sql, sourceDialect);
+            ? SqlMutationBatch.Parse(sql, sourceDialect, verifiedProfile.TargetProfile)
+            : SqlMutationBatch.Parse(sql, sourceDialect);
     }
 
     /// <summary>
@@ -87,7 +87,7 @@ public sealed class TypedDmlRuntime(
     /// connection separately from the preview and commit leases: the lease is
     /// released before asynchronous approval/provider wait time begins.
     /// </summary>
-    internal async Task<ParsedDmlBatch> ParseDmlBatchWithVerifiedRuntimeProfileUnderLeaseAsync(
+    internal async Task<SqlMutationBatch> ParseDmlBatchWithVerifiedRuntimeProfileUnderLeaseAsync(
         ISqlProvider provider,
         string connectionString,
         string sql,
@@ -133,7 +133,7 @@ public sealed class TypedDmlRuntime(
             provider, connectionString, sql, sourceDialect, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         foreach (var statement in parsedBatch.Statements)
-            EnsureSupportedStatement(statement.Statement);
+            EnsureSupportedStatement(statement.Syntax);
 
         return await inspection.PreviewTransactionAsync(
             provider, connectionString, parsedBatch, policy, allowedTables: null,
@@ -143,7 +143,7 @@ public sealed class TypedDmlRuntime(
     public async Task<TypedDmlApprovalSession> PreviewAsync(
         ISqlProvider provider,
         string connectionString,
-        ParsedStatement parsedMutation,
+        SqlDocument parsedMutation,
         SecurityPolicyModel policy,
         IReadOnlySet<string>? allowedTables,
         DmlApprovalExecutionContext approvalContext,
@@ -154,8 +154,8 @@ public sealed class TypedDmlRuntime(
         ArgumentNullException.ThrowIfNull(policy);
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
 
-        EnsureSupportedStatement(parsedMutation.Statement);
-        if (parsedMutation.Statement is MergeStatement
+        EnsureSupportedStatement(parsedMutation.Syntax);
+        if (parsedMutation.Syntax is S.Statement.MergeStatement
             && (parsedMutation.SourceDialect != SqlAgentToolType.MsSqlServer
                 || provider.Type != SqlAgentToolType.MsSqlServer
                 || provider.GetType() != typeof(HsSqlAgent.Provider.SqlServer.MsSqlServerProvider)
@@ -163,7 +163,7 @@ public sealed class TypedDmlRuntime(
                 || _schemaFreshnessVerifier is not NativeDmlSchemaSnapshotService))
             throw new NotSupportedException(
                 "SQL Server MERGE Host approval requires the exact built-in SQL Server provider, physical schema capture and commit-time freshness verification.");
-        if (parsedMutation.Statement is InsertStatement { Conflict: not null }
+        if (parsedMutation.Syntax is S.Statement.InsertStatement { Item.Conflict: not null }
             && (parsedMutation.SourceDialect != provider.Type
                 || !((provider.Type == SqlAgentToolType.Sqlite
                       && provider.GetType() == typeof(HsSqlAgent.Provider.Sqlite.SqliteProvider))
@@ -173,12 +173,12 @@ public sealed class TypedDmlRuntime(
                 || _schemaFreshnessVerifier is not NativeDmlSchemaSnapshotService))
             throw new NotSupportedException(
                 "Native SQLite/PostgreSQL conflict skip requires the built-in exact provider, physical schema capture and commit-time freshness verification.");
-        if (parsedMutation.Statement is InsertStatement { Source: InsertQuerySource }
+        if (parsedMutation.Syntax is S.Statement.InsertStatement { Item: { Input: S.InsertInput.QuerySource } }
             && (parsedMutation.SourceDialect != provider.Type
                 || provider.Type is not (SqlAgentToolType.Sqlite or SqlAgentToolType.Postgres or SqlAgentToolType.MySQL)))
             throw new NotSupportedException(
                 "INSERT SELECT source-row approval requires native SQLite, PostgreSQL or MySQL only.");
-        if (parsedMutation.Statement is InsertStatement { Source: InsertQuerySource } sourceInsert)
+        if (parsedMutation.Syntax is S.Statement.InsertStatement { Item: { Input: S.InsertInput.QuerySource } sourceInsert })
         {
             // Source read permission is separate from target write permission.
             // Deny before even fetching physical source metadata.
@@ -271,7 +271,7 @@ public sealed class TypedDmlRuntime(
     public async Task<TypedDmlTransactionApprovalSession> PreviewTransactionAsync(
         ISqlProvider provider,
         string connectionString,
-        ParsedDmlBatch parsedBatch,
+        SqlMutationBatch parsedBatch,
         SecurityPolicyModel policy,
         IReadOnlySet<string>? allowedTables,
         DmlApprovalExecutionContext approvalContext,
@@ -288,15 +288,15 @@ public sealed class TypedDmlRuntime(
         // already-approved SQLite atomic batch. Do not promote the single-
         // statement source proof to a different provider, multiple source
         // insertions, or a caller-supplied virtual schema/freshness attestation.
-        if (parsedBatch.Statements.Any(item => item.Statement is MergeStatement))
+        if (parsedBatch.Statements.Any(item => item.Syntax is S.Statement.MergeStatement))
             throw new NotSupportedException(
                 "SQL Server MERGE approval is single-statement only; atomic MERGE batches require independent cross-statement evidence.");
-        if (parsedBatch.Statements.Any(item => item.Statement is InsertStatement { Conflict: not null }))
+        if (parsedBatch.Statements.Any(item => item.Syntax is S.Statement.InsertStatement { Item.Conflict: not null }))
             throw new NotSupportedException(
                 "Native conflict skip is single-statement only; atomic conflict batches require a separate cross-statement proof.");
 
         var sourceInsertCount = parsedBatch.Statements.Count(item =>
-            item.Statement is InsertStatement { Source: InsertQuerySource });
+            item.Syntax is S.Statement.InsertStatement { Item: { Input: S.InsertInput.QuerySource } });
         if (sourceInsertCount > 0
             && (provider.Type != SqlAgentToolType.Sqlite
                 || parsedBatch.Count < 2
@@ -313,7 +313,7 @@ public sealed class TypedDmlRuntime(
         {
             foreach (var statement in parsedBatch.Statements)
             {
-                EnsureSupportedStatement(statement.Statement);
+                EnsureSupportedStatement(statement.Syntax);
                 builder.Add(await PreviewAsync(
                     provider,
                     connectionString,
@@ -602,28 +602,28 @@ public sealed class TypedDmlRuntime(
         ?? (provider as IProviderDmlPreviewTransactionSource)?.PreviewTransactions
         ?? DriverNeutralPreviewTransactions;
 
-    internal static bool SupportsStatement(SqlStatement statement) =>
-        statement is MergeStatement merge
+    internal static bool SupportsStatement(S.Statement statement) =>
+        statement is S.Statement.MergeStatement { Item: var merge }
             ? SqlServerMergeMatchedDeleteSafety.IsBoundedShape(merge)
-            : statement is UpdateStatement
-            or DeleteStatement
-            or InsertStatement { Source: InsertValuesSource, Conflict: null }
-        || statement is InsertStatement { Source: InsertValuesSource, Conflict: not null } conflictInsert
+            : statement is S.Statement.UpdateStatement
+            or S.Statement.DeleteStatement
+            or S.Statement.InsertStatement { Item: { Input: S.InsertInput.Values, Conflict: null } }
+        || statement is S.Statement.InsertStatement { Item: { Input: S.InsertInput.Values, Conflict: not null } conflictInsert }
             && NativeSingleRowConflictSafety.IsBoundedShape(conflictInsert)
-        || statement is InsertStatement { Source: InsertQuerySource, Conflict: null } insert
+        || statement is S.Statement.InsertStatement { Item: { Input: S.InsertInput.QuerySource, Conflict: null } insert }
             && (NativeInsertSelectSafety.IsBoundedShape(insert, SqlAgentToolType.Sqlite)
                 || NativeInsertSelectSafety.IsBoundedShape(insert, SqlAgentToolType.Postgres)
                 || NativeInsertSelectSafety.IsBoundedShape(insert, SqlAgentToolType.MySQL));
 
-    internal static void EnsureSupportedStatement(SqlStatement statement)
+    internal static void EnsureSupportedStatement(S.Statement statement)
     {
         ArgumentNullException.ThrowIfNull(statement);
         if (SupportsStatement(statement)) return;
 
-        if (statement is InsertStatement { Conflict: not null })
+        if (statement is S.Statement.InsertStatement { Item.Conflict: not null })
             throw new NotSupportedException(
                 "The typed DML approval runtime does not execute INSERT upsert/conflict clauses yet. A conflict can update or skip an existing row, so immutable INSERT payload approval is insufficient; existing-row impact must be previewed and revalidated first.");
-        if (statement is InsertStatement)
+        if (statement is S.Statement.InsertStatement)
             throw new NotSupportedException(
                 "The typed DML runtime supports INSERT VALUES only. INSERT ... SELECT remains fail-closed until source-rowset approval semantics are defined.");
         throw new NotSupportedException(

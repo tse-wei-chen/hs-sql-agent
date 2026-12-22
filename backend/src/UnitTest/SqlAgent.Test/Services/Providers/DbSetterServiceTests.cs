@@ -1,3 +1,4 @@
+using HsSqlAgent.Provider.Abstractions;
 using System.Data.Common;
 using Moq;
 using SqlAgent.Service.Factories;

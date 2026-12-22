@@ -1,4 +1,5 @@
-using HsSqlAgent.SqlCore.Core.Pipeline;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -19,8 +20,8 @@ public sealed class CoreNativeStrictSnapshotMultiColumnConflictUpdateTests
     {
         var columns = Values.Take(count).ToArray();
         var sql = BuildSql(columns);
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
-        var compiled = CoreDmlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
+        var compiled = SqlCoreFacade.CompileDml(
             parsed, SqlAgentToolType.Postgres, Context(columns));
 
         Assert.Equal(SqlStatementKind.Insert, compiled.Kind);
@@ -44,8 +45,8 @@ public sealed class CoreNativeStrictSnapshotMultiColumnConflictUpdateTests
         var sql = "INSERT INTO users (id,name,amount) VALUES (7," +
             nameValue + "," + integerValue + ") ON CONFLICT (id) " +
             "DO UPDATE SET amount=excluded.amount, name=excluded.name";
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
-        var compiled = CoreDmlCompiler.CreateDefault().Compile(
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
+        var compiled = SqlCoreFacade.CompileDml(
             parsed, SqlAgentToolType.Postgres, Context(["name", "amount"]));
         Assert.Equal(SqlStatementKind.Insert, compiled.Kind);
         Assert.Contains("DO UPDATE SET", compiled.Sql, StringComparison.OrdinalIgnoreCase);
@@ -58,8 +59,8 @@ public sealed class CoreNativeStrictSnapshotMultiColumnConflictUpdateTests
     public void PostgresStrictSnapshot_ReturnsOnlyDirectApprovedColumns(string returning)
     {
         var sql = BuildSql(["name", "city"]) + " " + returning;
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
-        var compiled = CoreDmlCompiler.CreateDefault().Compile(parsed,
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
+        var compiled = SqlCoreFacade.CompileDml(parsed,
             SqlAgentToolType.Postgres, Context(["name", "city"]));
         Assert.Equal(SqlStatementKind.Insert, compiled.Kind);
         Assert.True(compiled.ReturnsRows);
@@ -79,8 +80,8 @@ public sealed class CoreNativeStrictSnapshotMultiColumnConflictUpdateTests
         var sql = BuildSql(["name", "city"]) + " " + returning;
         Assert.ThrowsAny<Exception>(() =>
         {
-            var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
-            CoreDmlCompiler.CreateDefault().Compile(parsed,
+            var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
+            SqlCoreFacade.CompileDml(parsed,
                 SqlAgentToolType.Postgres, Context(["name", "city"]));
         });
     }
@@ -90,9 +91,9 @@ public sealed class CoreNativeStrictSnapshotMultiColumnConflictUpdateTests
     public void PostgresStrictSnapshot_ExcessiveUpdateColumnCount_RemainsFailClosed(int count)
     {
         var columns = Values.Take(count).ToArray();
-        var parsed = CoreSqlTextParser.ParseDml(BuildSql(columns), SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseDml(BuildSql(columns), SqlAgentToolType.Postgres);
         Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(parsed,
+            SqlCoreFacade.CompileDml(parsed,
                 SqlAgentToolType.Postgres, Context(columns)));
     }
 
@@ -105,9 +106,9 @@ public sealed class CoreNativeStrictSnapshotMultiColumnConflictUpdateTests
     {
         var sql = "INSERT INTO users (id,name,city) VALUES (7,'n','c') " +
             "ON CONFLICT (id) DO UPDATE SET " + assignments;
-        var parsed = CoreSqlTextParser.ParseDml(sql, SqlAgentToolType.Postgres);
+        var parsed = SqlDocument.ParseDml(sql, SqlAgentToolType.Postgres);
         Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(parsed,
+            SqlCoreFacade.CompileDml(parsed,
                 SqlAgentToolType.Postgres, Context(["name", "city"])));
     }
 

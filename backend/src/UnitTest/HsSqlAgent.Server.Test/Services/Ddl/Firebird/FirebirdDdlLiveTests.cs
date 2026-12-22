@@ -2,7 +2,7 @@ using System.Data.Common;
 using FirebirdSql.Data.FirebirdClient;
 using HsSqlAgent.Provider.Abstractions;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.Enums;
+using HsSqlCore.Compiler.Enums;
 using Moq;
 using Xunit;
 

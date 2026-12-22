@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -5,17 +6,17 @@ namespace SqlAgent.Test.Services;
 public sealed class CorePostgresDistinctOnCapabilityTests
 {
     [Fact]
-    public void Parse_DistinctOn_IsStructuredInCompatibilityAst()
+    public void Parse_DistinctOn_HasNativeSyntax()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT DISTINCT ON (customer_id) customer_id, created_at " +
             "FROM orders ORDER BY customer_id, created_at DESC",
             SqlAgentToolType.Postgres);
 
-        var select = Assert.IsType<SelectStatement>(parsed.Statement);
-        Assert.True(select.Distinct);
-        Assert.Single(select.DistinctOn);
-        Assert.Equal(2, select.Select.Length);
+        var select = Assert.IsType<S.Statement.QueryStatement>(parsed.Syntax).Item;
+        Assert.True(select.Head.Distinct);
+        Assert.Single(select.Head.DistinctOn.Value);
+        Assert.Equal(2, select.Head.Projection.Length);
     }
 
     [Fact]
@@ -68,7 +69,7 @@ public sealed class CorePostgresDistinctOnCapabilityTests
     public void Parse_DistinctOnFromNonPostgresSource_FailsAtSourceBoundary()
     {
         var error = Assert.Throws<SqlParseException>(() =>
-            CoreSqlTextParser.ParseQuery(
+            SqlDocument.ParseQuery(
                 "SELECT DISTINCT ON (customer_id) customer_id FROM orders",
                 SqlAgentToolType.MySQL));
 
@@ -79,7 +80,7 @@ public sealed class CorePostgresDistinctOnCapabilityTests
     [Fact]
     public void Inspection_DistinctOnExpression_TraversesNestedSubquery()
     {
-        var facts = HsSqlAgent.SqlCore.SqlCoreInspection.GetQueryFacts(
+        var facts = HsSqlCore.Compiler.SqlCoreInspection.GetQueryFacts(
             "SELECT DISTINCT ON ((SELECT MAX(id) FROM archived_orders)) id FROM orders",
             SqlAgentToolType.Postgres);
 
@@ -107,8 +108,8 @@ public sealed class CorePostgresDistinctOnCapabilityTests
     }
 
     private static CompiledSqlCommand Compile(string sql, SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, SqlAgentToolType.Postgres),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, SqlAgentToolType.Postgres),
             targetProvider,
             new SqlPlanValidationContext("postgres-distinct-on-v1"),
             new SqlExecutionPlanPolicy());

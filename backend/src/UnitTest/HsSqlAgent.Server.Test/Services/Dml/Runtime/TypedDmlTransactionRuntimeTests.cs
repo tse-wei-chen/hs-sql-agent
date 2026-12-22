@@ -4,7 +4,7 @@ using System.Data.Common;
 using System.Diagnostics.CodeAnalysis;
 using Admin.Service.Models;
 using HsSqlAgent.Server.Services;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler.SqlParsing;
 using Moq;
 using SqlAgent.Service.Core.Execution;
 using Xunit;
@@ -23,7 +23,7 @@ public sealed class TypedDmlTransactionRuntimeTests
     public async Task PreviewTransactionAsync_TotalAffectedRowsExceedsPolicy_FailsClosed()
     {
         var (provider, metadata, connections) = CreateProvider();
-        var batch = CoreDmlBatchTextParser.ParseDmlBatch(
+        var batch = SqlMutationBatch.Parse(
             "INSERT INTO public.users (id, name) VALUES (1, 'Alice');" +
             "INSERT INTO public.users (id, name) VALUES (2, 'Bob')",
             SqlAgentToolType.Postgres);
@@ -50,7 +50,7 @@ public sealed class TypedDmlTransactionRuntimeTests
     public async Task CommitTransactionAsync_ReorderedApprovedStatements_FailsBeforeExecution()
     {
         var (provider, metadata, connections) = CreateProvider();
-        var batch = CoreDmlBatchTextParser.ParseDmlBatch(
+        var batch = SqlMutationBatch.Parse(
             "INSERT INTO public.users (id, name) VALUES (1, 'Alice');" +
             "INSERT INTO public.users (id, name) VALUES (2, 'Bob')",
             SqlAgentToolType.Postgres);
@@ -90,7 +90,7 @@ public sealed class TypedDmlTransactionRuntimeTests
     public async Task PreviewTransactionAsync_PartialStoreFailureRevokesAllChildApprovals(bool failDuringRegistration)
     {
         var (provider, _, _) = CreateProvider();
-        var batch = CoreDmlBatchTextParser.ParseDmlBatch(
+        var batch = SqlMutationBatch.Parse(
             "INSERT INTO public.users (id, name) VALUES (1, 'Alice');" +
             "INSERT INTO public.users (id, name) VALUES (2, 'Bob')",
             SqlAgentToolType.Postgres);

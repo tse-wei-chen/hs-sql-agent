@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -7,11 +8,11 @@ public class CoreDmlCompilerBoundaryTests
     [Fact]
     public void Compile_ParsedUpdate_ProducesTypedCommand()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE public.users SET status = 'disabled' WHERE id = 7",
             SqlAgentToolType.Postgres);
 
-        var command = CoreDmlCompiler.CreateDefault().Compile(
+        var command = SqlCoreFacade.CompileDml(
             parsed,
             SqlAgentToolType.Postgres,
             new SqlPlanValidationContext("policy-v1"));
@@ -24,26 +25,26 @@ public class CoreDmlCompilerBoundaryTests
     [Fact]
     public void Compile_ParsedUpdateWithoutPredicate_IsDeniedByCorePolicy()
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE public.users SET status = 'disabled'",
             SqlAgentToolType.Postgres);
 
         Assert.Throws<UnauthorizedAccessException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1")));
     }
 
     [Fact]
-    public void Compile_QueryParsedStatement_IsRejectedByDmlCompiler()
+    public void Compile_QuerySqlDocument_IsRejectedByDmlCompiler()
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             "SELECT id FROM public.users",
             SqlAgentToolType.Postgres);
 
         var error = Assert.Throws<SqlCompilationException>(() =>
-            CoreDmlCompiler.CreateDefault().Compile(
+            SqlCoreFacade.CompileDml(
                 parsed,
                 SqlAgentToolType.Postgres,
                 new SqlPlanValidationContext("policy-v1")));

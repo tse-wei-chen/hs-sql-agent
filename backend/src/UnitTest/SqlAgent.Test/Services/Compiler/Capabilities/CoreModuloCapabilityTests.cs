@@ -1,3 +1,4 @@
+using HsSqlCore.Compiler;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -58,18 +59,18 @@ public sealed class CoreModuloCapabilityTests
     [InlineData(SqlAgentToolType.Firebird)]
     public void Compile_DmlModulo_UsesSameModFunctionContract(SqlAgentToolType targetProvider)
     {
-        var parsed = CoreSqlTextParser.ParseDml(
+        var parsed = SqlDocument.ParseDml(
             "UPDATE orders SET amount = amount % 2 WHERE id = 1",
             SqlAgentToolType.Postgres);
-        var command = CoreDmlCompiler.CreateDefault().Compile(
-            parsed, targetProvider, new SqlPlanValidationContext("modulo-test"), new DmlCompilationPolicy());
+        var command = SqlCoreFacade.CompileDml(
+            parsed, targetProvider, new SqlPlanValidationContext("modulo-test"), policy: new DmlCompilationPolicy(), targetProfile: null, conflictTargetAssurance: null);
         Assert.Contains("MOD(", command.Sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(" % ", command.Sql, StringComparison.Ordinal);
     }
 
     private static CompiledSqlCommand CompileQuery(string sql, SqlAgentToolType sourceDialect, SqlAgentToolType targetProvider) =>
-        CoreSqlCompiler.CreateDefault().Compile(
-            CoreSqlTextParser.ParseQuery(sql, sourceDialect),
+        SqlCoreFacade.CompileQuery(
+            SqlDocument.ParseQuery(sql, sourceDialect),
             targetProvider,
             new SqlPlanValidationContext("modulo-test"),
             new SqlExecutionPlanPolicy());

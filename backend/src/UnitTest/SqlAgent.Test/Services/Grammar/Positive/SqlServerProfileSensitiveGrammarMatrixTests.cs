@@ -1,10 +1,9 @@
 using System.Text.Json;
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Core.Ast;
-using HsSqlAgent.SqlCore.Core.Pipeline;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Models;
-using HsSqlAgent.SqlCore.SqlParsing;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Core.Pipeline;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Models;
+using HsSqlCore.Compiler.SqlParsing;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -151,16 +150,16 @@ public sealed class SqlServerProfileSensitiveGrammarMatrixTests
         string separator,
         string expectedTablesCsv)
     {
-        var parsed = CoreSqlTextParser.ParseQuery(
+        var parsed = SqlDocument.ParseQuery(
             sql,
             SqlAgentToolType.MsSqlServer,
             Profile);
 
         var function = AggregateFunction(
-            parsed.Statement,
+            parsed.Syntax,
             context);
         Assert.Equal(
-            AggregateOrderSyntaxKind.WithinGroup,
+            S.AggregateOrderSyntax.WithinGroupAggregateOrder,
             function.AggregateOrderSyntax);
         Assert.Equal(
             expectedOrderCount,
@@ -243,36 +242,34 @@ public sealed class SqlServerProfileSensitiveGrammarMatrixTests
                 item.GetProperty("sourceVersion").GetString()));
     }
 
-    private static FunctionCallExpr AggregateFunction(
-        SqlStatement statement,
+    private static S.FunctionCall AggregateFunction(
+        S.Statement statement,
         string context)
     {
         var select = context switch
         {
             "cte-body" =>
-                Assert.IsType<SelectStatement>(
                     Assert.Single(
-                        Assert.IsType<SelectStatement>(
-                            statement).Ctes).Query),
+                        Assert.IsType<S.Statement.QueryStatement>(
+                            statement).Item.Head.Ctes).Query,
             "scalar-subquery" =>
-                Assert.IsType<SelectStatement>(
-                    Assert.IsType<SubqueryExpr>(
+                    Assert.IsType<S.Expr.ScalarSubquery>(
                         Assert.Single(
-                            Assert.IsType<SelectStatement>(
-                                statement).Select).Expression).Query),
-            _ => Assert.IsType<SelectStatement>(statement)
+                            Assert.IsType<S.Statement.QueryStatement>(
+                                statement).Item.Head.Projection).Expression.Unwrapped).Item,
+            _ => Assert.IsType<S.Statement.QueryStatement>(statement).Item
         };
 
         var item = context == "grouped"
-            ? select.Select[1]
-            : Assert.Single(select.Select);
-        return Assert.IsType<FunctionCallExpr>(
-            item.Expression);
+            ? select.Head.Projection[1]
+            : Assert.Single(select.Head.Projection);
+        return Assert.IsType<S.Expr.FunctionCall>(
+            item.Expression.Unwrapped).Item;
     }
 
     private static void AssertTables(
         string name,
-        ParsedStatement parsed,
+        SqlDocument parsed,
         string expectedTablesCsv)
     {
         var expectedTables = expectedTablesCsv.Split(

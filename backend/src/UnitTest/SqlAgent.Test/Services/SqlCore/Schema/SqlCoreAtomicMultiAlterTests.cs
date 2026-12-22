@@ -1,7 +1,7 @@
-using HsSqlAgent.SqlCore;
-using HsSqlAgent.SqlCore.Catalog;
-using HsSqlAgent.SqlCore.Enums;
-using HsSqlAgent.SqlCore.Script;
+using HsSqlCore.Compiler;
+using HsSqlCore.Compiler.Catalog;
+using HsSqlCore.Compiler.Enums;
+using HsSqlCore.Compiler.Script;
 using Xunit;
 
 namespace SqlAgent.Test.Services;
@@ -211,7 +211,7 @@ public sealed class SqlCoreAtomicMultiAlterTests
             _ => "DROP COLUMN id"
         };
         var profile = dialect == SqlAgentToolType.Sqlite
-            ? new HsSqlAgent.SqlCore.Models.SqlProviderCapabilityProfile(
+            ? new HsSqlCore.Compiler.Models.SqlProviderCapabilityProfile(
                 dialect, new Version(3, 35))
             : null;
         var result = SqlCoreFacade.AnalyzeScript($"CREATE TABLE users(id {typeName});ALTER TABLE users {drop};", dialect, SqlCatalogState.KnownEmpty(), profile, TestContext.Current.CancellationToken);
