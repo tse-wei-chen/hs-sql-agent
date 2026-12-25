@@ -118,7 +118,21 @@ public sealed class ReleaseVersionGateTests
         Assert.True(currentIndex >= 0 && publishedIndex > currentIndex,
             "The published baseline must have a release date and follow the current candidate.");
         var candidate = changelog[currentIndex..publishedIndex];
-        var published = changelog[publishedIndex..];
+        Assert.Contains("### ", candidate, StringComparison.Ordinal);
+        Assert.DoesNotContain("(develop only)", candidate, StringComparison.OrdinalIgnoreCase);
+        var baselineHeader = changelog[publishedIndex..].Split('\n', 2)[0].TrimEnd();
+        Assert.Matches(@" - \d{4}-\d{2}-\d{2}$", baselineHeader);
+    }
+
+    [Fact]
+    public void SqlCoreChanges_FollowTheThreePointZeroRelease()
+    {
+        var changelog = File.ReadAllText(Path.Combine(LocateRepository(), "CHANGELOG.md"));
+        var start = changelog.IndexOf("## [4.0.0] - ", StringComparison.Ordinal);
+        var end = changelog.IndexOf("## [3.0.0] - ", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var candidate = changelog[start..end];
+        var published = changelog[end..];
 
         Assert.Contains("### G10/Q02 —", candidate, StringComparison.Ordinal);
         Assert.Contains("### G9 / M09 —", candidate, StringComparison.Ordinal);
