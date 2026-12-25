@@ -18,7 +18,7 @@ public sealed class CiGovernanceTests
         }
     }
     private static readonly ReleaseIdentity Identity = new("tse-wei-chen/hs-sql-agent", new string('a', 40), "offline-token");
-    private static string Workflow => WorkflowContracts.ReadJobs(Root);
+    private static string Workflow => WorkflowContracts.ReadJobs(Root).ReplaceLineEndings("\n");
     private static string Manifest => GovernanceResources.Read("server-integration.tsv");
     private static string TestRoot => Path.Combine(Root, "backend", "src", "UnitTest", "HsSqlAgent.Server.Test");
 
@@ -119,8 +119,8 @@ public sealed class CiGovernanceTests
         Assert.Throws<GovernanceException>(() => ReleaseEvidence.SecurityGate(Root, version, Identity, new FakeGitHub { Fail = true }));
         Assert.Throws<GovernanceException>(() => ReleaseEvidence.SecurityGate(Root, version, Identity with { Token = "" }, new FakeGitHub()));
         Assert.Throws<GovernanceException>(() => ReleaseEvidence.SecurityGate(Root, version, Identity with { Repository = "someone/fork" }, new FakeGitHub()));
-        var baseline = ReleaseMetadata.Read(Root, "PackageApiBaselineVersion");
-        ReleaseEvidence.SecurityGate(Root, baseline, Identity with { Token = "" }, new FakeGitHub { Fail = true });
+        const string beforeSecurityGate = "3.0.0";
+        ReleaseEvidence.SecurityGate(Root, beforeSecurityGate, Identity with { Token = "" }, new FakeGitHub { Fail = true });
     }
 
     [Theory]

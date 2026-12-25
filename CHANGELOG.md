@@ -2,7 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
-## [4.0.0] - Unreleased
+## [4.1.0] - Unreleased
+
+### Changed
+
+- Upgrade `HsSqlCore.Compiler` to 0.5.0 with SQL capability matrix `2026-12-23.5`.
+
+## [4.0.0] - 2026-12-22
 
 ### Breaking API migration
 
